@@ -227,6 +227,7 @@ internal static class Runner
                 }
 
                 channel.AddReceiveTap(recorder.Tap);
+                channel.KeyedReceiveBlock += recorder.Keyed;
             }
 
             channel.PttFailed += failure => log.Write($"ptt: {failure.Message}");
@@ -342,6 +343,7 @@ internal static class Runner
             opened.PlaybackMixer?.Dispose();
             if (recorder is not null)
             {
+                channel.KeyedReceiveBlock -= recorder.Keyed;
                 await recorder.DisposeAsync();
             }
 

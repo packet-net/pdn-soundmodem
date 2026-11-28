@@ -21,6 +21,12 @@ internal sealed class AudioRecorder : IAsyncDisposable
     /// <summary>A <see cref="Packet.SoundModem.Channel.ReceiveTap"/>.</summary>
     public void Tap(ReadOnlySpan<float> samples) => _queue.Writer.TryWrite(samples.ToArray());
 
+    /// <summary>
+    /// A keyed receive block: while the station transmits, the channel gives its modem silence for these samples (a <c>Skip</c>), not the receive tap. The recording carries that silence too, so it is the audio the station was given,
+    /// sample for sample, and a session can be replayed exactly. Without it the recording leaves out the station's own transmit time.
+    /// </summary>
+    public void Keyed(int count) => _queue.Writer.TryWrite(new float[count]);
+
     public async ValueTask DisposeAsync()
     {
         _queue.Writer.TryComplete();
