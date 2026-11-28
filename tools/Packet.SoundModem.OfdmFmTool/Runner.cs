@@ -1,4 +1,5 @@
 using M0LTE.Radio.Audio;
+using Packet.SoundModem.Audio;
 using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Daemon;
@@ -194,7 +195,7 @@ internal static class Runner
             return refused;
         }
 
-        foreach (string line in openLines)
+        foreach (string line in MixerLines.Collapse(openLines, opened.Mixer, opened.MixerRuntime?.StartUpReport))
         {
             log.Write(line);
         }
@@ -288,7 +289,7 @@ internal static class Runner
                     ax25 = new Ax25Link(host, channel, options.Call, time, log);
                     await ax25.StartAsync();
                     code = options.Verb == Verb.Answer
-                        ? await ax25.AnswerAsync(cancellation.Token)
+                        ? await ax25.AnswerAsync(cancellation.Token, options.Once)
                         : await ax25.CallAsync(options.To!, options.Get, options.Get is null ? Console.In : null, cancellation.Token);
                     break;
                 case Verb.Listen:

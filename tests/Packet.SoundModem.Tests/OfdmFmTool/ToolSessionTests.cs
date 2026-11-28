@@ -141,6 +141,49 @@ public class ToolSessionTests
     }
 
     [Fact]
+    public async Task A_listener_names_the_pinger_from_the_address_its_echo_request_carries()
+    {
+        var clock = new VirtualAir.Clock();
+        await using var pinger = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock);
+        await using var listener = new Side("M0XYZ-1", null, seed: 12, clock);
+        JoinAir(clock, pinger.Rig, listener.Rig);
+        pinger.Begin();
+        listener.Begin();
+
+        Task<PingSummary> ping = pinger.Session.PingAsync(1, 32, CancellationToken.None);
+        await PumpAsync(clock, () => ping.IsCompleted, "the ping to be answered", pinger, listener);
+
+        (await ping).Answered.Should().Be(1);
+        string[] heard = await listener.LinesAsync();
+        heard.Should().Contain(l => l.Contains("Ping 1 from G4ABC-1, 32 bytes: answering", StringComparison.Ordinal));
+        heard.Should().NotContain(l => l.Contains("from address ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_request_from_a_tool_that_carries_no_address_is_still_answered_and_named_by_its_address()
+    {
+        var clock = new VirtualAir.Clock();
+        await using var pinger = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock);
+        await using var listener = new Side("M0XYZ-1", null, seed: 12, clock);
+        JoinAir(clock, pinger.Rig, listener.Rig);
+        pinger.Begin();
+        listener.Begin();
+
+        // Exactly the payload the tool sent before the address was added: kind, sequence, then filler.
+        byte[] request = Echo.MakeRequest(1, 32);
+        pinger.Rig.Host.Send(
+            request,
+            LinkAddress.FromAscii("M0XYZ-1"),
+            LinkAddress.FromAscii("G4ABC-1"),
+            Echo.Protocol,
+            new HostTag(1)).Should().Be(SendResult.Accepted);
+        await PumpAsync(clock, () => listener.Rig.Transmitted.Length >= 1, "the listener to answer the request", pinger, listener);
+
+        string[] heard = await listener.LinesAsync();
+        heard.Should().Contain(l => l.Contains("Ping 1 from address ", StringComparison.Ordinal) && l.Contains(": answering", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task On_air_from_cold_each_station_sends_its_identification_and_Morse_before_its_data_and_the_next_transmission_waits_for_the_other_stations_Morse()
     {
         var clock = new VirtualAir.Clock();

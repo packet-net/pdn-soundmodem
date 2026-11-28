@@ -32,7 +32,7 @@ internal sealed class ToolSession : IAsyncDisposable
     private readonly string _call;
     private readonly LinkAddress _from;
     private readonly LinkAddress? _to;
-    private readonly Dictionary<uint, string> _names = [];
+    private readonly ConcurrentDictionary<uint, string> _names = [];
     private readonly ConcurrentDictionary<long, Action<Fate>> _fates = [];
     private readonly ConcurrentDictionary<ushort, Action<long>> _answers = [];
     private readonly Lock _restGate = new();
@@ -247,7 +247,7 @@ internal sealed class ToolSession : IAsyncDisposable
             for (int number = 1; number <= count && !stop.IsCancellationRequested; number++)
             {
                 ushort sequence = (ushort)number;
-                byte[] request = Echo.MakeRequest(sequence, size);
+                byte[] request = Echo.MakeRequest(sequence, size, _call);
                 var tag = new HostTag(number);
 
                 // One outcome for the ping, whichever comes first: the echo, the datagram dropped, or the wait running out on the session's clock. Each is completed by Wake, which counts it until this loop has carried on.
@@ -417,9 +417,15 @@ internal sealed class ToolSession : IAsyncDisposable
     private void OnReceived(ReceivedEvent e)
     {
         ReadOnlySpan<byte> datagram = e.Datagram.Span;
-        string who = Name(e.FromKey);
-        if (e.Protocol == Echo.Protocol && Echo.TryRead(datagram, out byte kind, out ushort sequence))
+        if (e.Protocol == Echo.Protocol && Echo.TryRead(datagram, out byte kind, out ushort sequence, out string? sender))
         {
+            // A request carries the sender's own address, so the listener can name a station it has only heard a ping from. The library's trace lines still use the library's own names.
+            if (sender is not null)
+            {
+                _names[e.FromKey] = sender;
+            }
+
+            string who = Name(e.FromKey);
             if (kind == Echo.Reply)
             {
                 if (_to is { } to && e.FromKey == to.Key && _answers.TryRemove(sequence, out Action<long>? deliver))
@@ -452,7 +458,7 @@ internal sealed class ToolSession : IAsyncDisposable
             return;
         }
 
-        _log.Write($"Received {Bytes(datagram.Length)} from {who}{PrintableText(datagram)}");
+        _log.Write($"Received {Bytes(datagram.Length)} from {Name(e.FromKey)}{PrintableText(datagram)}");
     }
 
     private string Name(uint key) => _names.TryGetValue(key, out string? name) ? name : $"address {key.ToString("x8", CultureInfo.InvariantCulture)}";

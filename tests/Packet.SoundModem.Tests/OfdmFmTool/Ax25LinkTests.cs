@@ -2,6 +2,7 @@ using AwesomeAssertions;
 using Packet.Ax25;
 using Packet.Core;
 using Packet.SoundModem.Modems.OfdmFmStation;
+using Packet.SoundModem.OfdmFmTool;
 using Packet.SoundModem.OfdmFmTool.Ax25;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
 
@@ -167,6 +168,59 @@ public class Ax25LinkTests
 
     /// <summary>The number of the answering station's keyup that is lost: one that carries the transfer's data.</summary>
     private const int LostKeyup = 3;
+
+    [Fact]
+    public async Task Answer_with_once_stops_after_the_first_session_has_ended()
+    {
+        await using var bench = new Ax25Bench();
+        await bench.StartAsync();
+        using var stop = new CancellationTokenSource();
+        Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token, once: true);
+        Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", 100, null, stop.Token);
+
+        await bench.PumpAsync(() => answering.IsCompleted && calling.IsCompleted, "the first session to end and the answerer to stop");
+
+        (await answering).Should().Be(0);
+        (await calling).Should().Be(0);
+        bench.Answerer.Link.Said.Should().Contain(line => line.StartsWith("Disconnected from", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Answer_without_once_keeps_answering_after_the_first_session_has_ended()
+    {
+        await using var bench = new Ax25Bench();
+        await bench.StartAsync();
+        using var stop = new CancellationTokenSource();
+        Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
+        Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", 100, null, stop.Token);
+
+        await bench.PumpAsync(() => calling.IsCompleted, "the first session to end");
+
+        (await calling).Should().Be(0);
+        answering.IsCompleted.Should().BeFalse("without --once the command runs until it is stopped");
+        stop.Cancel();
+        (await answering).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Frames_the_port_refuses_while_it_is_closing_are_not_reported()
+    {
+        await using var rig = new StationRig();
+        rig.Host.SetIdentity("G4ABC-1");
+        await using var log = new StampedLog(rig.Clock, _ => { });
+        var link = new Ax25Link(rig.Host, rig.Channel, "G4ABC-1", rig.Clock, log);
+        await link.StartAsync();
+        var refused = new TaskCompletionSource();
+        link.Transport.Refused += _ => refused.TrySetResult();
+        byte[] frame = Ax25Frame.Ui(new Callsign("M0XYZ", 1), new Callsign("G4ABC", 1), "x"u8, Ax25Frame.PidNoLayer3).ToBytes();
+        Task<Packet.Ax25.Transport.TxCompletion> sent = link.Transport.SendAwaitingCompletionAsync(frame);
+
+        await link.DisposeAsync();
+        await Eventually.SignalAsync(refused.Task, "the transport to refuse the frame the closing port still held");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => sent);
+
+        link.Said.Should().NotContain(line => line.Contains("frame port closed", StringComparison.Ordinal));
+    }
 
     [Fact]
     public async Task A_frame_equal_to_one_still_waiting_in_the_modem_is_not_sent_again_and_its_task_ends_as_the_originals_does()

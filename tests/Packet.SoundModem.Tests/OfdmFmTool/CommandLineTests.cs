@@ -59,6 +59,17 @@ public class CommandLineTests
         result.Options.RecordFile.Should().Be("a.wav");
     }
 
+    [Fact]
+    public void Answer_reads_once_and_no_other_command_does()
+    {
+        CommandLine.Parse(["answer", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC-1", "--once"]).Options!.Once.Should().BeTrue();
+        CommandLine.Parse(["answer", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC-1"]).Options!.Once.Should().BeFalse("without the option nothing changes");
+
+        ParseResult elsewhere = CommandLine.Parse(["listen", "--device", "d", "--call", "G4ABC-1", "--once"]);
+        elsewhere.Options.Should().BeNull();
+        elsewhere.Error.Should().StartWith("--once does not apply to listen");
+    }
+
     [Theory]
     [InlineData("--help")]
     [InlineData("help")]
@@ -75,6 +86,7 @@ public class CommandLineTests
     [InlineData("send --device d --ptt serial:x --call G4ABC --to M0XYZ", "no text to send")]
     [InlineData("ping --device d --ptt serial:x --call G4ABC", "--to is needed")]
     [InlineData("listen --device d --call G4ABC --to M0XYZ", "--to does not apply to listen")]
+    [InlineData("listen --device d --call G4ABC --once", "--once does not apply to listen")]
     [InlineData("send --device d --ptt serial:x --call G4ABC --to M0XYZ --count 3 hi", "--count does not apply to send")]
     [InlineData("listen --device d --call G4ABC --frob", "unknown option --frob")]
     [InlineData("listen --device d --call G4ABC stray", "unexpected argument stray")]
@@ -101,7 +113,7 @@ public class CommandLineTests
     public void The_usage_text_is_plain_ascii_and_names_every_option()
     {
         Usage.Text.Should().MatchRegex("^[\\x20-\\x7e\\n]+$");
-        foreach (string option in new[] { "--device", "--ptt", "--call", "--to", "--count", "--size", "--detail", "--log", "--record" })
+        foreach (string option in new[] { "--device", "--ptt", "--call", "--to", "--count", "--size", "--once", "--detail", "--log", "--record", "--version" })
         {
             Usage.Text.Should().Contain(option);
         }

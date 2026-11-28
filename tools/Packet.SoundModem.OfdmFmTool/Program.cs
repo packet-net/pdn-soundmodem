@@ -8,6 +8,12 @@ if (parsed.Help)
     return 0;
 }
 
+if (parsed.Version)
+{
+    Console.WriteLine(Versions.Line());
+    return 0;
+}
+
 if (parsed.Options is not { } options)
 {
     Console.Error.WriteLine(StampedLog.Format(time, parsed.Error!));

@@ -29,6 +29,7 @@ internal sealed class Ax25Link : IAsyncDisposable
     private readonly ConcurrentQueue<string> _said = new();
     private Ax25Listener? _listener;
     private Action<Ax25Session, DataLinkSignal>? _onSignal;
+    private volatile bool _closing;
 
     /// <param name="host">The station host, already given its identity.</param>
     /// <param name="channel">The channel the host listens on.</param>
@@ -44,7 +45,14 @@ internal sealed class Ax25Link : IAsyncDisposable
         _host = host;
         _port = OfdmFmFramePort.Attach(channel, 0, host);
         Transport = new OfdmFmAx25Transport(_port, host, channel, 0, time);
-        Transport.Refused += reason => Say($"Modem refused a frame: {reason}");
+        Transport.Refused += reason =>
+        {
+            // A port that is being closed refuses whatever was still waiting for the air. That is the end of the run, not news about the link.
+            if (!_closing)
+            {
+                Say($"Modem refused a frame: {reason}");
+            }
+        };
         host.LinkState += OnLinkState;
     }
 
@@ -69,10 +77,11 @@ internal sealed class Ax25Link : IAsyncDisposable
         await listener.StartAsync().ConfigureAwait(false);
     }
 
-    /// <summary>Accepts connections until <paramref name="stop"/> is cancelled.</summary>
-    public async Task<int> AnswerAsync(CancellationToken stop)
+    /// <summary>Accepts connections until <paramref name="stop"/> is cancelled, or, with <paramref name="once"/>, until the first session has ended.</summary>
+    public async Task<int> AnswerAsync(CancellationToken stop, bool once = false)
     {
         var behaviours = new ConcurrentDictionary<Ax25Session, AnswerBehaviour>();
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _onSignal = (session, signal) =>
         {
             string peer = session.Context.Remote.ToString();
@@ -103,19 +112,36 @@ internal sealed class Ax25Link : IAsyncDisposable
 
                     break;
                 case DataLinkDisconnectIndication or DataLinkDisconnectConfirm:
-                    behaviours.TryRemove(session, out _);
                     Say($"Disconnected from {peer}");
+                    if (behaviours.TryRemove(session, out _))
+                    {
+                        ended.TrySetResult();
+                    }
+
                     break;
                 case DataLinkErrorIndication error:
                     Say($"Link error with {peer}: {error.Code}");
+                    if (behaviours.TryRemove(session, out _))
+                    {
+                        ended.TrySetResult();
+                    }
+
                     break;
             }
         };
 
         Say($"Answering as {_callText}");
+        Task stopped = Task.Delay(Timeout.InfiniteTimeSpan, stop);
         try
         {
-            await Task.Delay(Timeout.InfiniteTimeSpan, stop).ConfigureAwait(false);
+            if (once)
+            {
+                await Task.WhenAny(stopped, ended.Task).ConfigureAwait(false);
+            }
+            else
+            {
+                await stopped.ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -334,6 +360,7 @@ internal sealed class Ax25Link : IAsyncDisposable
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
+        _closing = true;
         if (_listener is not null)
         {
             await _listener.DisposeAsync().ConfigureAwait(false);
