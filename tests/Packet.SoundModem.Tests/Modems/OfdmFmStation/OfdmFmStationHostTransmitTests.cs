@@ -262,6 +262,40 @@ public class OfdmFmStationHostTransmitTests
         allocated.Should().Be(0);
     }
 
+    [Fact]
+    public async Task A_host_with_nothing_to_send_and_the_audio_carrier_guess_allocates_nothing_per_block()
+    {
+        await using var rig = new StationRig(audioFallback: true);
+        rig.Channel.BusySource.Should()
+            .BeOfType<Packet.SoundModem.CarrierSense.FmShapeBusyDetector>("the channel fell back to the guess");
+        await rig.FeedAsync(50);
+
+        // An idle open-squelch channel rather than digital silence: silence measures as nothing
+        // and never seeds the guess's reference, so its reference, busy and hold states would go
+        // unexercised.
+        var random = new Random(7);
+        float[] idle = new float[StationAir.Block];
+        for (int i = 0; i < idle.Length; i++)
+        {
+            idle[i] = (float)((random.NextDouble() * 2) - 1) * 0.16f;
+        }
+
+        for (int i = 0; i < 200; i++)
+        {
+            rig.Channel.ProcessReceive(idle); // four seconds: the guess's own warm-up is two
+        }
+
+        long allocated = AllocationMeasure.Smallest(() =>
+        {
+            for (int i = 0; i < 50; i++)
+            {
+                rig.Channel.ProcessReceive(idle);
+            }
+        });
+
+        allocated.Should().Be(0, "the audio thread runs the guess every block and must not collect on it");
+    }
+
     /// <summary>A data burst from another station, with a second of quiet in front of it and two after.</summary>
     private static float[] ForeignBurst(byte[] datagram)
     {

@@ -255,11 +255,11 @@ public class OfdmFmStationHostIdentTests
     }
 
     [Fact]
-    public async Task A_host_with_an_identity_and_nothing_to_send_allocates_nothing_per_block()
+    public async Task A_host_with_an_identity_and_nothing_to_send_allocates_nothing_per_block_with_the_audio_carrier_guess()
     {
-        var radio = new FakeRadio();
-        radio.Set(false);
-        await using var rig = new StationRig(radio: radio);
+        await using var rig = new StationRig(audioFallback: true);
+        rig.Channel.BusySource.Should()
+            .BeOfType<Packet.SoundModem.CarrierSense.FmShapeBusyDetector>("the channel fell back to the guess");
         Identify(rig);
         await rig.FeedAsync(50);
         float[] quiet = new float[StationAir.Block];

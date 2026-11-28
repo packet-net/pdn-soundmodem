@@ -354,13 +354,44 @@ public sealed class SoundModemChannel
     /// <see cref="ChannelBusyFor(int)"/>, the same question asked about its own sub-channel.
     /// What stays here is the station-wide answer - is anything at all going on out there - which
     /// is what the waterfall, the station page and the diagnostics are asking.</para>
+    /// <para><b>It allocates nothing.</b> Two <c>Enumerable.Any</c> calls over
+    /// <c>_modems.Values</c> would make a delegate and box a dictionary enumerator on every
+    /// call, and this is asked by the diagnostics, the transmit lease's status and the S5066
+    /// bridge, some of them many times a second. Two loops do the same thing - each stops at the
+    /// first modem that asserts, as <c>Any</c> did - with nothing to collect.</para>
     /// </remarks>
-    public bool ChannelBusy =>
-        _transmitting
-        || CarrierSenseRule.Occupied(
-            _busySource?.Busy,
-            anyCarrierDetect: _modems.Values.Any(m => Hears(m) && m.CarrierDetect),
-            anyAudioBusy: _modems.Values.Any(m => Hears(m) && m.ChannelBusy));
+    public bool ChannelBusy
+    {
+        get
+        {
+            if (_transmitting)
+            {
+                return true;
+            }
+
+            bool anyCarrierDetect = false;
+            foreach ((int _, IModem modem) in _modems)
+            {
+                if (Hears(modem) && modem.CarrierDetect)
+                {
+                    anyCarrierDetect = true;
+                    break;
+                }
+            }
+
+            bool anyAudioBusy = false;
+            foreach ((int _, IModem modem) in _modems)
+            {
+                if (Hears(modem) && modem.ChannelBusy)
+                {
+                    anyAudioBusy = true;
+                    break;
+                }
+            }
+
+            return CarrierSenseRule.Occupied(_busySource?.Busy, anyCarrierDetect, anyAudioBusy);
+        }
+    }
 
     /// <summary>
     /// True while the channel is occupied <em>as far as one sub-channel is concerned</em>: we are
