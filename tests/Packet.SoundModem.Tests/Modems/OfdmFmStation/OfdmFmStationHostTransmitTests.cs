@@ -25,6 +25,20 @@ public class OfdmFmStationHostTransmitTests
 
     private static void Identify(StationRig rig) => rig.Host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
 
+    [Fact]
+    public async Task A_large_TXDELAY_is_capped_for_the_station_only_and_reported_once()
+    {
+        await using var rig = new StationRig(txDelayMilliseconds: 2550);
+        Identify(rig);
+        rig.Host.SetIdentity("G4ABC");
+        rig.Notices.Should().Equal("OFDM-FM TXDELAY capped at 300 ms");
+        rig.Channel.Csma.TxDelayMilliseconds.Should().Be(2550);
+        rig.StartTransmitter();
+        SendEveryone(rig);
+        await rig.PumpAsync(() => rig.Transmitted.Length == 1, "the capped burst to finish");
+        AssertEveryKeyupWasSilenceThenTheStationsSamplesThenTail(rig, 300, 20, rig.Requests);
+    }
+
     private static SendResult SendEveryone(StationRig rig, int tag = 1) =>
         rig.Host.Send(Datagram(tag, 40), LinkAddress.Everyone, Me, LinkProtocol.NoLayer3, new HostTag(tag));
 

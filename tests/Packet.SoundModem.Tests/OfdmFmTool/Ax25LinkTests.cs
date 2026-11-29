@@ -73,7 +73,7 @@ public class Ax25LinkTests
     {
         await using var bench = new Ax25Bench();
         await bench.StartAsync();
-        bench.Lose = (side, keyup) => ReferenceEquals(side, bench.Answerer) && keyup == LostKeyup;
+        bench.LoseFirstTransferBurst();
         using var stop = new CancellationTokenSource();
         Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
         Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", 2000, null, stop.Token);
@@ -81,6 +81,7 @@ public class Ax25LinkTests
         await bench.PumpAsync(() => calling.IsCompleted, "the transfer to complete in spite of the lost burst");
 
         (await calling).Should().Be(0, "no byte was damaged and the link held");
+        bench.ErasedTransferKeyup.Should().NotBeNull();
         string result = bench.Caller.Link.Said.Single(l => l.StartsWith("Received 2000 bytes in ", StringComparison.Ordinal));
         Console.WriteLine(result);
         (long sent, long repeated) = bench.Answerer.Link.CountsFor("G4ABC-1");
@@ -113,7 +114,7 @@ public class Ax25LinkTests
     {
         await using var bench = new Ax25Bench();
         await bench.StartAsync();
-        bench.Lose = (side, keyup) => ReferenceEquals(side, bench.Answerer) && keyup == LostBigKeyup;
+        bench.LoseFirstTransferBurst();
         using var stop = new CancellationTokenSource();
         Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
         Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", 20000, null, stop.Token);
@@ -122,14 +123,12 @@ public class Ax25LinkTests
 
         (await calling).Should().Be(0);
         Report("one burst lost", bench);
+        bench.ErasedTransferKeyup.Should().NotBeNull();
         (long sent, long repeated) = bench.Answerer.Link.CountsFor("G4ABC-1");
         repeated.Should().BeGreaterThan(0);
         stop.Cancel();
         await answering;
     }
-
-    /// <summary>The number of the answering station's keyup that is lost: the first of the large data bursts of a 20000 byte transfer.</summary>
-    private const int LostBigKeyup = 3;
 
     [Theory]
     [InlineData(5)]
@@ -165,9 +164,6 @@ public class Ax25LinkTests
         Console.WriteLine($"[{what}] {result}\n[{what}] {rates}\n[{what}] answerer: " + string.Join(" | ", bench.Answerer.Link.Said.Where(l => l.StartsWith("Link to", StringComparison.Ordinal))));
         Console.WriteLine($"[{what}] caller: " + string.Join(" | ", bench.Caller.Link.Said.Where(l => l.StartsWith("Link to", StringComparison.Ordinal))));
     }
-
-    /// <summary>The number of the answering station's keyup that is lost: one that carries the transfer's data.</summary>
-    private const int LostKeyup = 3;
 
     [Fact]
     public async Task Answer_with_once_stops_after_the_first_session_has_ended()

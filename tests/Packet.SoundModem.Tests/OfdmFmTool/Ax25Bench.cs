@@ -1,5 +1,8 @@
 using AwesomeAssertions;
+using M0LTE.OfdmFm;
 using Microsoft.Extensions.Time.Testing;
+using Packet.Ax25;
+using Packet.Core;
 using Packet.SoundModem.OfdmFmTool;
 using Packet.SoundModem.OfdmFmTool.Ax25;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
@@ -46,8 +49,49 @@ internal sealed class Ax25Bench : IAsyncDisposable
 
     public Side Answerer { get; }
 
-    /// <summary>Asked for each burst a station puts on the air: the station and the number of its keyup (1 is its first). True: the other station hears silence for it.</summary>
-    public Func<Side, int, bool>? Lose { get; set; }
+    public int? ErasedTransferKeyup { get; private set; }
+
+    /// <summary>Erase the whole first answering burst carrying the start of the requested pattern, including any other frames it shares the burst with.</summary>
+    public void LoseFirstTransferBurst()
+    {
+        byte[] prefix = TestPattern.Make(32);
+        Answerer.Rig.Air.OnKey = () =>
+        {
+            if (ErasedTransferKeyup is null && CarriesTransfer(Answerer.Rig.Requests[^1].Samples, prefix))
+            {
+                ErasedTransferKeyup = Answerer.Rig.Air.KeyAttempts;
+            }
+        };
+    }
+
+    private static bool CarriesTransfer(float[] audio, byte[] prefix)
+    {
+        var reader = new HeaderReader();
+        foreach (FormatOpening opening in Enum.GetValues<FormatOpening>())
+        {
+            if (!reader.TryRead(audio, BurstRenderer.DefaultLeadSamples, opening, out BurstHeader header) || header.Kind != BurstKind.Data)
+            {
+                continue;
+            }
+
+            var payload = new byte[PayloadReceiver.PayloadRoom(header)];
+            var result = new PayloadReceiver().Receive(audio, BurstRenderer.DefaultLeadSamples, header, reader.Bits, payload);
+            if (!result.CheckPassed || !PayloadCodec.TryUnpack(payload.AsSpan(0, result.PayloadBytes), header.Destination == 0, out _, out var frames))
+            {
+                continue;
+            }
+
+            while (frames.TryNext(out var bytes))
+            {
+                if (Ax25Frame.TryParse(bytes, Ax25ParseOptions.Lenient, extended: true, out var frame) && frame.FrameType == Ax25FrameType.I && frame.Info.Span.StartsWith(prefix))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>Asked for each burst a station puts on the air: the standard deviation of white noise added to what the other station hears, 0 for none. Fixed seed; the noise only has to be there.</summary>
     public Func<Side, int, double>? NoiseFor { get; set; }
@@ -99,7 +143,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
     private void Hear(Side from, Side to, ReadOnlySpan<float> chunk)
     {
         int keyup = from.Rig.Air.KeyAttempts;
-        if (Lose?.Invoke(from, keyup) == true)
+        if (from == Answerer && keyup == ErasedTransferKeyup)
         {
             to.Rig.Channel.ProcessReceive(new float[chunk.Length]);
             return;

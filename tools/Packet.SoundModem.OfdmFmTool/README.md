@@ -30,6 +30,8 @@ pdn-ofdm --version
 
 ## Output
 
+The adaptive OFDM-FM station caps TXDELAY at 300 ms so a peer can detect a transmission during its reserved reply turn. A higher configured value still applies to other modes.
+
 Every command's first line names the tool and the modem library, as `pdn-ofdm <version>, M0LTE.OfdmFm <version>`; `--help` ends with the same line, and `--version` prints it on its own. Every other line starts with UTC time, then the modem's own words. This is a simulated run from two cold stations, so the clock starts at zero:
 
 ```
