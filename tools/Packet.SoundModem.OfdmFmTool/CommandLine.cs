@@ -37,6 +37,9 @@ internal sealed record ToolOptions
     /// <summary>Where the radio's own carrier indication comes from (<c>tait:DEVICE</c>), or null for none.</summary>
     public string? Carrier { get; init; }
 
+    /// <summary>For answer: stop after the first session has ended.</summary>
+    public bool Once { get; init; }
+
     public bool Detail { get; init; }
 
     public string? LogFile { get; init; }
@@ -48,14 +51,16 @@ internal sealed record ToolOptions
     public const int DefaultSize = 32;
 }
 
-/// <summary>The outcome of reading the command line: the options, the help text wanted, or one line saying what is wrong.</summary>
-internal sealed record ParseResult(ToolOptions? Options, bool Help, string? Error)
+/// <summary>The outcome of reading the command line: the options, the help text wanted, the versions wanted, or one line saying what is wrong.</summary>
+internal sealed record ParseResult(ToolOptions? Options, bool Help, bool Version, string? Error)
 {
-    public static ParseResult Ok(ToolOptions options) => new(options, false, null);
+    public static ParseResult Ok(ToolOptions options) => new(options, false, false, null);
 
-    public static ParseResult ShowHelp() => new(null, true, null);
+    public static ParseResult ShowHelp() => new(null, true, false, null);
 
-    public static ParseResult Fail(string error) => new(null, false, error);
+    public static ParseResult ShowVersion() => new(null, false, true, null);
+
+    public static ParseResult Fail(string error) => new(null, false, false, error);
 }
 
 /// <summary>Reads the command line. Pure: nothing is opened and nothing is printed.</summary>
@@ -70,6 +75,11 @@ internal static class CommandLine
         if (args.Count == 0 || args[0] is "--help" or "-h" or "help")
         {
             return ParseResult.ShowHelp();
+        }
+
+        if (args[0] == "--version")
+        {
+            return ParseResult.ShowVersion();
         }
 
         Verb verb;
@@ -96,6 +106,7 @@ internal static class CommandLine
 
         var values = new Dictionary<string, string>();
         bool detail = false;
+        bool once = false;
         var words = new List<string>();
         for (int i = 1; i < args.Count; i++)
         {
@@ -114,6 +125,10 @@ internal static class CommandLine
             if (arg == "--detail")
             {
                 detail = true;
+            }
+            else if (arg == "--once")
+            {
+                once = true;
             }
             else if (ValueOptions.Contains(arg))
             {
@@ -139,6 +154,11 @@ internal static class CommandLine
             {
                 return ParseResult.Fail($"unexpected argument {arg}{SeeHelp}");
             }
+        }
+
+        if (once && verb != Verb.Answer)
+        {
+            return ParseResult.Fail($"--once does not apply to {args[0]}{SeeHelp}");
         }
 
         foreach (string option in values.Keys)
@@ -258,6 +278,7 @@ internal static class CommandLine
             Size = size,
             Get = get,
             Carrier = carrier,
+            Once = once,
             Detail = detail,
             LogFile = values.GetValueOrDefault("--log"),
             RecordFile = values.GetValueOrDefault("--record"),

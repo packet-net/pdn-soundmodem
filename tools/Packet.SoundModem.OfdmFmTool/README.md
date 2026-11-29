@@ -6,8 +6,9 @@ A small command-line tool that drives the adaptive OFDM-FM modem directly: one s
 pdn-ofdm listen --device SPEC [--ptt SPEC] --call CALL [--detail] [--log FILE] [--record FILE.wav]
 pdn-ofdm send   --device SPEC  --ptt SPEC  --call CALL --to ADDRESS [...] TEXT...
 pdn-ofdm ping   --device SPEC  --ptt SPEC  --call CALL --to ADDRESS [--count N] [--size BYTES] [...]
-pdn-ofdm answer --device SPEC  --ptt SPEC  --call CALL [...]
+pdn-ofdm answer --device SPEC  --ptt SPEC  --call CALL [--once] [...]
 pdn-ofdm call   --device SPEC  --ptt SPEC  --call CALL --to CALLSIGN [--get BYTES] [...]
+pdn-ofdm --version
 ```
 
 `--device` and `--ptt` are the daemon's own: an ALSA name or `pipe:IN,OUT[,RATE]`, and `serial:DEVICE[:rts|:dtr]` or `cm108:HIDRAW[:GPIO]`. `--call` is this station's callsign and the link address it sends from and answers to; `--to` is the other station's link address. Both are typed as written and upper-cased.
@@ -23,13 +24,13 @@ pdn-ofdm call   --device SPEC  --ptt SPEC  --call CALL --to CALLSIGN [--get BYTE
 
 `--carrier tait:DEVICE` takes the radio's own carrier indication from a Tait's control port (28800 baud, carrier detect only): it asks the radio to report carrier changes and sends nothing else. `--detail` raises the trace to detail level. `--log FILE` appends every line to a file. `--record FILE.wav` writes the received audio, 48 kHz mono. Ctrl-C stops cleanly and releases the PTT.
 
-- `answer` accepts AX.25 connections to `--call`. It sends a one-line banner, echoes each line, sends `n` bytes of a printable pattern on `SEND n`, reports its frame counts on `STATS` and disconnects on `BYE`.
+- `answer` accepts AX.25 connections to `--call`. It sends a one-line banner, echoes each line, sends `n` bytes of a printable pattern on `SEND n`, reports its frame counts on `STATS` and disconnects on `BYE`. With `--once` it releases everything and exits 0 after the first session has ended, however it ended.
 - `call` connects to a callsign and is interactive: each line typed is sent, each line received is printed. With `--get BYTES` it asks for that many bytes, times them from the request to the last byte, prints the throughput and how many frames the other side sent again, and disconnects.
   The link is modulo 128 (SABME; the stack falls back for a peer that cannot), 256 bytes a frame. Its window and acknowledgement timer follow what the modem says about the link: one frame and 30 s until the peer is located and a rate is known each way, then as many frames as one burst carries at the rate out (at most 32) and a timer worked out from the answer's parts (at least 6 s). Delay 1 s, idle poll 120 s, 10 retries. `--get` also prints the modem's rate each way.
 
 ## Output
 
-Every line starts with UTC time, then the modem's own words. This is a simulated run from two cold stations, so the clock starts at zero:
+Every command's first line names the tool and the modem library, as `pdn-ofdm <version>, M0LTE.OfdmFm <version>`; `--help` ends with the same line, and `--version` prints it on its own. Every other line starts with UTC time, then the modem's own words. This is a simulated run from two cold stations, so the clock starts at zero:
 
 ```
 00:00:05.80  Sent identification as G4ABC-1, 1.36 s on air
@@ -47,7 +48,7 @@ The station identifies before it first transmits: its identification burst, then
 
 ## The echo
 
-The ping is this tool's own convention, not part of the modem: a datagram under protocol byte `0xC1` whose payload is a kind byte (1 request, 2 reply), a two-byte sequence number and filler to the size asked for. The listener answers a request by sending the same bytes back with kind 2.
+The ping is this tool's own convention, not part of the modem: a datagram under protocol byte `0xC1` whose payload is a kind byte (1 request, 2 reply), a two-byte sequence number and filler to the size asked for. A request also carries the sender's address after those three bytes, when the size has room, so a listener can name a station it has only heard a ping from; the listener's own lines use it, while the modem's trace lines keep the library's names. The listener answers a request by sending the same bytes back with kind 2. A tool that predates the address still answers, because it reads only the first three bytes.
 
 ## Building for a Raspberry Pi
 
