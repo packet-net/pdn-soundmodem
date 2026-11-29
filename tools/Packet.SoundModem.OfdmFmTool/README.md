@@ -46,6 +46,8 @@ Every command's first line names the tool and the modem library, as `pdn-ofdm <v
 
 The first ping includes both stations identifying; the rest take what the radio takes.
 
+Every run also says how busy the channel was: a line at each whole minute the station has run, and one at the end for the whole run. Each splits the time into busy, this station's own transmissions, other stations' bursts that were read, and the rest (a signal that could not be read).
+
 The station identifies before it first transmits: its identification burst, then the callsign in Morse, then the data. The time of each identification is kept in `${XDG_STATE_HOME:-$HOME/.local/state}/pdn-ofdm/`, one file for each callsign and device, so that running the tool again within ten minutes does not identify again.
 
 ## The echo

@@ -117,6 +117,8 @@ public class OfdmFmStationHostOperationsTests
         Raise(host, nameof(OfdmStation.PathReport), e => host.PathReport += e, new PathReportEvent(address, 2, true));
         Raise(host, nameof(OfdmStation.BurstNotDecoded), e => host.BurstNotDecoded += e, new BurstNotDecodedEvent(address, [new HostTag(4), new HostTag(5)]));
         Raise(host, nameof(OfdmStation.ChannelBusy), e => host.ChannelBusy += e, new ChannelBusyEvent(true));
+        Raise(host, nameof(OfdmStation.ChannelOccupancyReported), e => host.ChannelOccupancyReported += e,
+            new ChannelOccupancyEvent(12.5, new ChannelOccupancyShare(0.4, 0.1, 0.2, 0.1), new ChannelOccupancyShare(0.3, 0.1, 0.15, 0.05)));
         Raise(host, nameof(OfdmStation.Congestion), e => host.Congestion += e, new CongestionEvent(address, false));
         Raise(host, nameof(OfdmStation.ModemSent), e => host.ModemSent += e, new ModemSentEvent(ModemSentKind.Identification, 1));
         Raise(host, nameof(OfdmStation.Identified), e => host.Identified += e, new IdentifiedEvent("M0XYZ", 0));
