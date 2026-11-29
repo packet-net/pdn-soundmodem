@@ -346,7 +346,9 @@ public class OfdmFmFramePortStationTests
 
         Task sent = a.Rig.Channel.EnqueueTransmit(PortRig.Sub, frame);
         a.Transmitted.Should().BeEmpty("it has not gone");
-        await StationRig.PumpAsync(() => b.Rig.Received.Length >= 1, "the frame to arrive", a.Rig, b.Rig);
+
+        // The port's book ends with the station's keyup, which ends at the first unkeyed block the pump feeds, so the pump must keep feeding until the frame has been announced.
+        await StationRig.PumpAsync(() => b.Rig.Received.Length >= 1 && a.Transmitted.Length >= 1, "the frame to arrive and the channel to announce it", a.Rig, b.Rig);
         await Settled(sent, "the channel's task");
 
         a.Transmitted.Should().ContainSingle().Which.Should().Equal(frame);

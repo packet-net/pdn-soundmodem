@@ -28,6 +28,8 @@ internal static class Usage
           --get BYTES      call: ask for BYTES, time them and disconnect.
           --once           answer: stop after the first session has ended.
           --carrier SPEC   The radio's own carrier indication: tait:DEVICE (its control port).
+          --txdelay MS     Silence from keying to the station's own 88 ms lead-in
+                           (default 0; held to 300).
           --detail         Trace in detail.
           --log FILE       Append every line to FILE.
           --record FILE    Write the received audio to FILE, 48 kHz mono WAV.

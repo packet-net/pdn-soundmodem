@@ -24,6 +24,12 @@ public sealed class OfdmFmStationHostOptions
     /// </summary>
     public int SubChannel { get; init; }
 
+    /// <summary>
+    /// The silence the host puts in front of each burst's rendered samples, in milliseconds: the time from keying to the first sample of the station's own 88 ms lead-in. Zero (the default) puts none, because that
+    /// lead-in is already longer than the 66 ms the bench radios needed. This is not the channel's TXDELAY, which belongs to the other modes. Held to <c>MaxLeadMilliseconds</c>, the protocol's bound.
+    /// </summary>
+    public int LeadInMilliseconds { get; init; }
+
     /// <summary>The audio frequency of the Morse identification, in Hz: where it sits in the passband, which the hosting program may need to place. Default 1500.</summary>
     public double MorseToneHz { get; init; } = 1500;
 
@@ -72,7 +78,7 @@ public sealed class OfdmFmStationHostOptions
 /// <para>
 /// <b>Transmitting.</b> The station has no identity until the host gives it one (<see cref="SetIdentity"/>), and transmits nothing without one. It decides when to transmit and asks for it with a request:
 /// the host hands the request, once the station's count has reached its earliest sample, to the channel as a transmission that owns its own timing (the station has already waited its turn; the channel's CSMA must not run),
-/// queued under the host as its own keyup identity, and the channel gives back the key-up delay as silence in front of a copy of the station's samples. The key-up delay and tail are the channel's (<c>Csma</c>); persistence and slot time have no effect.
+/// queued under the host as its own keyup identity, and the host puts the configured lead-in (none by default) as silence in front of a copy of the station's samples. The lead-in is the host's own setting, not the channel's TXDELAY, which is for the other modes; the tail is still the channel's (<c>Csma</c>), and persistence and slot time have no effect.
 /// The run of keyed blocks IS the keyup: <see cref="TransmitBook"/> reports its first block to the station as the start and the first unkeyed block after it as the end.
 /// Everything the transmitter says from its own thread (on air, finished, refused) is queued and applied on the receive thread, under the lock, at the start of the next block.
 /// </para>
@@ -84,10 +90,10 @@ public sealed class OfdmFmStationHostOptions
 /// <para>
 /// <b>Identification and the Morse.</b> The one rule for when is the station's: before a transmission of its own accord, when it has never identified or ten minutes of its own clock have passed since its last identification burst started
 /// (an idle station never identifies), the station asks to transmit its identification first, and the transmission that made it due follows. The host recognises that request (the station flags it, <c>TransmitRequestEvent.Identification</c>; a lone report may be requested ahead of it and carries no Morse) and keys it as
-/// one transmission: the key-up delay as silence, the identification burst, a short gap, then the callsign in Morse (tone, speed and level from the options). The station is told the Morse's length beforehand
+/// one transmission: the host's lead-in as silence, the identification burst, a short gap, then the callsign in Morse (tone, speed and level from the options). The station is told the Morse's length beforehand
 /// (<c>SetIdentificationTail</c>, whenever the identity is set) so that every station that hears the burst stays off the channel until it is over, and is told the transmission ended when the Morse has gone.
 /// The host runs no clock of its own for this and does not use <see cref="StationIdentifier"/>'s rule. <see cref="MorseIdentSent"/> is raised when the Morse has gone, and <see cref="IdentificationStarted"/>, with the time on the host's clock,
-/// as the burst goes on air: that is the moment for a program to write down (<see cref="IdentificationNote"/>). The longest such key-up is the key-up delay, the identification burst (at most 1.5 s), the gap and the Morse of a 16 character callsign (12.9 s at 20 words a minute), under 17 s.
+/// as the burst goes on air: that is the moment for a program to write down (<see cref="IdentificationNote"/>). The longest such key-up is the host's lead-in, the station's own 88 ms, the identification burst (at most 1.5 s), the gap and the Morse of a 16 character callsign (12.9 s at 20 words a minute), under 17.3 s.
 /// A refusal by the channel is the station's to answer, as for any request.
 /// </para>
 /// <para>
@@ -124,6 +130,7 @@ public sealed class OfdmFmStationHost : IDisposable
     // The identification's Morse. Touched under the lock. Only the request the station flags as its identification carries it.
     private const double MorseGapSeconds = 0.25;
     private const int MaxLeadMilliseconds = 300;
+    private readonly int _leadInMilliseconds;
     private readonly double _morseTone;
     private readonly double _morseSpeed;
     private readonly double _morseAmplitude;
@@ -146,6 +153,7 @@ public sealed class OfdmFmStationHost : IDisposable
         }
 
         options ??= new OfdmFmStationHostOptions();
+        ArgumentOutOfRangeException.ThrowIfNegative(options.LeadInMilliseconds);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MorseWordsPerMinute);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MorseAmplitude);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MorseToneHz);
@@ -154,6 +162,7 @@ public sealed class OfdmFmStationHost : IDisposable
             throw new ArgumentOutOfRangeException(nameof(options), options.MorseToneHz, "The Morse tone must be below half the channel's sample rate.");
         }
 
+        _leadInMilliseconds = options.LeadInMilliseconds;
         _morseTone = options.MorseToneHz;
         _morseSpeed = options.MorseWordsPerMinute;
         _morseAmplitude = options.MorseAmplitude;
@@ -333,7 +342,7 @@ public sealed class OfdmFmStationHost : IDisposable
             IdentityResult result = _station.SetIdentity(callsign);
             if (result == IdentityResult.Accepted && _station.Callsign is { } own && _morseText.Length == 0)
             {
-                if (_channel.Csma.TxDelayMilliseconds > MaxLeadMilliseconds)
+                if (_leadInMilliseconds > MaxLeadMilliseconds)
                 {
                     Notice?.Invoke($"OFDM-FM TXDELAY capped at {MaxLeadMilliseconds} ms");
                 }
@@ -430,6 +439,22 @@ public sealed class OfdmFmStationHost : IDisposable
     /// Bursts dropped from the decode queue since the host was made: decoding is behind the audio and the computer is too slow. Rising means loss.
     /// </summary>
     public long BurstsDropped => _station.BurstsDropped;
+
+    /// <summary>
+    /// How long each sender's carrier was up before the first training symbol of its bursts, as this station's receiver saw it, one entry per sender in the order each was first heard: the station's own
+    /// <c>Station.KeyUpLeads</c>, taken now. Each entry gives the address the sender is known by (0 when none is), how many of its bursts were measured and not, and the smallest, middle and largest lead in milliseconds.
+    /// Takes the host's lock; call it from outside the host's events, and not while the station is still being given audio if a consistent list is wanted.
+    /// </summary>
+    public IReadOnlyList<SenderKeyUp> KeyUpLeads
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _station.KeyUpLeads;
+            }
+        }
+    }
 
     /// <summary>How busy the channel has been over the last minute and ten minutes, at the station's clock now: the same figures as <see cref="ChannelOccupancyReported"/>, for a caller sampling rather than waiting.</summary>
     public ChannelOccupancySnapshot ChannelOccupancy
@@ -615,7 +640,7 @@ public sealed class OfdmFmStationHost : IDisposable
         request.Cancellation = new CancellationTokenSource();
         Interlocked.Increment(ref _signalsOwed);
         Task sent = _channel.EnqueueTransmit(
-            txDelay => request.Render(txDelay, _channel.SampleRate),
+            _ => request.Render(_leadInMilliseconds, _channel.SampleRate),
             rejected: _ => _inbox.Enqueue(new Signal(SignalKind.Refused, id)),
             ownsChannelTiming: true,
             source: this,
@@ -727,10 +752,10 @@ public sealed class OfdmFmStationHost : IDisposable
         /// <summary>True once the transmitter has started it.</summary>
         public bool OnAir { get; set; }
 
-        /// <summary>The key-up delay as silence, then a copy of the station's samples, then for an identification the gap and the Morse. Runs on the transmitter's thread; the station keeps the samples until it is told the transmission ended.</summary>
-        public float[] Render(int txDelayMilliseconds, int sampleRate)
+        /// <summary>The host's lead-in as silence, then a copy of the station's samples, then for an identification the gap and the Morse. Runs on the transmitter's thread; the station keeps the samples until it is told the transmission ended.</summary>
+        public float[] Render(int leadInMilliseconds, int sampleRate)
         {
-            int lead = (int)Math.Round(Math.Clamp(txDelayMilliseconds, 0, MaxLeadMilliseconds) / 1000.0 * sampleRate);
+            int lead = (int)Math.Round(Math.Clamp(leadInMilliseconds, 0, MaxLeadMilliseconds) / 1000.0 * sampleRate);
             int gap = Morse.Length > 0 ? (int)Math.Round(MorseGapSeconds * sampleRate) : 0;
             var audio = new float[lead + samples.Length + gap + Morse.Length];
             samples.Span.CopyTo(audio.AsSpan(lead));

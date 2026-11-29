@@ -3,7 +3,7 @@
 A small command-line tool that drives the adaptive OFDM-FM modem directly: one sound device, one PTT, one channel. No KISS, no daemon, no config file. The raw commands carry no AX.25; `answer` and `call` run packet.net's AX.25 stack over it, in the same process. It is for bench and field trials: listen, send a datagram, and time a ping to another station running the same tool.
 
 ```
-pdn-ofdm listen --device SPEC [--ptt SPEC] --call CALL [--detail] [--log FILE] [--record FILE.wav]
+pdn-ofdm listen --device SPEC [--ptt SPEC] --call CALL [--txdelay MS] [--detail] [--log FILE] [--record FILE.wav]
 pdn-ofdm send   --device SPEC  --ptt SPEC  --call CALL --to ADDRESS [...] TEXT...
 pdn-ofdm ping   --device SPEC  --ptt SPEC  --call CALL --to ADDRESS [--count N] [--size BYTES] [...]
 pdn-ofdm answer --device SPEC  --ptt SPEC  --call CALL [--once] [...]
@@ -30,7 +30,7 @@ pdn-ofdm --version
 
 ## Output
 
-The adaptive OFDM-FM station caps TXDELAY at 300 ms so a peer can detect a transmission during its reserved reply turn. A higher configured value still applies to other modes.
+The OFDM-FM host adds no silence of its own before a burst: the renderer already begins every burst with 88 ms of it, more than the bench radios needed. `--txdelay MS` asks for that much silence before the burst's own lead-in, for a bench run that wants it; the protocol holds it to 300 ms so a peer can find the start of the transmission during its reserved reply turn, and a higher value is capped to that and reported once.
 
 Every command's first line names the tool and the modem library, as `pdn-ofdm <version>, M0LTE.OfdmFm <version>`; `--help` ends with the same line, and `--version` prints it on its own. Every other line starts with UTC time, then the modem's own words. This is a simulated run from two cold stations, so the clock starts at zero:
 
@@ -47,6 +47,8 @@ Every command's first line names the tool and the modem library, as `pdn-ofdm <v
 The first ping includes both stations identifying; the rest take what the radio takes.
 
 Every run also says how busy the channel was: a line at each whole minute the station has run, and one at the end for the whole run. Each splits the time into busy, this station's own transmissions, other stations' bursts that were read, and the rest (a signal that could not be read).
+
+At exit it gives each sender's key-up leads, as its receiver saw them: the carrier's edge to the burst's first training symbol, with the middle and the range. A lead the station could not time (the carrier was already up when it started listening, or the edge was another station's) is counted as not measured. `--carrier` or an open receiver gives the edge; without either every burst is not measured.
 
 The station identifies before it first transmits: its identification burst, then the callsign in Morse, then the data. The time of each identification is kept in `${XDG_STATE_HOME:-$HOME/.local/state}/pdn-ofdm/`, one file for each callsign and device, so that running the tool again within ten minutes does not identify again.
 

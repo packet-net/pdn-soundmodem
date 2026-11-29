@@ -175,7 +175,8 @@ internal sealed class Ax25Bench : IAsyncDisposable
         public Side(string call, int seed, TimeProvider clock)
         {
             Call = call;
-            Rig = new StationRig(seed: seed, cold: true);
+            // The bench's windows and timings were built with the 100 ms the channel's TXDELAY used to give the station; its lead-in is the station's own setting now.
+            Rig = new StationRig(seed: seed, cold: true, leadInMilliseconds: 100);
             Log = new StampedLog(clock, line => { lock (_lines) { _lines.Add(line); } });
             Session = new ToolSession(Rig.Host, call, null, false, true, Log, clock) { Ax25Mode = true };
             Session.Start().Should().BeNull();

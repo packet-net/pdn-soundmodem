@@ -367,6 +367,11 @@ internal sealed class ToolSession : IAsyncDisposable
         {
             _log.Write(line);
         }
+
+        foreach (SenderKeyUp lead in _host.KeyUpLeads)
+        {
+            _log.Write(KeyUpLines.Summary(lead, lead.FromKey == 0 ? "a station not yet named" : Name(lead.FromKey)));
+        }
     }
 
     /// <summary>Stops answering and waits for the queue of lines to be written.</summary>

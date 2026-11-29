@@ -60,6 +60,13 @@ public class CommandLineTests
     }
 
     [Fact]
+    public void The_lead_in_is_none_unless_a_bench_run_asks_for_one()
+    {
+        CommandLine.Parse(["ping", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--to", "M0XYZ"]).Options!.LeadInMilliseconds.Should().Be(0);
+        CommandLine.Parse(["listen", "--device", "d", "--call", "G4ABC", "--txdelay", "150"]).Options!.LeadInMilliseconds.Should().Be(150);
+    }
+
+    [Fact]
     public void Answer_reads_once_and_no_other_command_does()
     {
         CommandLine.Parse(["answer", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC-1", "--once"]).Options!.Once.Should().BeTrue();
@@ -99,6 +106,9 @@ public class CommandLineTests
     [InlineData("ping --device d --ptt serial:x --call G4ABC --to M0XYZ --count 0", "--count needs a whole number from 1 to 1000")]
     [InlineData("ping --device d --ptt serial:x --call G4ABC --to M0XYZ --size 2", "--size needs a whole number from 3 to 4000")]
     [InlineData("ping --device d --ptt serial:x --call G4ABC --to M0XYZ --size x", "--size needs a whole number")]
+    [InlineData("listen --device d --call G4ABC --txdelay -1", "--txdelay needs a whole number of milliseconds, 0 or more")]
+    [InlineData("listen --device d --call G4ABC --txdelay x", "--txdelay needs a whole number of milliseconds, 0 or more")]
+    [InlineData("listen --device d --call G4ABC --txdelay", "--txdelay needs a value")]
     public void A_mistake_is_one_line_saying_what_is_wrong(string line, string expectedStart)
     {
         ParseResult result = CommandLine.Parse(line.Split(' '));
@@ -113,7 +123,7 @@ public class CommandLineTests
     public void The_usage_text_is_plain_ascii_and_names_every_option()
     {
         Usage.Text.Should().MatchRegex("^[\\x20-\\x7e\\n]+$");
-        foreach (string option in new[] { "--device", "--ptt", "--call", "--to", "--count", "--size", "--once", "--detail", "--log", "--record", "--version" })
+        foreach (string option in new[] { "--device", "--ptt", "--call", "--to", "--count", "--size", "--once", "--detail", "--log", "--record", "--txdelay", "--version" })
         {
             Usage.Text.Should().Contain(option);
         }

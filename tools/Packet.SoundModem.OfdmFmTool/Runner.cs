@@ -17,8 +17,8 @@ namespace Packet.SoundModem.OfdmFmTool;
 /// </summary>
 /// <remarks>
 /// <para><b>The longest key-up.</b> The tool keys only through the channel's transmitter, from what the station asks for. The station's bursts end at 2.5 s of audio
-/// (<c>Station.BurstCeilingSamples</c> in M0LTE.OfdmFm, 120000 samples at 48 kHz), and a datagram too big for one burst is refused before anything is queued. The channel adds the key-up delay and tail
-/// (300 ms and 20 ms unless set). The station's identification burst is at most 1.5 s, and the Morse identification is a callsign of at most 16 characters. No command asks for anything else.</para>
+/// (<c>Station.BurstCeilingSamples</c> in M0LTE.OfdmFm, 120000 samples at 48 kHz), and a datagram too big for one burst is refused before anything is queued. The host adds its lead-in
+/// (none unless <c>--txdelay</c> asks for it, and at most 300 ms) and the channel its tail (20 ms unless set). The station's identification burst is at most 1.5 s, and the Morse identification is a callsign of at most 16 characters. No command asks for anything else.</para>
 /// <para><b>Release.</b> The PTT is wrapped so that, once released, nothing keys it again. It is released when the command ends, when the process exits for any reason, and on an unhandled exception.</para>
 /// </remarks>
 internal static class Runner
@@ -250,7 +250,12 @@ internal static class Runner
             IdentificationNote? note = canTransmit && StateFiles.NotePath(options.Call, options.Device, Environment.GetEnvironmentVariable) is { } notePath
                 ? new IdentificationNote(notePath, time, log.Write)
                 : null;
-            host = new OfdmFmStationHost(channel, new Random(), new OfdmFmStationHostOptions { LastIdentification = note?.Read(), TimeProvider = time });
+            host = new OfdmFmStationHost(channel, new Random(), new OfdmFmStationHostOptions
+            {
+                LastIdentification = note?.Read(),
+                TimeProvider = time,
+                LeadInMilliseconds = options.LeadInMilliseconds,
+            });
             session = new ToolSession(host, options.Call, options.To, options.Detail, canTransmit, log, time, note) { Ax25Mode = options.Verb is Verb.Answer or Verb.Call };
             if (session.Start() is string notReady)
             {
