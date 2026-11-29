@@ -123,6 +123,7 @@ public sealed class OfdmFmStationHost : IDisposable
 
     // The identification's Morse. Touched under the lock. Only the request the station flags as its identification carries it.
     private const double MorseGapSeconds = 0.25;
+    private const int MaxLeadMilliseconds = 300;
     private readonly double _morseTone;
     private readonly double _morseSpeed;
     private readonly double _morseAmplitude;
@@ -328,6 +329,11 @@ public sealed class OfdmFmStationHost : IDisposable
             IdentityResult result = _station.SetIdentity(callsign);
             if (result == IdentityResult.Accepted && _station.Callsign is { } own && _morseText.Length == 0)
             {
+                if (_channel.Csma.TxDelayMilliseconds > MaxLeadMilliseconds)
+                {
+                    Notice?.Invoke($"OFDM-FM TXDELAY capped at {MaxLeadMilliseconds} ms");
+                }
+
                 _morseText = MorseGenerator.IdText(own, null);
                 float[] tone = MorseGenerator.Real(_morseText, _morseTone, _morseAmplitude, _morseSpeed, _channel.SampleRate);
                 double tail = MorseGapSeconds + (tone.Length / (double)_channel.SampleRate);
@@ -708,7 +714,7 @@ public sealed class OfdmFmStationHost : IDisposable
         /// <summary>The key-up delay as silence, then a copy of the station's samples, then for an identification the gap and the Morse. Runs on the transmitter's thread; the station keeps the samples until it is told the transmission ended.</summary>
         public float[] Render(int txDelayMilliseconds, int sampleRate)
         {
-            int lead = (int)Math.Round(txDelayMilliseconds / 1000.0 * sampleRate);
+            int lead = (int)Math.Round(Math.Clamp(txDelayMilliseconds, 0, MaxLeadMilliseconds) / 1000.0 * sampleRate);
             int gap = Morse.Length > 0 ? (int)Math.Round(MorseGapSeconds * sampleRate) : 0;
             var audio = new float[lead + samples.Length + gap + Morse.Length];
             samples.Span.CopyTo(audio.AsSpan(lead));
