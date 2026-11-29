@@ -141,6 +141,23 @@ public class ToolSessionTests
     }
 
     [Fact]
+    public async Task The_session_prints_a_line_for_each_whole_minute_and_one_for_the_whole_run()
+    {
+        var clock = new VirtualAir.Clock();
+        await using var side = new Side("G4ABC-1", null, seed: 11, clock, canTransmit: false);
+        side.Session.Start().Should().BeNull("the session is ready");
+
+        await side.Rig.FeedToCountAsync((61 * 48000) + 100);
+        side.Session.EndOfRun();
+
+        string[] lines = await side.LinesAsync();
+        lines.Should().Contain(l => l.EndsWith("  Channel in the last minute: 0% busy, 0% own, 0% others, 0% unreadable", StringComparison.Ordinal),
+            "the station reported the minute at 60 s");
+        lines.Should().Contain(l => l.EndsWith("  Channel over 1 min 1 s: 0% busy, 0% own, 0% others, 0% unreadable", StringComparison.Ordinal),
+            "and the run is the whole of it");
+    }
+
+    [Fact]
     public async Task A_listener_names_the_pinger_from_the_address_its_echo_request_carries()
     {
         var clock = new VirtualAir.Clock();

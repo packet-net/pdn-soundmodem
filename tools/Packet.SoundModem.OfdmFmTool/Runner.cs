@@ -326,6 +326,8 @@ internal static class Runner
                 await ax25.DisposeAsync();
             }
 
+            // The receive thread has stopped, so the station's clock now covers the whole run.
+            session?.EndOfRun();
             host?.Dispose();
             station?.Dispose();
             if (session is not null)

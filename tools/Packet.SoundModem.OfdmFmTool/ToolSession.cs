@@ -35,6 +35,7 @@ internal sealed class ToolSession : IAsyncDisposable
     private readonly ConcurrentDictionary<uint, string> _names = [];
     private readonly ConcurrentDictionary<long, Action<Fate>> _fates = [];
     private readonly ConcurrentDictionary<ushort, Action<long>> _answers = [];
+    private readonly OccupancyLines _occupancy = new();
     private readonly Lock _restGate = new();
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _repliesOwed;
@@ -46,6 +47,7 @@ internal sealed class ToolSession : IAsyncDisposable
     private Task _replier = Task.CompletedTask;
     private Task _noteWriter = Task.CompletedTask;
     private long _replyTag;
+    private bool _started;
 
     /// <param name="host">The station host.</param>
     /// <param name="call">This station's callsign, and the link address it sends from and answers to.</param>
@@ -143,6 +145,15 @@ internal sealed class ToolSession : IAsyncDisposable
         _host.Trace += e => _log.Write(e.Text);
         _host.TraceLevel = _detail ? TraceLevel.Detail : TraceLevel.Flow;
         _host.Notice += _log.Write;
+
+        // Raised inside the host's lock on the receive thread: the line is queued, never printed here. EndOfRun reads the figures after that thread has stopped.
+        _host.ChannelOccupancyReported += e =>
+        {
+            if (_occupancy.Add(e.TimeSeconds, e.LastMinute) is string line)
+            {
+                _log.Write(line);
+            }
+        };
         if (!Ax25Mode)
         {
             _host.Received += OnReceived;
@@ -173,6 +184,7 @@ internal sealed class ToolSession : IAsyncDisposable
 
         _replier = Ax25Mode ? Task.CompletedTask : Task.Run(AnswerEchoesAsync);
         _noteWriter = Task.Run(WriteNotesAsync);
+        _started = true;
         return null;
     }
 
@@ -339,6 +351,23 @@ internal sealed class ToolSession : IAsyncDisposable
     }
 
     private readonly record struct PingWake(PingWakeKind Kind, string? Reason, long Timestamp);
+
+    /// <summary>
+    /// Prints how busy the channel was over the whole run. Call it once, when nothing more will be heard and before the host is disposed: the station's clock then holds the run's whole length.
+    /// </summary>
+    public void EndOfRun()
+    {
+        if (!_started)
+        {
+            return;
+        }
+
+        ChannelOccupancySnapshot end = _host.ChannelOccupancy;
+        if (_occupancy.Run(end.TimeSeconds, end.LastMinute) is string line)
+        {
+            _log.Write(line);
+        }
+    }
 
     /// <summary>Stops answering and waits for the queue of lines to be written.</summary>
     public async ValueTask DisposeAsync()

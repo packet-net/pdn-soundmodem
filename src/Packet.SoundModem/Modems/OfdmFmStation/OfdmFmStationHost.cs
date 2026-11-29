@@ -182,6 +182,7 @@ public sealed class OfdmFmStationHost : IDisposable
         _station.PathReport += e => { if (!_disposed) { PathReport?.Invoke(e); } };
         _station.Identified += e => { if (!_disposed) { Identified?.Invoke(e); } };
         _station.ChannelBusy += e => { if (!_disposed) { ChannelBusy?.Invoke(e); } };
+        _station.ChannelOccupancyReported += e => { if (!_disposed) { ChannelOccupancyReported?.Invoke(e); } };
         _station.BurstNotDecoded += e => { if (!_disposed) { BurstNotDecoded?.Invoke(e); } };
         _station.Congestion += e => { if (!_disposed) { Congestion?.Invoke(e); } };
 
@@ -229,6 +230,9 @@ public sealed class OfdmFmStationHost : IDisposable
 
     /// <summary>The channel became busy or clear. Same rules as <see cref="Received"/>.</summary>
     public event Action<ChannelBusyEvent>? ChannelBusy;
+
+    /// <summary>How busy the channel has been over the last minute and ten minutes, raised every ten seconds of the station's clock. Same rules as <see cref="Received"/>.</summary>
+    public event Action<ChannelOccupancyEvent>? ChannelOccupancyReported;
 
     /// <summary>A datagram's burst has left the audio device. Same rules as <see cref="Received"/>.</summary>
     public event Action<TransmittedEvent>? Transmitted;
@@ -426,6 +430,18 @@ public sealed class OfdmFmStationHost : IDisposable
     /// Bursts dropped from the decode queue since the host was made: decoding is behind the audio and the computer is too slow. Rising means loss.
     /// </summary>
     public long BurstsDropped => _station.BurstsDropped;
+
+    /// <summary>How busy the channel has been over the last minute and ten minutes, at the station's clock now: the same figures as <see cref="ChannelOccupancyReported"/>, for a caller sampling rather than waiting.</summary>
+    public ChannelOccupancySnapshot ChannelOccupancy
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _station.ChannelOccupancy;
+            }
+        }
+    }
 
     /// <summary>The station's own clock: the samples it has been given so far, heard and skipped together.</summary>
     public long SampleCount
