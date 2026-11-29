@@ -413,6 +413,25 @@ public class PerSubChannelCarrierSenseTests
         }
     }
 
+    /// <summary>
+    /// The station-wide answer is a loop and nothing else. It is asked by the diagnostics, the
+    /// transmit lease's status and the S5066 bridge, some of them many times a second, and an
+    /// allocation here is garbage on whatever thread asks.
+    /// </summary>
+    [Fact]
+    public void The_Station_Wide_Busy_Answer_Allocates_Nothing_Per_Call()
+    {
+        (SoundModemChannel channel, _, Switch radio, Dictionary<int, Switched> modems) =
+            Station(withRadio: true);
+        radio.Busy = false;
+        modems[Afsk850].Busy = true;
+
+        _ = channel.ChannelBusy; // warm-up: the first use of a path may allocate, and that is not what this measures
+
+        AllocationMeasure.Smallest(() => _ = channel.ChannelBusy).Should().Be(0,
+            "four modems and a radio answer the question by being read, not by being enumerated through an interface");
+    }
+
     private static async Task Ignore(Task task)
     {
         try
