@@ -40,6 +40,9 @@ internal sealed record ToolOptions
     /// <summary>For answer: stop after the first session has ended.</summary>
     public bool Once { get; init; }
 
+    /// <summary>The silence the OFDM-FM host puts before each burst's own 88 ms lead-in, in milliseconds. Zero: none, which is the station's default. An explicit override for a bench run.</summary>
+    public int LeadInMilliseconds { get; init; }
+
     public bool Detail { get; init; }
 
     public string? LogFile { get; init; }
@@ -68,7 +71,7 @@ internal static class CommandLine
 {
     private const string SeeHelp = ": see pdn-ofdm --help";
 
-    private static readonly string[] ValueOptions = ["--device", "--ptt", "--call", "--to", "--count", "--size", "--get", "--carrier", "--log", "--record"];
+    private static readonly string[] ValueOptions = ["--device", "--ptt", "--call", "--to", "--count", "--size", "--get", "--carrier", "--txdelay", "--log", "--record"];
 
     public static ParseResult Parse(IReadOnlyList<string> args)
     {
@@ -255,6 +258,12 @@ internal static class CommandLine
             return ParseResult.Fail(carrierProblem);
         }
 
+        int leadIn = 0;
+        if (values.TryGetValue("--txdelay", out string? leadInText) && !TryWhole(leadInText, 0, 1_000_000, out leadIn))
+        {
+            return ParseResult.Fail("--txdelay needs a whole number of milliseconds, 0 or more");
+        }
+
         int? get = null;
         if (values.TryGetValue("--get", out string? getText))
         {
@@ -278,6 +287,7 @@ internal static class CommandLine
             Size = size,
             Get = get,
             Carrier = carrier,
+            LeadInMilliseconds = leadIn,
             Once = once,
             Detail = detail,
             LogFile = values.GetValueOrDefault("--log"),

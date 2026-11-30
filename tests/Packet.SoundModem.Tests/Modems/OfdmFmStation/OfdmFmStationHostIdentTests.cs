@@ -72,7 +72,7 @@ public class OfdmFmStationHostIdentTests
     public async Task From_cold_the_first_keyup_is_the_identification_burst_then_the_morse_and_the_datagram_follows()
     {
         RecordingClock? clock = null;
-        await using var rig = new StationRig(clockInput: inner => clock = new RecordingClock(inner), cold: true);
+        await using var rig = new StationRig(clockInput: inner => clock = new RecordingClock(inner), cold: true, leadInMilliseconds: 100);
         Identify(rig);
         rig.StartTransmitter();
         SendEveryone(rig, 1).Should().Be(SendResult.Accepted);

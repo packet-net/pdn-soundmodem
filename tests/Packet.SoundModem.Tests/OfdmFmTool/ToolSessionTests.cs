@@ -158,6 +158,31 @@ public class ToolSessionTests
     }
 
     [Fact]
+    public async Task The_session_prints_each_senders_key_up_leads_at_exit()
+    {
+        // The listener's radio reports a carrier for each of the pinger's keyups, from its PTT, so the pinger's 88 ms lead-in is what the listener measures.
+        var clock = new VirtualAir.Clock();
+        var radio = new FakeRadio();
+        await using var pinger = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock);
+        await using var listener = new Side("M0XYZ-1", null, seed: 12, clock, rig: new StationRig(seed: 12, radio: radio, cold: true));
+        JoinAir(clock, pinger.Rig, listener.Rig);
+        pinger.Rig.Air.OnKey = () => radio.Set(true);
+        pinger.Rig.Air.OnUnkey = () => radio.Set(false);
+        pinger.Begin();
+        listener.Begin();
+
+        Task<PingSummary> ping = pinger.Session.PingAsync(1, 32, CancellationToken.None);
+        await PumpAsync(clock, () => ping.IsCompleted, "the ping to be answered", pinger, listener);
+        (await ping).Answered.Should().Be(1);
+        listener.Session.EndOfRun();
+
+        string[] lines = await listener.LinesAsync();
+        lines.Should().Contain(
+            l => l.Contains("  Key-up leads from G4ABC-1: ", StringComparison.Ordinal) && l.Contains(" measured, 88 ms median, 88 to 88 ms", StringComparison.Ordinal),
+            "every carrier the listener saw was the pinger's PTT, a station's own 88 ms lead-in before the first training symbol");
+    }
+
+    [Fact]
     public async Task A_listener_names_the_pinger_from_the_address_its_echo_request_carries()
     {
         var clock = new VirtualAir.Clock();

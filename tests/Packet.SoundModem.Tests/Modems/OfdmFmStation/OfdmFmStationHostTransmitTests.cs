@@ -26,25 +26,48 @@ public class OfdmFmStationHostTransmitTests
     private static void Identify(StationRig rig) => rig.Host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
 
     [Fact]
-    public async Task A_large_TXDELAY_is_capped_for_the_station_only_and_reported_once()
+    public async Task A_large_host_lead_in_is_capped_and_reported_once()
     {
-        await using var rig = new StationRig(txDelayMilliseconds: 2550);
+        await using var rig = new StationRig(leadInMilliseconds: 2550);
         Identify(rig);
-        rig.Host.SetIdentity("G4ABC");
         rig.Notices.Should().Equal("OFDM-FM TXDELAY capped at 300 ms");
-        rig.Channel.Csma.TxDelayMilliseconds.Should().Be(2550);
+        rig.Channel.Csma.TxDelayMilliseconds.Should().Be(100, "the channel's setting is for other modes and is not touched");
         rig.StartTransmitter();
         SendEveryone(rig);
         await rig.PumpAsync(() => rig.Transmitted.Length == 1, "the capped burst to finish");
         AssertEveryKeyupWasSilenceThenTheStationsSamplesThenTail(rig, 300, 20, rig.Requests);
     }
 
+    [Fact]
+    public async Task The_channels_TXDELAY_no_longer_sets_the_hosts_lead_in()
+    {
+        // The channel's 300 ms default was chosen for AFSK. The station's burst already begins with the renderer's 88 ms of silence, so the host adds none unless it is asked to.
+        await using var rig = new StationRig(txDelayMilliseconds: 2550);
+        Identify(rig);
+        rig.Notices.Should().BeEmpty("the station's lead-in is its own setting now");
+        rig.StartTransmitter();
+        SendEveryone(rig);
+        await rig.PumpAsync(() => rig.Transmitted.Length == 1, "the burst to finish");
+        AssertEveryKeyupWasSilenceThenTheStationsSamplesThenTail(rig, 0, 20, rig.Requests);
+    }
+
+    [Fact]
+    public async Task An_explicit_host_lead_in_is_the_silence_before_the_stations_own_lead_in()
+    {
+        await using var rig = new StationRig(leadInMilliseconds: 150);
+        Identify(rig);
+        rig.StartTransmitter();
+        SendEveryone(rig);
+        await rig.PumpAsync(() => rig.Transmitted.Length == 1, "the burst to finish");
+        AssertEveryKeyupWasSilenceThenTheStationsSamplesThenTail(rig, 150, 20, rig.Requests);
+    }
+
     private static SendResult SendEveryone(StationRig rig, int tag = 1) =>
         rig.Host.Send(Datagram(tag, 40), LinkAddress.Everyone, Me, LinkProtocol.NoLayer3, new HostTag(tag));
 
-    private static void AssertEveryKeyupWasSilenceThenTheStationsSamplesThenTail(StationRig rig, int delayMilliseconds, int tailMilliseconds, IReadOnlyList<(long Id, float[] Samples)> played)
+    private static void AssertEveryKeyupWasSilenceThenTheStationsSamplesThenTail(StationRig rig, int leadInMilliseconds, int tailMilliseconds, IReadOnlyList<(long Id, float[] Samples)> played)
     {
-        int lead = delayMilliseconds * Rate / 1000;
+        int lead = leadInMilliseconds * Rate / 1000;
         int tail = tailMilliseconds * Rate / 1000;
         Keyup[] keyups = [.. rig.Air.Keyups];
         keyups.Should().HaveCount(played.Count, "each keyup carried one request");
@@ -53,7 +76,7 @@ public class OfdmFmStationHostTransmitTests
             float[] audio = keyups[i].Audio;
             float[] samples = played[i].Samples;
             audio.Length.Should().Be(lead + samples.Length + tail, "key-up delay, then the burst, then the tail");
-            audio.AsSpan(0, lead).ToArray().Should().OnlyContain(x => x == 0f, "the key-up delay is silence");
+            audio.AsSpan(0, lead).ToArray().Should().OnlyContain(x => x == 0f, "the host's lead-in is silence");
             audio.AsSpan(lead, samples.Length).ToArray().Should().Equal(samples, "exactly the station's samples");
             audio.AsSpan(lead + samples.Length).ToArray().Should().OnlyContain(x => x == 0f, "the tail is silence");
         }
@@ -76,7 +99,7 @@ public class OfdmFmStationHostTransmitTests
 
         TransmittedEvent sent = rig.Transmitted.Should().ContainSingle("Transmitted is raised once for the datagram").Subject;
         (long Id, float[] Samples)[] requests = rig.Requests;
-        AssertEveryKeyupWasSilenceThenTheStationsSamplesThenTail(rig, 100, 20, requests);
+        AssertEveryKeyupWasSilenceThenTheStationsSamplesThenTail(rig, 0, 20, requests);
 
         // The station's own figures are the indices it was given: the time out is the end, and the airtime the end less the start.
         long end = (long)Math.Round(sent.TimeOutSeconds * Rate);
@@ -111,7 +134,7 @@ public class OfdmFmStationHostTransmitTests
         requests[1].Samples.Should().Equal(requests[0].Samples, "the burst is handed over again as it was built");
         rig.Transmitted.Should().ContainSingle();
         // The first request never reached the air, so the keyups pair with the requests after it.
-        AssertEveryKeyupWasSilenceThenTheStationsSamplesThenTail(rig, 100, 20, requests.Skip(1).ToArray());
+        AssertEveryKeyupWasSilenceThenTheStationsSamplesThenTail(rig, 0, 20, requests.Skip(1).ToArray());
     }
 
     [Fact]
