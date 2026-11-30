@@ -120,12 +120,10 @@ internal sealed class Ax25Link : IAsyncDisposable
 
                     break;
                 case DataLinkErrorIndication error:
+                    // A DL-ERROR indication is information, not the end of the link: the session stays Connected and its own recovery carries on
+                    // (AX.25 2.2 figure C4.4c still retransmits after raising A). Dropping the behaviour here took the answering app away and left the
+                    // caller waiting for acknowledgements that the session was still able to send.
                     Say($"Link error with {peer}: {error.Code}");
-                    if (behaviours.TryRemove(session, out _))
-                    {
-                        ended.TrySetResult();
-                    }
-
                     break;
             }
         };
