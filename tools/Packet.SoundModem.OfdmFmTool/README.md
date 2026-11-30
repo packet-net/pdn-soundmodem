@@ -8,6 +8,7 @@ pdn-ofdm send   --device SPEC  --ptt SPEC  --call CALL --to ADDRESS [...] TEXT..
 pdn-ofdm ping   --device SPEC  --ptt SPEC  --call CALL --to ADDRESS [--count N] [--size BYTES] [...]
 pdn-ofdm answer --device SPEC  --ptt SPEC  --call CALL [--once] [...]
 pdn-ofdm call   --device SPEC  --ptt SPEC  --call CALL --to CALLSIGN [--get BYTES] [...]
+pdn-ofdm formats [--size BYTES]
 pdn-ofdm --version
 ```
 
@@ -21,6 +22,10 @@ pdn-ofdm --version
   `pdn-ofdm send --device plughw:CARD=Device,DEV=0 --ptt cm108:/dev/hidraw0 --call G4ABC-1 --to M0XYZ-1 hello`
 - `ping` sends `--count` datagrams (default 5) of `--size` bytes (default 32), one at a time, each asking for a report. For each it prints the round trip, from handing the datagram to the modem to the echo arriving, and the rate in each direction. The first ping from cold includes both stations identifying. The summary gives the rate the link supports both ways: the lower of the two. An echo not back in 60 s is counted as no answer.
   `pdn-ofdm ping --device plughw:CARD=Device,DEV=0 --ptt cm108:/dev/hidraw0 --call G4ABC-1 --to M0XYZ-1 --count 10`
+- `formats` prints every standard format in ladder order, slowest first, with its band, rate and the airtime a datagram of `--size` bytes (default 32) takes, and which formats fit a 2 kHz and a 3 kHz band. It opens no device and keys nothing.
+  `pdn-ofdm formats --size 64`
+
+`--format N` sends the datagram in standard format N whatever the link knows, for a one-way rate ladder; a number outside 0 to 255 is refused.
 
 `--carrier tait:DEVICE` takes the radio's own carrier indication from a Tait's control port (28800 baud, carrier detect only): it asks the radio to report carrier changes and sends nothing else. `--detail` raises the trace to detail level. `--log FILE` appends every line to a file. `--record FILE.wav` writes the received audio, 48 kHz mono. Ctrl-C stops cleanly and releases the PTT.
 

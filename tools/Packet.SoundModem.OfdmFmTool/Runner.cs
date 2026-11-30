@@ -301,7 +301,7 @@ internal static class Runner
                     await session.ListenAsync(cancellation.Token);
                     break;
                 case Verb.Send:
-                    code = await session.SendTextAsync(System.Text.Encoding.UTF8.GetBytes(options.Text), cancellation.Token) ? 0 : 1;
+                    code = await session.SendTextAsync(System.Text.Encoding.UTF8.GetBytes(options.Text), options.Format, cancellation.Token) ? 0 : 1;
                     break;
                 default:
                     PingSummary summary = await session.PingAsync(options.Count, options.Size, cancellation.Token);

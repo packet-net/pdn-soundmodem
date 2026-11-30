@@ -20,6 +20,17 @@ if (parsed.Options is not { } options)
     return 2;
 }
 
+if (options.Verb == Verb.Formats)
+{
+    Console.WriteLine(Versions.Line());
+    foreach (string line in FormatsList.Text(options.Size))
+    {
+        Console.WriteLine(line);
+    }
+
+    return 0;
+}
+
 using var stop = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
 {

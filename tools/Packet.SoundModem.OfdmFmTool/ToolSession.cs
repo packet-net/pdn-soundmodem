@@ -202,14 +202,15 @@ internal sealed class ToolSession : IAsyncDisposable
     }
 
     /// <summary>Sends one datagram of text to the other station and waits until it has been transmitted or dropped.</summary>
+    /// <param name="format">The standard format this datagram's burst must use, or null for the station's own choice.</param>
     /// <returns>True when it was transmitted.</returns>
-    public async Task<bool> SendTextAsync(byte[] text, CancellationToken stop)
+    public async Task<bool> SendTextAsync(byte[] text, int? format, CancellationToken stop)
     {
         LinkAddress to = _to ?? throw new InvalidOperationException("no address to send to");
         var tag = new HostTag(1);
         var fate = new TaskCompletionSource<Fate>(TaskCreationOptions.RunContinuationsAsynchronously);
         _fates[tag.Value] = f => Wake(fate, f);
-        SendResult result = _host.Send(text, to, _from, LinkProtocol.NoLayer3, tag);
+        SendResult result = _host.Send(text, to, _from, LinkProtocol.NoLayer3, tag, format: format);
         if (result != SendResult.Accepted)
         {
             _fates.TryRemove(tag.Value, out _);
@@ -231,8 +232,9 @@ internal sealed class ToolSession : IAsyncDisposable
             }
 
             BeforeAct?.Invoke();
+            string at = format is int named ? $" at format {named}" : "";
             _log.Write(outcome.Sent
-                ? $"Transmitted {Bytes(text.Length)} to {_names[to.Key]}"
+                ? $"Transmitted {Bytes(text.Length)} to {_names[to.Key]}{at}"
                 : $"Dropped {Bytes(text.Length)} to {_names[to.Key]}: {outcome.Reason}");
             return outcome.Sent;
         }

@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace Packet.SoundModem.OfdmFmTool;
 
-/// <summary>The three commands.</summary>
+/// <summary>The commands.</summary>
 internal enum Verb
 {
     Listen,
@@ -10,6 +10,7 @@ internal enum Verb
     Ping,
     Answer,
     Call,
+    Formats,
 }
 
 /// <summary>What the command line asked for. Addresses are upper case, as they go on the air.</summary>
@@ -43,6 +44,9 @@ internal sealed record ToolOptions
     /// <summary>The silence the OFDM-FM host puts before each burst's own 88 ms lead-in, in milliseconds. Zero: none, which is the station's default. An explicit override for a bench run.</summary>
     public int LeadInMilliseconds { get; init; }
 
+    /// <summary>For send: the standard format the burst must use, whatever the link knows, or null for the station's own choice.</summary>
+    public int? Format { get; init; }
+
     public bool Detail { get; init; }
 
     public string? LogFile { get; init; }
@@ -71,7 +75,7 @@ internal static class CommandLine
 {
     private const string SeeHelp = ": see pdn-ofdm --help";
 
-    private static readonly string[] ValueOptions = ["--device", "--ptt", "--call", "--to", "--count", "--size", "--get", "--carrier", "--txdelay", "--log", "--record"];
+    private static readonly string[] ValueOptions = ["--device", "--ptt", "--call", "--to", "--count", "--size", "--get", "--carrier", "--txdelay", "--log", "--record", "--format"];
 
     public static ParseResult Parse(IReadOnlyList<string> args)
     {
@@ -83,6 +87,11 @@ internal static class CommandLine
         if (args[0] == "--version")
         {
             return ParseResult.ShowVersion();
+        }
+
+        if (args[0] == "formats")
+        {
+            return ParseFormats(args);
         }
 
         Verb verb;
@@ -171,6 +180,7 @@ internal static class CommandLine
                 "--to" => verb is Verb.Send or Verb.Ping or Verb.Call,
                 "--count" or "--size" => verb == Verb.Ping,
                 "--get" => verb == Verb.Call,
+                "--format" => verb == Verb.Send,
                 _ => true,
             };
             if (!applies)
@@ -275,6 +285,17 @@ internal static class CommandLine
             get = bytes;
         }
 
+        int? format = null;
+        if (values.TryGetValue("--format", out string? formatText))
+        {
+            if (!TryWhole(formatText, 0, M0LTE.OfdmFm.StandardFormats.Count - 1, out int number))
+            {
+                return ParseResult.Fail($"there is no format {formatText}: formats are 0 to {M0LTE.OfdmFm.StandardFormats.Count - 1}");
+            }
+
+            format = number;
+        }
+
         return ParseResult.Ok(new ToolOptions
         {
             Verb = verb,
@@ -288,11 +309,57 @@ internal static class CommandLine
             Get = get,
             Carrier = carrier,
             LeadInMilliseconds = leadIn,
+            Format = format,
             Once = once,
             Detail = detail,
             LogFile = values.GetValueOrDefault("--log"),
             RecordFile = values.GetValueOrDefault("--record"),
         });
+    }
+
+    /// <summary>Reads <c>formats</c>: a payload size and nothing else. No device, no call, nothing keyed.</summary>
+    private static ParseResult ParseFormats(IReadOnlyList<string> args)
+    {
+        int size = ToolOptions.DefaultSize;
+        bool sized = false;
+        for (int i = 1; i < args.Count; i++)
+        {
+            string arg = args[i];
+            if (arg is "--help" or "-h")
+            {
+                return ParseResult.ShowHelp();
+            }
+
+            if (arg == "--size")
+            {
+                if (sized)
+                {
+                    return ParseResult.Fail("--size given twice");
+                }
+
+                if (i + 1 >= args.Count)
+                {
+                    return ParseResult.Fail($"--size needs a value{SeeHelp}");
+                }
+
+                if (!TryWhole(args[++i], 1, FormatsList.MaxSize, out size))
+                {
+                    return ParseResult.Fail($"--size needs a whole number from 1 to {FormatsList.MaxSize}");
+                }
+
+                sized = true;
+            }
+            else if (arg.StartsWith("--", StringComparison.Ordinal))
+            {
+                return ParseResult.Fail($"{arg} does not apply to formats{SeeHelp}");
+            }
+            else
+            {
+                return ParseResult.Fail($"unexpected argument {arg}{SeeHelp}");
+            }
+        }
+
+        return ParseResult.Ok(new ToolOptions { Verb = Verb.Formats, Device = "", Call = "", Size = size });
     }
 
     private static bool ValidCall(string call) =>
