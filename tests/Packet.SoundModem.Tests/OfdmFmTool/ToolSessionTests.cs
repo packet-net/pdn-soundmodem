@@ -437,12 +437,35 @@ public class ToolSessionTests
         sender.Begin();
         listener.Begin();
 
-        Task<bool> sent = sender.Session.SendTextAsync("hello there"u8.ToArray(), CancellationToken.None);
+        Task<bool> sent = sender.Session.SendTextAsync("hello there"u8.ToArray(), null, CancellationToken.None);
         await PumpAsync(clock, () => sent.IsCompleted && listener.Rig.Received.Length >= 1, "the text to go and be heard", sender, listener);
 
         (await sent).Should().BeTrue();
         (await sender.LinesAsync()).Should().Contain(l => l.EndsWith("Transmitted 11 bytes to M0XYZ-1", StringComparison.Ordinal));
         (await listener.LinesAsync()).Should().Contain(l => l.Contains("Received 11 bytes from address ") && l.EndsWith(": \"hello there\"", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_send_with_a_named_format_uses_it_and_says_so()
+    {
+        var clock = new VirtualAir.Clock();
+        await using var sender = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock);
+        sender.Begin();
+        var formats = new List<int>();
+        sender.Rig.Host.Transmitted += e =>
+        {
+            lock (formats)
+            {
+                formats.Add(e.Format);
+            }
+        };
+
+        Task<bool> sent = sender.Session.SendTextAsync("hi"u8.ToArray(), 100, CancellationToken.None);
+        await PumpAsync(clock, () => sent.IsCompleted, "the text to go", sender);
+
+        (await sent).Should().BeTrue();
+        formats.Should().Equal(100);
+        (await sender.LinesAsync()).Should().Contain(l => l.EndsWith("Transmitted 2 bytes to M0XYZ-1 at format 100", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -452,7 +475,7 @@ public class ToolSessionTests
         await using var sender = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock);
         sender.Begin();
 
-        bool sent = await sender.Session.SendTextAsync(new byte[5000], CancellationToken.None);
+        bool sent = await sender.Session.SendTextAsync(new byte[5000], null, CancellationToken.None);
 
         sent.Should().BeFalse();
         (await sender.LinesAsync()).Should().Contain(l => l.Contains("refused: 5000 bytes does not fit one datagram"));
@@ -515,7 +538,7 @@ public class ToolSessionTests
         await using var sender = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock, detail: detail);
         JoinAir(clock, sender.Rig);
         sender.Begin();
-        Task<bool> sent = sender.Session.SendTextAsync("hi"u8.ToArray(), CancellationToken.None);
+        Task<bool> sent = sender.Session.SendTextAsync("hi"u8.ToArray(), null, CancellationToken.None);
         await PumpAsync(clock, () => sent.IsCompleted, "the text to go", sender);
         return (await sender.LinesAsync()).Length;
     }

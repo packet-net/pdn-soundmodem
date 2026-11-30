@@ -365,12 +365,13 @@ public sealed class OfdmFmStationHost : IDisposable
 
     /// <summary>
     /// Queues a datagram for a link address. The station's own rules decide when it goes. Takes the host's lock; call it from outside the host's events.
+    /// <paramref name="format"/> names the standard format the datagram's burst is sent at, whatever the rules would choose, or is null for the rules.
     /// </summary>
-    public SendResult Send(ReadOnlyMemory<byte> datagram, LinkAddress to, LinkAddress from, byte protocol, HostTag tag, bool reportWanted = false, SendPriority priority = SendPriority.Ordinary)
+    public SendResult Send(ReadOnlyMemory<byte> datagram, LinkAddress to, LinkAddress from, byte protocol, HostTag tag, bool reportWanted = false, SendPriority priority = SendPriority.Ordinary, int? format = null)
     {
         lock (_gate)
         {
-            return _station.Send(datagram, to, from, protocol, tag, reportWanted, priority);
+            return _station.Send(datagram, to, from, protocol, tag, reportWanted, priority, format);
         }
     }
 

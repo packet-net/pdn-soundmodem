@@ -109,6 +109,11 @@ public class CommandLineTests
     [InlineData("listen --device d --call G4ABC --txdelay -1", "--txdelay needs a whole number of milliseconds, 0 or more")]
     [InlineData("listen --device d --call G4ABC --txdelay x", "--txdelay needs a whole number of milliseconds, 0 or more")]
     [InlineData("listen --device d --call G4ABC --txdelay", "--txdelay needs a value")]
+    [InlineData("send --device d --ptt serial:x --call G4ABC --to M0XYZ --format 256 hi", "there is no format 256")]
+    [InlineData("send --device d --ptt serial:x --call G4ABC --to M0XYZ --format x hi", "there is no format x")]
+    [InlineData("listen --device d --call G4ABC --format 100", "--format does not apply to listen")]
+    [InlineData("formats --device d", "--device does not apply to formats")]
+    [InlineData("formats --size 0", "--size needs a whole number from 1 to 4000")]
     public void A_mistake_is_one_line_saying_what_is_wrong(string line, string expectedStart)
     {
         ParseResult result = CommandLine.Parse(line.Split(' '));
@@ -120,10 +125,27 @@ public class CommandLineTests
     }
 
     [Fact]
+    public void Send_takes_a_named_format_and_formats_reads_only_its_size()
+    {
+        ParseResult send = CommandLine.Parse(["send", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--to", "M0XYZ", "--format", "100", "hi"]);
+        send.Error.Should().BeNull();
+        send.Options!.Format.Should().Be(100);
+        send.Options.Text.Should().Be("hi");
+
+        CommandLine.Parse(["send", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--to", "M0XYZ", "--format", "0", "hi"]).Options!.Format.Should().Be(0);
+
+        ParseResult list = CommandLine.Parse(["formats", "--size", "64"]);
+        list.Error.Should().BeNull();
+        list.Options!.Verb.Should().Be(Verb.Formats);
+        list.Options.Size.Should().Be(64);
+        CommandLine.Parse(["formats"]).Options!.Size.Should().Be(32);
+    }
+
+    [Fact]
     public void The_usage_text_is_plain_ascii_and_names_every_option()
     {
         Usage.Text.Should().MatchRegex("^[\\x20-\\x7e\\n]+$");
-        foreach (string option in new[] { "--device", "--ptt", "--call", "--to", "--count", "--size", "--once", "--detail", "--log", "--record", "--txdelay", "--version" })
+        foreach (string option in new[] { "--device", "--ptt", "--call", "--to", "--count", "--size", "--once", "--detail", "--log", "--record", "--txdelay", "--format", "--version", "formats" })
         {
             Usage.Text.Should().Contain(option);
         }
