@@ -40,6 +40,12 @@ public sealed class OfdmFmStationHostOptions
     public double MorseAmplitude { get; init; } = 0.8;
 
     /// <summary>
+    /// A gain on the station's bursts, in decibels relative to the level the modem renders them at. Zero (the default) leaves them as rendered. The Morse identification is not scaled: it stays at
+    /// <see cref="MorseAmplitude"/>, so a station that turns its data down to measure a path still identifies at a level anyone can read.
+    /// </summary>
+    public double BurstLevelDb { get; init; }
+
+    /// <summary>
     /// When the station last identified, as the host program kept it (see <see cref="IdentificationNote"/>), or null for no record. Told to the station at construction, so a program started again within ten minutes
     /// does not identify again on its first transmission. A time in the future, or more than ten minutes before the host's clock, is ignored: the station identifies.
     /// </summary>
@@ -134,6 +140,7 @@ public sealed class OfdmFmStationHost : IDisposable
     private readonly double _morseTone;
     private readonly double _morseSpeed;
     private readonly double _morseAmplitude;
+    private readonly float _burstGain;
     private readonly TimeProvider _time;
     private float[] _morse = [];
     private string _morseText = "";
@@ -166,6 +173,12 @@ public sealed class OfdmFmStationHost : IDisposable
         _morseTone = options.MorseToneHz;
         _morseSpeed = options.MorseWordsPerMinute;
         _morseAmplitude = options.MorseAmplitude;
+        if (!double.IsFinite(options.BurstLevelDb))
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), options.BurstLevelDb, "The burst level must be a finite number of decibels.");
+        }
+
+        _burstGain = (float)Math.Pow(10, options.BurstLevelDb / 20);
         _channel = channel;
         _beforeJob = options.BeforeJob;
         _afterExternalBusy = options.AfterExternalBusy;
@@ -423,7 +436,7 @@ public sealed class OfdmFmStationHost : IDisposable
             OnTransmitRequest(request);
             Outstanding taken = _requests[request.Id];
             _requests.Remove(request.Id);
-            return taken.Render(txDelayMilliseconds, _channel.SampleRate);
+            return taken.Render(txDelayMilliseconds, _channel.SampleRate, _burstGain);
         }
     }
 
@@ -641,7 +654,7 @@ public sealed class OfdmFmStationHost : IDisposable
         request.Cancellation = new CancellationTokenSource();
         Interlocked.Increment(ref _signalsOwed);
         Task sent = _channel.EnqueueTransmit(
-            _ => request.Render(_leadInMilliseconds, _channel.SampleRate),
+            _ => request.Render(_leadInMilliseconds, _channel.SampleRate, _burstGain),
             rejected: _ => _inbox.Enqueue(new Signal(SignalKind.Refused, id)),
             ownsChannelTiming: true,
             source: this,
@@ -753,13 +766,25 @@ public sealed class OfdmFmStationHost : IDisposable
         /// <summary>True once the transmitter has started it.</summary>
         public bool OnAir { get; set; }
 
-        /// <summary>The host's lead-in as silence, then a copy of the station's samples, then for an identification the gap and the Morse. Runs on the transmitter's thread; the station keeps the samples until it is told the transmission ended.</summary>
-        public float[] Render(int leadInMilliseconds, int sampleRate)
+        /// <summary>
+        /// The host's lead-in as silence, then a copy of the station's samples scaled by <paramref name="burstGain"/>, then for an identification the gap and the Morse at its own level.
+        /// Runs on the transmitter's thread; the station keeps the samples until it is told the transmission ended.
+        /// </summary>
+        public float[] Render(int leadInMilliseconds, int sampleRate, float burstGain)
         {
             int lead = (int)Math.Round(Math.Clamp(leadInMilliseconds, 0, MaxLeadMilliseconds) / 1000.0 * sampleRate);
             int gap = Morse.Length > 0 ? (int)Math.Round(MorseGapSeconds * sampleRate) : 0;
             var audio = new float[lead + samples.Length + gap + Morse.Length];
-            samples.Span.CopyTo(audio.AsSpan(lead));
+            Span<float> burst = audio.AsSpan(lead, samples.Length);
+            samples.Span.CopyTo(burst);
+            if (burstGain != 1f)
+            {
+                for (int i = 0; i < burst.Length; i++)
+                {
+                    burst[i] *= burstGain;
+                }
+            }
+
             Morse.CopyTo(audio, lead + samples.Length + gap);
             return audio;
         }

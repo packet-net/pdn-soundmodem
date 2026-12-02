@@ -1,5 +1,4 @@
 using System.Globalization;
-using M0LTE.Radio.Audio;
 using Packet.SoundModem.Audio;
 using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Channel;
@@ -20,13 +19,16 @@ namespace Packet.SoundModem.OfdmFmTool;
 /// <para><b>The longest key-up.</b> The tool keys only through the channel's transmitter, from what the station asks for. The station's bursts end at 2.5 s of audio
 /// (<c>Station.BurstCeilingSamples</c> in M0LTE.OfdmFm, 120000 samples at 48 kHz), and a datagram too big for one burst is refused before anything is queued. The host adds its lead-in
 /// (none unless <c>--txdelay</c> asks for it, and at most 300 ms) and the channel its tail (20 ms unless set). The station's identification burst is at most 1.5 s, and the Morse identification is a callsign of at most 16 characters. No command asks for anything else.</para>
-/// <para><b>Release.</b> The PTT is wrapped so that, once released, nothing keys it again. It is released when the command ends, when the process exits for any reason, and on an unhandled exception.</para>
+/// <para><b>Release.</b> The PTT is wrapped so that, once released, nothing keys it again (<see cref="Transmitter"/>). It is released first thing when the command ends, however it ends, before anything else is closed; when a key-up runs past
+/// <see cref="Transmitter.KeyUpLimit"/>; at once on SIGHUP, SIGQUIT or a second Ctrl-C or SIGTERM (<see cref="Stopping"/>); when the process exits for any reason; and on an unhandled exception.</para>
+/// <para><b>Stopping.</b> The command and the transmitter stop on different tokens: when asked to stop, a command still has frames to send (a call its DISC, an answer its reply to one), so the transmitter
+/// and the receiver run until the command has returned.</para>
 /// </remarks>
 internal static class Runner
 {
     private const int Rate = 48000;
 
-    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, CancellationToken stop, Action<string> console)
+    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console)
     {
         FileStream? logFile = null;
         StreamWriter? fileWriter = null;
@@ -49,7 +51,7 @@ internal static class Runner
         log.Write(Versions.Line());
         try
         {
-            return await RunOpenAsync(options, time, stop, log);
+            return await RunOpenAsync(options, time, stopping, log);
         }
         finally
         {
@@ -104,7 +106,7 @@ internal static class Runner
         return owned;
     }
 
-    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, CancellationToken stop, StampedLog log)
+    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log)
     {
         bool canTransmit = options.Ptt is not null;
         PttConfig? pttConfig = null;
@@ -135,7 +137,9 @@ internal static class Runner
             return 2;
         }
 
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        // The command's stop: asked for, or a fault. The device, the receiver and the transmitter run on their own until the command has returned.
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
+        using var running = new CancellationTokenSource();
         IChannelBusySource? carrier = null;
         bool audioFallback = true;
         using IDisposable? carrierLifetime = OpenCarrier(options.Carrier, log, ref carrier, ref audioFallback);
@@ -167,7 +171,7 @@ internal static class Runner
                 Channel = channel,
                 Waterfall = null,
                 RadioLost = () => cancellation.Cancel(),
-                Cancellation = cancellation.Token,
+                Cancellation = running.Token,
                 Sideband = "usb",
                 ReceiveDialHz = null,
                 FlexPacketBuffer = 3,
@@ -203,22 +207,27 @@ internal static class Runner
 
         if (canTransmit)
         {
-            log.Write($"Transmit level {options.TransmitLevelDb.ToString("0.0", CultureInfo.InvariantCulture)} dB (the modem's bursts are -12.8 dBFS rms and at most 0.95 peak)");
+            log.Write($"Transmit level {options.TransmitLevelDb.ToString("0.0", CultureInfo.InvariantCulture)} dB (the modem's bursts are -12.8 dBFS rms and at most 0.95 peak; the Morse identification is not scaled)");
         }
 
-        var releasable = new ReleasablePtt(opened.Ptt);
-        EventHandler exitRelease = (_, _) => releasable.Release();
-        UnhandledExceptionEventHandler crashRelease = (_, _) => releasable.Release();
+        bool faulted = false;
+        var transmitter = new Transmitter(opened.Ptt, time, stalled =>
+        {
+            log.Write(stalled);
+            faulted = true;
+            cancellation.Cancel();
+        });
+        stopping.Arm(transmitter.Release, log.Write);
+        EventHandler exitRelease = (_, _) => transmitter.Release();
+        UnhandledExceptionEventHandler crashRelease = (_, _) => transmitter.Release();
         AppDomain.CurrentDomain.ProcessExit += exitRelease;
         AppDomain.CurrentDomain.UnhandledException += crashRelease;
-        Task transmitter = Task.CompletedTask;
         Thread? listening = null;
         AudioRecorder? recorder = null;
         OfdmFmStationHost? host = null;
         ToolSession? session = null;
         Ax25Link? ax25 = null;
         DaemonStation? station = null;
-        bool faulted = false;
         try
         {
             if (options.RecordFile is not null)
@@ -240,9 +249,8 @@ internal static class Runner
             channel.PttFailed += failure => log.Write($"ptt: {failure.Message}");
             if (canTransmit)
             {
-                IAudioOutput playback = options.TransmitLevelDb == 0 ? opened.Playback : new LeveledAudioOutput(opened.Playback, options.TransmitLevelDb);
-                transmitter = channel.RunTransmitterAsync(playback, releasable, cancellation.Token);
-                _ = transmitter.ContinueWith(
+                transmitter.Start(channel, opened.Playback);
+                _ = transmitter.Loop.ContinueWith(
                     failed =>
                     {
                         log.Write($"transmit: the audio output failed: {failed.Exception!.GetBaseException().Message}");
@@ -262,6 +270,7 @@ internal static class Runner
                 LastIdentification = note?.Read(),
                 TimeProvider = time,
                 LeadInMilliseconds = options.LeadInMilliseconds,
+                BurstLevelDb = options.TransmitLevelDb,
             });
             session = new ToolSession(host, options.Call, options.To, options.Detail, canTransmit, log, time, note) { Ax25Mode = options.Verb is Verb.Answer or Verb.Call };
             if (session.Start() is string notReady)
@@ -284,7 +293,7 @@ internal static class Runner
                     StarvationMessage = opened.StarvationMessage,
                     TimeProvider = time,
                 },
-                cancellation.Token);
+                running.Token);
             station.Faulted += fault =>
             {
                 log.Write(fault.Reason);
@@ -301,8 +310,8 @@ internal static class Runner
                     ax25 = new Ax25Link(host, channel, options.Call, time, log);
                     await ax25.StartAsync();
                     code = options.Verb == Verb.Answer
-                        ? await ax25.AnswerAsync(cancellation.Token, options.Once)
-                        : await ax25.CallAsync(options.To!, options.Get, options.Get is null ? Console.In : null, cancellation.Token);
+                        ? await ax25.AnswerAsync(cancellation.Token, options.Once, stopping.AtOnce)
+                        : await ax25.CallAsync(options.To!, options.Get, options.Get is null ? Console.In : null, cancellation.Token, stopping.AtOnce);
                     break;
                 case Verb.Listen:
                     await session.ListenAsync(cancellation.Token);
@@ -320,18 +329,10 @@ internal static class Runner
         }
         finally
         {
-            // The order matters: stop what keys the radio first, release the PTT, then close the devices the loops were using.
+            // The order matters: release the PTT before anything else (the transmitter waits for its loop for a bounded time after), then stop the receiver and close the devices the loops were using.
+            await transmitter.DisposeAsync();
             await cancellation.CancelAsync();
-            try
-            {
-                await transmitter;
-            }
-            catch (Exception)
-            {
-                // Ended by the cancellation, or already said.
-            }
-
-            releasable.Release();
+            await running.CancelAsync();
             listening?.Join(TimeSpan.FromSeconds(5));
             if (ax25 is not null)
             {
@@ -364,6 +365,7 @@ internal static class Runner
 
             AppDomain.CurrentDomain.ProcessExit -= exitRelease;
             AppDomain.CurrentDomain.UnhandledException -= crashRelease;
+            stopping.Dispose();
         }
     }
 }

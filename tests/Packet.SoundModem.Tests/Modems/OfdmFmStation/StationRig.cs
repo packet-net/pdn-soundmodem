@@ -175,7 +175,7 @@ internal sealed class StationRig : IAsyncDisposable
         bool blockAtKey = false, Packet.SoundModem.CarrierSense.IChannelBusySource? radio = null, bool audioFallback = false, int subChannel = 0, int seed = 1, int txDelayMilliseconds = 100, int txTailMilliseconds = 20,
         int leadInMilliseconds = 0,
         Action<bool?>? afterExternalBusy = null, Func<IStationClockInput, IStationClockInput>? clockInput = null, OfdmFmStationHostOptions? morse = null,
-        TaskScheduler? signalScheduler = null, bool cold = false, TimeSpan? identifiedAgo = null, TimeSpan? startAt = null, DateTimeOffset? identifiedAt = null)
+        TaskScheduler? signalScheduler = null, bool cold = false, TimeSpan? identifiedAgo = null, TimeSpan? startAt = null, DateTimeOffset? identifiedAt = null, double burstLevelDb = 0)
     {
         Clock = new VirtualAir.Clock();
         if (startAt is { } later)
@@ -187,7 +187,7 @@ internal sealed class StationRig : IAsyncDisposable
         Channel.Csma.Persistence = 255;
         Channel.Csma.TxDelayMilliseconds = txDelayMilliseconds;
         Channel.Csma.TxTailMilliseconds = txTailMilliseconds;
-        Host = new OfdmFmStationHost(Channel, new Random(seed), new OfdmFmStationHostOptions { RunJobsInline = true, SubChannel = subChannel, LeadInMilliseconds = leadInMilliseconds, AfterExternalBusy = afterExternalBusy, ClockInputWrapper = clockInput, MorseToneHz = morse?.MorseToneHz ?? 1500, MorseWordsPerMinute = morse?.MorseWordsPerMinute ?? 20, MorseAmplitude = morse?.MorseAmplitude ?? 0.8, SignalScheduler = signalScheduler, TimeProvider = Clock, LastIdentification = identifiedAt ?? (identifiedAgo is { } ago ? Clock.GetUtcNow() - ago : cold ? null : Clock.GetUtcNow()) });
+        Host = new OfdmFmStationHost(Channel, new Random(seed), new OfdmFmStationHostOptions { RunJobsInline = true, SubChannel = subChannel, LeadInMilliseconds = leadInMilliseconds, AfterExternalBusy = afterExternalBusy, ClockInputWrapper = clockInput, MorseToneHz = morse?.MorseToneHz ?? 1500, MorseWordsPerMinute = morse?.MorseWordsPerMinute ?? 20, MorseAmplitude = morse?.MorseAmplitude ?? 0.8, BurstLevelDb = burstLevelDb, SignalScheduler = signalScheduler, TimeProvider = Clock, LastIdentification = identifiedAt ?? (identifiedAgo is { } ago ? Clock.GetUtcNow() - ago : cold ? null : Clock.GetUtcNow()) });
         Air = new StationAir(Channel, Clock, () => Host.SampleCount) { BlockAtKey = blockAtKey };
         Channel.KeyupEnded += KeyupEnded;
         Channel.TransmitRejected += (_, _, _) => KeyupEnded();
@@ -306,6 +306,13 @@ internal sealed class StationRig : IAsyncDisposable
 
     /// <summary>Starts the channel's transmitter on a thread of its own.</summary>
     public void StartTransmitter() => _transmitter = Task.Run(() => Channel.RunTransmitterAsync(Air, Air, _stop.Token));
+
+    /// <summary>Stops the transmitter, as a program does when its command returns: nothing queued after this goes on air, and the rig no longer waits for it. Safe from any thread.</summary>
+    public void StopTransmitter()
+    {
+        WaitForTransmitter = false;
+        _stop.Cancel();
+    }
 
     /// <summary>
     /// Completes the signal the next <see cref="IdleAsync"/> look is waiting on: a keyup has ended, a queued frame has been turned away, or the host has posted the signal that one of its transmissions is over,

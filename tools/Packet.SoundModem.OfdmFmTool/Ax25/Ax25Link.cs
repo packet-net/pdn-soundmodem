@@ -68,6 +68,12 @@ internal sealed class Ax25Link : IAsyncDisposable
     /// <summary>The adapter, for a bench that waits for the stack to be at rest.</summary>
     internal OfdmFmAx25Transport Transport { get; }
 
+    /// <summary>How long <c>answer --once</c> waits, after its session has ended, for what it still owes the channel (the reply to the caller's DISC) to go on air.</summary>
+    internal static readonly TimeSpan ReplyGrace = TimeSpan.FromSeconds(10);
+
+    /// <summary>How long a call that is asked to stop waits for the answer to its DISC before it gives up.</summary>
+    internal static readonly TimeSpan DisconnectGrace = TimeSpan.FromSeconds(10);
+
     /// <summary>Starts the stack.</summary>
     public async Task StartAsync()
     {
@@ -77,8 +83,11 @@ internal sealed class Ax25Link : IAsyncDisposable
         await listener.StartAsync().ConfigureAwait(false);
     }
 
-    /// <summary>Accepts connections until <paramref name="stop"/> is cancelled, or, with <paramref name="once"/>, until the first session has ended.</summary>
-    public async Task<int> AnswerAsync(CancellationToken stop, bool once = false)
+    /// <summary>
+    /// Accepts connections until <paramref name="stop"/> is cancelled, or, with <paramref name="once"/>, until the first session has ended and what it still owed the channel has gone (the UA to the caller's DISC is
+    /// queued in the same step that ends the session, and returning before it is keyed leaves the caller repeating its DISC). That wait is held to <see cref="ReplyGrace"/>, and ends at once with <paramref name="atOnce"/>.
+    /// </summary>
+    public async Task<int> AnswerAsync(CancellationToken stop, bool once = false, CancellationToken atOnce = default)
     {
         var behaviours = new ConcurrentDictionary<Ax25Session, AnswerBehaviour>();
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -134,7 +143,10 @@ internal sealed class Ax25Link : IAsyncDisposable
         {
             if (once)
             {
-                await Task.WhenAny(stopped, ended.Task).ConfigureAwait(false);
+                if (await Task.WhenAny(stopped, ended.Task).ConfigureAwait(false) == ended.Task)
+                {
+                    await SettledAsync(ReplyGrace, atOnce).ConfigureAwait(false);
+                }
             }
             else
             {
@@ -152,8 +164,12 @@ internal sealed class Ax25Link : IAsyncDisposable
     /// Connects to <paramref name="to"/>. With <paramref name="get"/>, asks for that many bytes, times them, prints the throughput and the frames sent again, and disconnects. Without it, sends each line of
     /// <paramref name="input"/> and prints each line that arrives, until the link goes or <paramref name="stop"/> is cancelled.
     /// </summary>
+    /// <remarks>
+    /// Stopped while connected, the call sends a DISC and waits for the answer for at most <see cref="DisconnectGrace"/>; the transmitter must still be running for that. Stopped while dialling, it gives up at once.
+    /// <paramref name="atOnce"/> ends any of those waits straight away: the PTT has been released and nothing more can be sent.
+    /// </remarks>
     /// <returns>0 when the link was made and what was asked for was done, else 1.</returns>
-    public async Task<int> CallAsync(string to, int? get, TextReader? input, CancellationToken stop)
+    public async Task<int> CallAsync(string to, int? get, TextReader? input, CancellationToken stop, CancellationToken atOnce = default)
     {
         Callsign remote = Callsign.Parse(to);
         // Continuations run where these are completed, inside the stack's own dispatch: what the call does next is then done before the stack gives control back, which a bench can rely on.
@@ -225,13 +241,22 @@ internal sealed class Ax25Link : IAsyncDisposable
             }
         };
 
-        // The stack's own dial polls in real time, so its result is only read for a failure; the link itself is followed through its signals.
+        // The stack's own dial polls in real time, so its result is only read for a failure or a stop; the link itself is followed through its signals.
         Task dial = _listener!.ConnectAsync(remote, _call, extended: true, preConnectXidNegotiatesSrej: false, stop);
         _ = dial.ContinueWith(
-            failed => closed.TrySetResult(failed.Exception!.GetBaseException().Message),
+            failed =>
+            {
+                // A dial still polling when the call is stopped ends cancelled even though the link was made; only a stop before that ends the call here.
+                if (!failed.IsCanceled || !connected.Task.IsCompleted)
+                {
+                    closed.TrySetResult(failed.IsCanceled ? "stopped" : failed.Exception!.GetBaseException().Message);
+                }
+            },
             CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskContinuationOptions.NotOnRanToCompletion | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using CancellationTokenRegistration stopping = stop.Register(() => stopped.TrySetResult());
 
         Task? typing = null;
         using var typingStop = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -248,10 +273,12 @@ internal sealed class Ax25Link : IAsyncDisposable
 
         try
         {
-            await Task.WhenAny(connected.Task, closed.Task).ConfigureAwait(false);
+            await Task.WhenAny(connected.Task, closed.Task, stopped.Task).ConfigureAwait(false);
             if (!connected.Task.IsCompleted)
             {
-                Say($"Could not connect to {to}: {await closed.Task.ConfigureAwait(false) ?? "refused"}");
+                // Stopped while dialling: the dial is given up, not waited out.
+                string why = closed.Task.IsCompleted ? await closed.Task.ConfigureAwait(false) ?? "refused" : "stopped";
+                Say($"Could not connect to {to}: {why}");
                 return 1;
             }
 
@@ -260,14 +287,21 @@ internal sealed class Ax25Link : IAsyncDisposable
                 typing = TypeAsync();
             }
 
-            using (stop.Register(() => { if (link is not null) { Disconnect(); } }))
+            if (await Task.WhenAny(closed.Task, stopped.Task).ConfigureAwait(false) != closed.Task)
             {
-                string? reason = await closed.Task.ConfigureAwait(false);
-                if (reason is not null)
+                Disconnect();
+                if (!await WithinAsync(closed.Task, DisconnectGrace, atOnce).ConfigureAwait(false))
                 {
-                    Say($"Link to {to} lost: {reason}");
+                    Say($"No answer to the disconnect from {to}; stopping");
                     return 1;
                 }
+            }
+
+            string? reason = await closed.Task.ConfigureAwait(false);
+            if (reason is not null)
+            {
+                Say($"Link to {to} lost: {reason}");
+                return 1;
             }
 
             return measurement is null ? 0 : outcome;
@@ -278,14 +312,50 @@ internal sealed class Ax25Link : IAsyncDisposable
             await typingStop.CancelAsync().ConfigureAwait(false);
             _ = typing?.ContinueWith(ended => _ = ended.Exception, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
 
-            try
+            // The dial is not waited for: one that was stopped may still be polling, and how it ended has been read above.
+        }
+    }
+
+    /// <summary>True if <paramref name="task"/> completes within <paramref name="grace"/> on the stack's clock; false when the grace runs out or <paramref name="atOnce"/> is cancelled first.</summary>
+    private async Task<bool> WithinAsync(Task task, TimeSpan grace, CancellationToken atOnce)
+    {
+        using var expiry = CancellationTokenSource.CreateLinkedTokenSource(atOnce);
+        Task expired = Task.Delay(grace, _time, expiry.Token);
+        try
+        {
+            return await Task.WhenAny(task, expired).ConfigureAwait(false) == task;
+        }
+        finally
+        {
+            await expiry.CancelAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Waits until the stack is at rest and owes the channel nothing (<see cref="OfdmFmAx25Transport.Idle"/>), for at most <paramref name="grace"/> on the stack's clock.</summary>
+    private async Task<bool> SettledAsync(TimeSpan grace, CancellationToken atOnce)
+    {
+        using var expiry = CancellationTokenSource.CreateLinkedTokenSource(atOnce);
+        Task expired = Task.Delay(grace, _time, expiry.Token);
+        try
+        {
+            while (true)
             {
-                await dial.ConfigureAwait(false);
+                // The signal is taken before the state is looked at, so a change in between is not lost.
+                Task changed = Transport.Changed();
+                if (Transport.Idle)
+                {
+                    return true;
+                }
+
+                if (await Task.WhenAny(changed, expired).ConfigureAwait(false) == expired)
+                {
+                    return false;
+                }
             }
-            catch (Exception)
-            {
-                // Already said.
-            }
+        }
+        finally
+        {
+            await expiry.CancelAsync().ConfigureAwait(false);
         }
     }
 
