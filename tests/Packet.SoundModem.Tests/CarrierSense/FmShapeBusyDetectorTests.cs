@@ -104,6 +104,67 @@ public class FmShapeBusyDetectorTests
     }
 
     /// <summary>
+    /// A block carrying a sample that is not a number, or an infinity.
+    /// </summary>
+    /// <remarks>
+    /// <b>This is packet-net/pdn-soundmodem#995's crash.</b> A regular file read as the raw
+    /// 32-bit float samples a <c>pipe:</c> capture expects, when it is really a 16-bit WAV,
+    /// delivers NaN bit patterns throughout: 1.8 million of them in the 520 s recording that
+    /// found it. The spectrum is then NaN, both shape and level are NaN, and the reference took
+    /// the NaN in and threw in <c>Math.Sign</c> on the next block, before any traffic. A sample
+    /// that is not a number is no measurement, and the detector has to say so and keep going.
+    /// </remarks>
+    [Theory]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    [InlineData(float.NegativeInfinity)]
+    public void A_Block_That_Is_Not_A_Number_Is_No_Opinion_And_Never_Throws(float poison)
+    {
+        float[] idle = OpenSquelchFmReceiver.Idle(6.0, seed: 909);
+        float[] keyed = OpenSquelchFmReceiver.Keyed(2.0, seed: 910);
+        int poisonFrom = idle.Length;
+        int poisonTo = poisonFrom + (Rate / 10);
+        int keyedAt = poisonTo + (Rate / 2);
+        var audio = new float[poisonTo + (Rate / 2) + keyed.Length];
+        idle.CopyTo(audio, 0);
+        audio.AsSpan(poisonFrom, poisonTo - poisonFrom).Fill(poison);
+        keyed.CopyTo(audio, keyedAt);
+
+        var detector = new FmShapeBusyDetector(Rate);
+        bool?[] busy = [];
+        Action act = () => busy = Feed(detector, audio, Rate);
+
+        act.Should().NotThrow("a sample that is not a number is no measurement, not a crash");
+        BusyCount(busy, poisonFrom, keyedAt).Should().Be(0, "and it is never a carrier");
+        BusyFraction(busy, keyedAt, audio.Length).Should().BeGreaterThan(0.9,
+            "the reference survives it and the detector still hears the burst after");
+        double.IsFinite(detector.ShapeDb).Should().BeTrue("nothing non-finite reaches the published figures");
+        double.IsFinite(detector.LevelDb).Should().BeTrue();
+        double.IsFinite(detector.ShapeReferenceDb).Should().BeTrue("nor the reference they move");
+        double.IsFinite(detector.LevelReferenceDb).Should().BeTrue();
+        if (detector.BusyReading is BusyReading reading)
+        {
+            double.IsFinite(reading.MarginDb).Should().BeTrue("nor the reading a station's log prints");
+        }
+    }
+
+    /// <summary>A feed that is never a number at all: no reference is ever measured, and nothing is thrown.</summary>
+    [Fact]
+    public void A_Feed_That_Is_Never_A_Number_Never_Engages()
+    {
+        var audio = new float[3 * Rate];
+        audio.AsSpan().Fill(float.NaN);
+        var detector = new FmShapeBusyDetector(Rate);
+
+        Action act = () => Feed(detector, audio, Rate);
+
+        act.Should().NotThrow();
+        detector.Busy.Should().BeNull("there was never a channel to judge");
+        detector.Engaged.Should().BeFalse();
+        detector.BusyReading.Should().BeNull("and no reference was ever measured");
+    }
+
+    /// <summary>
     /// An additive path: a signal that makes the receiver LOUDER, which is SSB, a wired loop, or a
     /// squelched receiver opening up.
     /// </summary>
