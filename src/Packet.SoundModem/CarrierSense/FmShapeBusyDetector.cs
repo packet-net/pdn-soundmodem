@@ -324,8 +324,22 @@ public sealed class FmShapeBusyDetector : IChannelBusySource, IBusyReadingSource
             return;
         }
 
-        LevelDb = 10 * Math.Log10(Math.Max(low + high, 1e-30));
-        ShapeDb = 10 * Math.Log10(Math.Max(low, 1e-30)) - 10 * Math.Log10(Math.Max(high, 1e-30));
+        // A sample that is not a number, or one whose spectrum is not, makes both figures not a
+        // number too, and there is no shape to judge. A regular file read with the wrong sample
+        // format does exactly this (16-bit PCM read as 32-bit float is full of NaN bit patterns),
+        // and so does a card that has gone. This is answered like digital silence, and it is
+        // checked before either figure is published, so that nothing but a finite measurement
+        // reaches the references below or Math.Sign in them.
+        double level = 10 * Math.Log10(Math.Max(low + high, 1e-30));
+        double shape = 10 * Math.Log10(Math.Max(low, 1e-30)) - 10 * Math.Log10(Math.Max(high, 1e-30));
+        if (!double.IsFinite(level) || !double.IsFinite(shape))
+        {
+            Decline();
+            return;
+        }
+
+        LevelDb = level;
+        ShapeDb = shape;
 
         if (_blocksSeen < _warmUpBlocks)
         {

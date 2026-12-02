@@ -111,6 +111,47 @@ public class PipeAudioTests : IDisposable
         all.AsSpan(at, sent.Length).ToArray().Should().Equal(sent);
     }
 
+    /// <summary>
+    /// A regular file standing in for the capture FIFO, which is how a recording is fed through
+    /// a station without a sound card. It is read at the pace its own sample clock sets, not all
+    /// at once, and when the file runs out it goes on delivering silence, as a capture device
+    /// does; the run ends when the operator stops it.
+    /// </summary>
+    /// <remarks>
+    /// What is given to this input must be raw 32-bit float samples, not a WAV: the bytes of a WAV
+    /// are not samples, and reading them as samples is what produced the NaN crash of 2026-12-02.
+    /// The detector now declines such a block rather than throwing. This pins the file-reading
+    /// side of the same path: paced, exact, and quiet at the end rather than a rewind or a fault.
+    /// </remarks>
+    [Fact]
+    public void A_Regular_File_Is_Read_At_Its_Own_Pace_And_Then_Reads_As_Silence()
+    {
+        string path = Path.Combine(_dir, "recording.raw");
+        float[] sent = [.. Enumerable.Range(0, 48000).Select(n => (float)Math.Sin(n * 0.05))];
+        var bytes = new byte[sent.Length * sizeof(float)];
+        Buffer.BlockCopy(sent, 0, bytes, 0, bytes.Length);
+        File.WriteAllBytes(path, bytes);
+
+        var pacer = new VirtualPacer();
+        using var input = new PipeAudioInput(path, 48000, pacer);
+        var buffer = new float[480];
+        var heard = new List<float>();
+        int reads = 0;
+        while (heard.Count < sent.Length)
+        {
+            int read = input.Read(buffer);
+            heard.AddRange(buffer.AsSpan(0, read).ToArray());
+            reads++;
+        }
+
+        heard.Take(sent.Length).ToArray().Should().Equal(sent, "the file's samples arrive exactly as written");
+        reads.Should().BeGreaterThan(50, "a second of audio takes a second of the pacer's clock, not one read");
+
+        int after = input.Read(buffer);
+        after.Should().BeGreaterThan(0, "the end of the file is not the end of the capture device");
+        buffer.AsSpan(0, after).ToArray().Should().OnlyContain(s => s == 0f, "it is quiet after the recording, not a rewind");
+    }
+
     [Fact]
     public void A_Quiet_Link_Delivers_Silence_Rather_Than_Blocking_Forever()
     {
