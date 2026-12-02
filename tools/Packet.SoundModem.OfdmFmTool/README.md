@@ -3,7 +3,7 @@
 A small command-line tool that drives the adaptive OFDM-FM modem directly: one sound device, one PTT, one channel. No KISS, no daemon, no config file. The raw commands carry no AX.25; `answer` and `call` run packet.net's AX.25 stack over it, in the same process. It is for bench and field trials: listen, send a datagram, and time a ping to another station running the same tool.
 
 ```
-pdn-ofdm listen --device SPEC [--ptt SPEC] --call CALL [--txdelay MS] [--detail] [--log FILE] [--record FILE.wav]
+pdn-ofdm listen --device SPEC [--ptt SPEC] --call CALL [--txdelay MS] [--level DB] [--detail] [--log FILE] [--record FILE.wav]
 pdn-ofdm send   --device SPEC  --ptt SPEC  --call CALL --to ADDRESS [...] TEXT...
 pdn-ofdm ping   --device SPEC  --ptt SPEC  --call CALL --to ADDRESS [--count N] [--size BYTES] [...]
 pdn-ofdm answer --device SPEC  --ptt SPEC  --call CALL [--once] [...]
@@ -26,6 +26,8 @@ pdn-ofdm --version
   `pdn-ofdm formats --size 64`
 
 `--format N` sends the datagram in standard format N whatever the link knows, for a one-way rate ladder; a number outside 0 to 255 is refused.
+
+`--level DB` scales the transmitted audio by DB relative to the modem's own level. The renderer puts a burst at -12.8 dBFS rms (6 dB above that for the most robust formats) and holds its peak at 0.95 of full scale, so the peak has +0.4 dB before full scale and that is the most the option takes; negative values down to -60 dB reduce it, and a level that would take the peak over full scale is refused. The start-up lines print the level that is in force.
 
 `--carrier tait:DEVICE` takes the radio's own carrier indication from a Tait's control port (28800 baud, carrier detect only): it asks the radio to report carrier changes and sends nothing else. `--detail` raises the trace to detail level. `--log FILE` appends every line to a file. `--record FILE.wav` writes the received audio, 48 kHz mono. Ctrl-C stops cleanly and releases the PTT.
 

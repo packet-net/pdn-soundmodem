@@ -47,6 +47,15 @@ internal sealed record ToolOptions
     /// <summary>For send: the standard format the burst must use, whatever the link knows, or null for the station's own choice.</summary>
     public int? Format { get; init; }
 
+    /// <summary>The gain on every transmission's audio, in decibels, relative to the modem's own level. Zero: as rendered.</summary>
+    public double TransmitLevelDb { get; init; }
+
+    /// <summary>The most <see cref="TransmitLevelDb"/> may be raised: the modem's bursts peak at 0.95 of full scale, leaving this much before it.</summary>
+    public const double MaxLevelDb = 0.4;
+
+    /// <summary>The least <see cref="TransmitLevelDb"/> may be lowered: a practical silence, 60 dB below the modem's own level.</summary>
+    public const double MinLevelDb = -60;
+
     public bool Detail { get; init; }
 
     public string? LogFile { get; init; }
@@ -75,7 +84,7 @@ internal static class CommandLine
 {
     private const string SeeHelp = ": see pdn-ofdm --help";
 
-    private static readonly string[] ValueOptions = ["--device", "--ptt", "--call", "--to", "--count", "--size", "--get", "--carrier", "--txdelay", "--log", "--record", "--format"];
+    private static readonly string[] ValueOptions = ["--device", "--ptt", "--call", "--to", "--count", "--size", "--get", "--carrier", "--txdelay", "--log", "--record", "--format", "--level"];
 
     public static ParseResult Parse(IReadOnlyList<string> args)
     {
@@ -285,6 +294,25 @@ internal static class CommandLine
             get = bytes;
         }
 
+        double levelDb = 0;
+        if (values.TryGetValue("--level", out string? levelText))
+        {
+            if (!double.TryParse(levelText, NumberStyles.Float, CultureInfo.InvariantCulture, out levelDb) || !double.IsFinite(levelDb))
+            {
+                return ParseResult.Fail("--level needs a number of decibels");
+            }
+
+            if (levelDb > ToolOptions.MaxLevelDb)
+            {
+                return ParseResult.Fail($"refused: --level {levelDb.ToString("0.##", CultureInfo.InvariantCulture)} dB would take the modem's 0.95 peak over full scale; the most is +{ToolOptions.MaxLevelDb.ToString("0.0", CultureInfo.InvariantCulture)} dB");
+            }
+
+            if (levelDb < ToolOptions.MinLevelDb)
+            {
+                return ParseResult.Fail($"--level is held to {ToolOptions.MinLevelDb.ToString("0", CultureInfo.InvariantCulture)} dB or more");
+            }
+        }
+
         int? format = null;
         if (values.TryGetValue("--format", out string? formatText))
         {
@@ -310,6 +338,7 @@ internal static class CommandLine
             Carrier = carrier,
             LeadInMilliseconds = leadIn,
             Format = format,
+            TransmitLevelDb = levelDb,
             Once = once,
             Detail = detail,
             LogFile = values.GetValueOrDefault("--log"),

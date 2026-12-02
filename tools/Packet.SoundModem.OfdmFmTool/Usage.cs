@@ -32,6 +32,8 @@ internal static class Usage
           --txdelay MS     Silence from keying to the station's own 88 ms lead-in
                            (default 0; held to 300).
           --format N       send: the standard format to use, whatever the link knows.
+          --level DB       Scale the transmitted audio by DB from the modem's own
+                           level (default 0; -60 to +0.4, its peak being 0.95).
           --detail         Trace in detail.
           --log FILE       Append every line to FILE.
           --record FILE    Write the received audio to FILE, 48 kHz mono WAV.
