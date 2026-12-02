@@ -80,6 +80,21 @@ internal sealed class OfdmFmAx25Transport : ITxCompletionTransport
         }
     }
 
+    /// <summary>
+    /// True when the stack is <see cref="AtRest"/> and nothing it handed over is still waiting for the air: every frame has been transmitted or refused. A program about to stop its transmitter looks at this
+    /// first, so that a reply the stack has just queued (a UA to a DISC) is not lost.
+    /// </summary>
+    public bool Idle
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _outstanding.Count == 0 && AtRest;
+            }
+        }
+    }
+
     /// <summary>Raised, with a plain reason, each time the modem refuses or drops a frame the stack sent (queue full, too big, address lost). Raised wherever the task fails; the stack's own recovery is left alone.</summary>
     public event Action<string>? Refused;
 

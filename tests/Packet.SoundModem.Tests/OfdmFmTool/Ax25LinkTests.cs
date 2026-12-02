@@ -165,20 +165,170 @@ public class Ax25LinkTests
         Console.WriteLine($"[{what}] caller: " + string.Join(" | ", bench.Caller.Link.Said.Where(l => l.StartsWith("Link to", StringComparison.Ordinal))));
     }
 
+    /// <summary>Every frame a side's stack sends, as <see cref="Ax25Link.FrameTrace"/> words it.</summary>
+    private static List<string> TraceSent(Ax25Bench.Side side)
+    {
+        var sent = new List<string>();
+        side.Link.FrameTrace = line =>
+        {
+            if (line.StartsWith("tx ", StringComparison.Ordinal))
+            {
+                lock (sent)
+                {
+                    sent.Add(line);
+                }
+            }
+        };
+        return sent;
+    }
+
+    private static int Count(List<string> sent, Ax25FrameType type)
+    {
+        lock (sent)
+        {
+            return sent.Count(line => line.StartsWith($"tx {type} ", StringComparison.Ordinal));
+        }
+    }
+
     [Fact]
     public async Task Answer_with_once_stops_after_the_first_session_has_ended()
     {
         await using var bench = new Ax25Bench();
+        var callerSent = TraceSent(bench.Caller);
         await bench.StartAsync();
         using var stop = new CancellationTokenSource();
         Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token, once: true);
+
+        // Issue #999: the tool stops its transmitter as soon as the command returns, so the answerer's does here. Whatever the answerer still owed the channel then is never sent.
+        bool owedAtReturn = false;
+        _ = answering.ContinueWith(
+            _ =>
+            {
+                owedAtReturn = !bench.Answerer.Link.Transport.Idle;
+                bench.Answerer.Rig.StopTransmitter();
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
         Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", 100, null, stop.Token);
 
         await bench.PumpAsync(() => answering.IsCompleted && calling.IsCompleted, "the first session to end and the answerer to stop");
 
         (await answering).Should().Be(0);
         (await calling).Should().Be(0);
+        owedAtReturn.Should().BeFalse("the answerer returns only once its UA to the DISC has gone");
         bench.Answerer.Link.Said.Should().Contain(line => line.StartsWith("Disconnected from", StringComparison.Ordinal));
+        bench.Caller.Link.Said.Should().Contain("Disconnected from M0XYZ-1");
+        bench.Caller.Link.Said.Should().NotContain(line => line.StartsWith("Link error", StringComparison.Ordinal), "the caller had its UA and did not run out of retries");
+        Count(callerSent, Ax25FrameType.Disc).Should().Be(1, "the first DISC was answered: the caller did not key its radio to repeat it");
+    }
+
+    [Fact]
+    public async Task A_call_stopped_while_connected_sends_its_disconnect_and_ends_when_it_is_answered()
+    {
+        await using var bench = new Ax25Bench();
+        var callerSent = TraceSent(bench.Caller);
+        await bench.StartAsync();
+        using var answererStop = new CancellationTokenSource();
+        using var callerStop = new CancellationTokenSource();
+        Task<int> answering = bench.Answerer.Link.AnswerAsync(answererStop.Token);
+        var typed = new ScriptedReader();
+        Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", null, typed, callerStop.Token);
+        await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("pdn-ofdm M0XYZ-1"), "the connection and the banner");
+
+        await callerStop.CancelAsync();
+        await bench.PumpAsync(() => calling.IsCompleted, "the call to end");
+
+        (await calling).Should().Be(0, "the link was closed cleanly");
+        Count(callerSent, Ax25FrameType.Disc).Should().Be(1);
+        bench.Caller.Link.Said.Should().Contain("Disconnected from M0XYZ-1");
+        bench.Answerer.Link.Said.Should().Contain("Disconnected from G4ABC-1", "the peer was told");
+        await answererStop.CancelAsync();
+        await answering;
+    }
+
+    [Fact]
+    public async Task A_call_stopped_while_connected_gives_up_after_its_grace_when_the_disconnect_is_not_answered()
+    {
+        await using var bench = new Ax25Bench();
+        var callerSent = TraceSent(bench.Caller);
+        await bench.StartAsync();
+        using var answererStop = new CancellationTokenSource();
+        using var callerStop = new CancellationTokenSource();
+        Task<int> answering = bench.Answerer.Link.AnswerAsync(answererStop.Token);
+        var typed = new ScriptedReader();
+        Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", null, typed, callerStop.Token);
+        await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("pdn-ofdm M0XYZ-1"), "the connection and the banner");
+
+        // The answering station goes off the air: nothing will answer the DISC.
+        bench.Answerer.Rig.StopTransmitter();
+        DateTimeOffset stopped = bench.Clock.GetUtcNow();
+        await callerStop.CancelAsync();
+        await bench.PumpAsync(() => calling.IsCompleted, "the call to give up");
+
+        (await calling).Should().Be(1);
+        bench.Caller.Link.Said.Should().Contain("No answer to the disconnect from M0XYZ-1; stopping");
+        (bench.Clock.GetUtcNow() - stopped).Should().BeLessThan(Ax25Link.DisconnectGrace + TimeSpan.FromSeconds(1), "the grace, not the stack's ten retries");
+        Count(callerSent, Ax25FrameType.Disc).Should().BeLessThan(10);
+        await answererStop.CancelAsync();
+        await answering;
+    }
+
+    [Fact]
+    public async Task A_call_stopped_while_dialling_gives_up_at_once()
+    {
+        await using var bench = new Ax25Bench();
+        var callerSent = TraceSent(bench.Caller);
+        await bench.StartAsync();
+        using var callerStop = new CancellationTokenSource();
+
+        // Nobody is M9ZZZ-1: the SABM is never answered, and the stack would repeat it at its first-contact timer for minutes.
+        Task<int> calling = bench.Caller.Link.CallAsync("M9ZZZ-1", null, new ScriptedReader(), callerStop.Token);
+        await bench.PumpAsync(() => Count(callerSent, Ax25FrameType.Sabme) + Count(callerSent, Ax25FrameType.Sabm) >= 1, "the first SABM");
+        DateTimeOffset stopped = bench.Clock.GetUtcNow();
+        await callerStop.CancelAsync();
+        await bench.PumpAsync(() => calling.IsCompleted, "the call to give up");
+
+        (await calling).Should().Be(1);
+        bench.Caller.Link.Said.Should().Contain("Could not connect to M9ZZZ-1: stopped");
+        (bench.Clock.GetUtcNow() - stopped).Should().BeLessThan(TimeSpan.FromSeconds(5), "it is not waited out");
+    }
+
+    [Fact]
+    public async Task A_link_error_is_reported_and_the_answering_session_carries_on()
+    {
+        // Issue #989, its own test (#999): a DL-ERROR indication is information, not the end of the link. An RR response with F=1, when the answerer has no poll outstanding, is DL-ERROR A (AX.25 2.2, Connected state).
+        await using var bench = new Ax25Bench();
+        var callerSent = TraceSent(bench.Caller);
+        await bench.StartAsync();
+        using var stop = new CancellationTokenSource();
+        Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token, once: true);
+        var typed = new ScriptedReader();
+        Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", null, typed, stop.Token);
+        await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("pdn-ofdm M0XYZ-1"), "the connection and the banner");
+        typed.Say("before the error");
+        await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("before the error"), "the echo");
+
+        // Everything the answerer sent has been acknowledged, so the caller's last N(R) is the answerer's V(S): the RR is in sequence and differs from a real one only in its F bit.
+        string last;
+        lock (callerSent)
+        {
+            last = callerSent[^1];
+        }
+
+        byte nr = byte.Parse(last.Split("nr=")[1].Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture);
+        byte[] unsolicited = Ax25Frame.Rr(new Callsign("M0XYZ", 1), new Callsign("G4ABC", 1), nr, isCommand: false, pollFinal: true, extended: true).ToBytes();
+        await bench.Caller.Link.Transport.SendAsync(unsolicited);
+        await bench.PumpAsync(() => bench.Answerer.Link.Said.Any(l => l.StartsWith("Link error with G4ABC-1", StringComparison.Ordinal)), "the answerer to report the link error");
+
+        typed.Say("after the error");
+        await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("after the error"), "the echo after the error");
+
+        answering.IsCompleted.Should().BeFalse("with --once the answerer ends with the session, and the session did not end");
+        bench.Answerer.Link.Said.Should().NotContain(l => l.StartsWith("Disconnected from", StringComparison.Ordinal));
+        typed.Say("BYE");
+        await bench.PumpAsync(() => answering.IsCompleted && calling.IsCompleted, "the session to end");
+        (await calling).Should().Be(0);
     }
 
     [Fact]

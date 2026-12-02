@@ -47,7 +47,7 @@ internal sealed record ToolOptions
     /// <summary>For send: the standard format the burst must use, whatever the link knows, or null for the station's own choice.</summary>
     public int? Format { get; init; }
 
-    /// <summary>The gain on every transmission's audio, in decibels, relative to the modem's own level. Zero: as rendered.</summary>
+    /// <summary>The gain on the modem's bursts, in decibels, relative to the modem's own level. Zero: as rendered. The Morse identification is not scaled.</summary>
     public double TransmitLevelDb { get; init; }
 
     /// <summary>The most <see cref="TransmitLevelDb"/> may be raised: the modem's bursts peak at 0.95 of full scale, leaving this much before it.</summary>
