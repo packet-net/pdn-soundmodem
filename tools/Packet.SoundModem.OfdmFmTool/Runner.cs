@@ -1,3 +1,4 @@
+using System.Globalization;
 using M0LTE.Radio.Audio;
 using Packet.SoundModem.Audio;
 using Packet.SoundModem.CarrierSense;
@@ -200,6 +201,11 @@ internal static class Runner
             log.Write(line);
         }
 
+        if (canTransmit)
+        {
+            log.Write($"Transmit level {options.TransmitLevelDb.ToString("0.0", CultureInfo.InvariantCulture)} dB (the modem's bursts are -12.8 dBFS rms and at most 0.95 peak)");
+        }
+
         var releasable = new ReleasablePtt(opened.Ptt);
         EventHandler exitRelease = (_, _) => releasable.Release();
         UnhandledExceptionEventHandler crashRelease = (_, _) => releasable.Release();
@@ -234,7 +240,8 @@ internal static class Runner
             channel.PttFailed += failure => log.Write($"ptt: {failure.Message}");
             if (canTransmit)
             {
-                transmitter = channel.RunTransmitterAsync(opened.Playback, releasable, cancellation.Token);
+                IAudioOutput playback = options.TransmitLevelDb == 0 ? opened.Playback : new LeveledAudioOutput(opened.Playback, options.TransmitLevelDb);
+                transmitter = channel.RunTransmitterAsync(playback, releasable, cancellation.Token);
                 _ = transmitter.ContinueWith(
                     failed =>
                     {

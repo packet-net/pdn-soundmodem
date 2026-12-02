@@ -67,6 +67,15 @@ public class CommandLineTests
     }
 
     [Fact]
+    public void The_transmit_level_is_zero_unless_asked_for_and_is_held_to_what_the_peak_allows()
+    {
+        CommandLine.Parse(["listen", "--device", "d", "--call", "G4ABC"]).Options!.TransmitLevelDb.Should().Be(0);
+        CommandLine.Parse(["listen", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--level", "-6"]).Options!.TransmitLevelDb.Should().Be(-6);
+        CommandLine.Parse(["send", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--to", "M0XYZ", "--level", "+0.4", "hi"]).Options!.TransmitLevelDb.Should().Be(0.4);
+        CommandLine.Parse(["ping", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--to", "M0XYZ", "--level", "-0.5"]).Options!.TransmitLevelDb.Should().Be(-0.5);
+    }
+
+    [Fact]
     public void Answer_reads_once_and_no_other_command_does()
     {
         CommandLine.Parse(["answer", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC-1", "--once"]).Options!.Once.Should().BeTrue();
@@ -112,6 +121,11 @@ public class CommandLineTests
     [InlineData("send --device d --ptt serial:x --call G4ABC --to M0XYZ --format 256 hi", "there is no format 256")]
     [InlineData("send --device d --ptt serial:x --call G4ABC --to M0XYZ --format x hi", "there is no format x")]
     [InlineData("listen --device d --call G4ABC --format 100", "--format does not apply to listen")]
+    [InlineData("send --device d --ptt serial:x --call G4ABC --to M0XYZ --level 1 hi", "refused: --level 1 dB would take the modem's 0.95 peak over full scale; the most is +0.4 dB")]
+    [InlineData("listen --device d --call G4ABC --level -61", "--level is held to -60 dB or more")]
+    [InlineData("listen --device d --call G4ABC --level x", "--level needs a number of decibels")]
+    [InlineData("listen --device d --call G4ABC --level", "--level needs a value")]
+    [InlineData("formats --level 0", "--level does not apply to formats")]
     [InlineData("formats --device d", "--device does not apply to formats")]
     [InlineData("formats --size 0", "--size needs a whole number from 1 to 4000")]
     public void A_mistake_is_one_line_saying_what_is_wrong(string line, string expectedStart)
