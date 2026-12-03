@@ -76,6 +76,14 @@ public class CommandLineTests
     }
 
     [Fact]
+    public void The_occupied_bandwidth_cap_is_none_unless_asked_for()
+    {
+        CommandLine.Parse(["listen", "--device", "d", "--call", "G4ABC"]).Options!.OccupiedBandwidthKhz.Should().BeNull();
+        CommandLine.Parse(["listen", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--occupied-bandwidth-khz", "11"]).Options!.OccupiedBandwidthKhz.Should().Be(11);
+        CommandLine.Parse(["send", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--to", "M0XYZ", "--occupied-bandwidth-khz", "16", "hi"]).Options!.OccupiedBandwidthKhz.Should().Be(16);
+    }
+
+    [Fact]
     public void Answer_reads_once_and_no_other_command_does()
     {
         CommandLine.Parse(["answer", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC-1", "--once"]).Options!.Once.Should().BeTrue();
@@ -125,6 +133,11 @@ public class CommandLineTests
     [InlineData("listen --device d --call G4ABC --level -61", "--level is held to -60 dB or more")]
     [InlineData("listen --device d --call G4ABC --level x", "--level needs a number of decibels")]
     [InlineData("listen --device d --call G4ABC --level", "--level needs a value")]
+    [InlineData("listen --device d --call G4ABC --occupied-bandwidth-khz 0", "--occupied-bandwidth-khz needs a positive number of kilohertz")]
+    [InlineData("listen --device d --call G4ABC --occupied-bandwidth-khz x", "--occupied-bandwidth-khz needs a positive number of kilohertz")]
+    [InlineData("listen --device d --call G4ABC --occupied-bandwidth-khz 8", "refused: --occupied-bandwidth-khz 8 is narrower than the modem's narrowest burst")]
+    [InlineData("listen --device d --call G4ABC --occupied-bandwidth-khz", "--occupied-bandwidth-khz needs a value")]
+    [InlineData("formats --occupied-bandwidth-khz 11", "--occupied-bandwidth-khz does not apply to formats")]
     [InlineData("formats --level 0", "--level does not apply to formats")]
     [InlineData("formats --device d", "--device does not apply to formats")]
     [InlineData("formats --size 0", "--size needs a whole number from 1 to 4000")]

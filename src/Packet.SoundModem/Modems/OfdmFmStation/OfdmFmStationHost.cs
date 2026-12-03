@@ -54,6 +54,13 @@ public sealed class OfdmFmStationHostOptions
     /// <summary>The clock the host reads the time of an identification from, and the age of <see cref="LastIdentification"/> against. Null: the system's.</summary>
     public TimeProvider? TimeProvider { get; init; }
 
+    /// <summary>
+    /// The occupied bandwidth the station's radio signal may not exceed, kHz: the ITU 99 percent power bandwidth, not a channel spacing. Null (the default) is no cap. The
+    /// station holds every burst to it and announces the per-band limits it leaves to neighbours, which then recommend only formats it will use (M0LTE.OfdmFm 0.4.2,
+    /// packet-net/pdn-soundmodem#887). The figure is unverified until the transmitter's deviation is calibrated; the station's trace says so.
+    /// </summary>
+    public double? OccupiedBandwidthKhz { get; init; }
+
     /// <summary>A test's hook, called on a worker thread when a job is waiting and before it runs it, so that a test can hold a job in flight.</summary>
     internal Action? BeforeJob { get; init; }
 
@@ -185,6 +192,11 @@ public sealed class OfdmFmStationHost : IDisposable
         _signalScheduler = options.SignalScheduler ?? TaskScheduler.Default;
         _time = options.TimeProvider ?? TimeProvider.System;
         _station = new OfdmStation(random, options.RunJobsInline);
+        if (options.OccupiedBandwidthKhz is double occupiedBandwidthKhz)
+        {
+            _station.OccupiedBandwidthKhz = occupiedBandwidthKhz;
+        }
+
         IStationClockInput clock = new StationInput(_station);
         _book = new TransmitBook(options.ClockInputWrapper?.Invoke(clock) ?? clock);
 

@@ -35,6 +35,11 @@ internal static class Usage
           --level DB       Scale the modem's bursts by DB from its own level
                            (default 0; -60 to +0.4, its peak being 0.95).
                            The Morse identification keeps its own level.
+          --occupied-bandwidth-khz KHZ
+                           The station's occupied bandwidth, ITU 99 percent power,
+                           in kHz: an emission limit, not a channel spacing. 11 for
+                           a 12.5 kHz channel (11K0), 16 for 25 kHz (16K0). Default:
+                           no cap. The figure is unverified until calibrated.
           --detail         Trace in detail.
           --log FILE       Append every line to FILE.
           --record FILE    Write the received audio to FILE, 48 kHz mono WAV.

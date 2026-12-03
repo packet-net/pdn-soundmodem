@@ -3,7 +3,7 @@
 A small command-line tool that drives the adaptive OFDM-FM modem directly: one sound device, one PTT, one channel. No KISS, no daemon, no config file. The raw commands carry no AX.25; `answer` and `call` run packet.net's AX.25 stack over it, in the same process. It is for bench and field trials: listen, send a datagram, and time a ping to another station running the same tool.
 
 ```
-pdn-ofdm listen --device SPEC [--ptt SPEC] --call CALL [--txdelay MS] [--level DB] [--detail] [--log FILE] [--record FILE.wav]
+pdn-ofdm listen --device SPEC [--ptt SPEC] --call CALL [--txdelay MS] [--level DB] [--occupied-bandwidth-khz KHZ] [--detail] [--log FILE] [--record FILE.wav]
 pdn-ofdm send   --device SPEC  --ptt SPEC  --call CALL --to ADDRESS [...] TEXT...
 pdn-ofdm ping   --device SPEC  --ptt SPEC  --call CALL --to ADDRESS [--count N] [--size BYTES] [...]
 pdn-ofdm answer --device SPEC  --ptt SPEC  --call CALL [--once] [...]
@@ -28,6 +28,8 @@ pdn-ofdm --version
 `--format N` sends the datagram in standard format N whatever the link knows, for a one-way rate ladder; a number outside 0 to 255 is refused.
 
 `--level DB` scales the modem's bursts by DB relative to the modem's own level. The renderer puts a burst at -12.8 dBFS rms (6 dB above that for the most robust formats) and holds its peak at 0.95 of full scale, so the peak has +0.4 dB before full scale and that is the most the option takes; negative values down to -60 dB reduce it, and a level that would take the peak over full scale is refused. The Morse identification is not scaled: it stays at its own level, so the station is identified clearly whatever level the data is sent at. The start-up lines print the level that is in force.
+
+`--occupied-bandwidth-khz KHZ` caps the 99 percent power bandwidth of the station's radio signal, as ITU Radio Regulations 1.153 defines it. It is an emission limit, not a channel spacing: a 12.5 kHz channel normally carries an 11 kHz emission (11K0) and a 25 kHz channel a 16 kHz one (16K0), so set 11 or 16, not the spacing. The station holds every burst to the cap, chooses only bands that fit, judges every format at the drive the cap leaves it, and tells its neighbours the per-band limits, so they recommend formats it will use. There is no cap by default, as before. The figure is unverified until the transmitter's deviation is calibrated, and the trace says so.
 
 `--carrier tait:DEVICE` takes the radio's own carrier indication from a Tait's control port (28800 baud, carrier detect only): it asks the radio to report carrier changes and sends nothing else. `--detail` raises the trace to detail level. `--log FILE` appends every line to a file. `--record FILE.wav` writes the received audio, 48 kHz mono. Ctrl-C or SIGTERM stops cleanly (a call sends its disconnect first) and releases the PTT; a second Ctrl-C stops at once. A hang-up (SIGHUP, such as a dropped ssh session) releases the PTT at once and stops. A key-up that lasts over 30 s, which only a stalled sound card or pipe can cause, releases the PTT and ends the run.
 
