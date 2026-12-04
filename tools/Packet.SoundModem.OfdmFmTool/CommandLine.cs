@@ -50,6 +50,9 @@ internal sealed record ToolOptions
     /// <summary>The gain on the modem's bursts, in decibels, relative to the modem's own level. Zero: as rendered. The Morse identification is not scaled.</summary>
     public double TransmitLevelDb { get; init; }
 
+    /// <summary>The occupied bandwidth the station may not exceed, kHz, or null for no cap. An occupied bandwidth, not a channel spacing: 11 for 12.5 kHz spacing, 16 for 25 kHz.</summary>
+    public double? OccupiedBandwidthKhz { get; init; }
+
     /// <summary>The most <see cref="TransmitLevelDb"/> may be raised: the modem's bursts peak at 0.95 of full scale, leaving this much before it.</summary>
     public const double MaxLevelDb = 0.4;
 
@@ -84,7 +87,7 @@ internal static class CommandLine
 {
     private const string SeeHelp = ": see pdn-ofdm --help";
 
-    private static readonly string[] ValueOptions = ["--device", "--ptt", "--call", "--to", "--count", "--size", "--get", "--carrier", "--txdelay", "--log", "--record", "--format", "--level"];
+    private static readonly string[] ValueOptions = ["--device", "--ptt", "--call", "--to", "--count", "--size", "--get", "--carrier", "--txdelay", "--log", "--record", "--format", "--level", "--occupied-bandwidth-khz"];
 
     public static ParseResult Parse(IReadOnlyList<string> args)
     {
@@ -313,6 +316,23 @@ internal static class CommandLine
             }
         }
 
+        double? occupiedBandwidthKhz = null;
+        if (values.TryGetValue("--occupied-bandwidth-khz", out string? occupiedText))
+        {
+            if (!double.TryParse(occupiedText, NumberStyles.Float, CultureInfo.InvariantCulture, out double khz) || !double.IsFinite(khz) || khz <= 0)
+            {
+                return ParseResult.Fail("--occupied-bandwidth-khz needs a positive number of kilohertz: 11 for a 12.5 kHz channel, 16 for a 25 kHz one");
+            }
+
+            double least = M0LTE.OfdmFm.Station.MinimumOccupiedBandwidthKhz;
+            if (khz < least)
+            {
+                return ParseResult.Fail($"refused: --occupied-bandwidth-khz {khz.ToString("0.##", CultureInfo.InvariantCulture)} is narrower than the modem's narrowest burst, {least.ToString("0.0", CultureInfo.InvariantCulture)} kHz");
+            }
+
+            occupiedBandwidthKhz = khz;
+        }
+
         int? format = null;
         if (values.TryGetValue("--format", out string? formatText))
         {
@@ -339,6 +359,7 @@ internal static class CommandLine
             LeadInMilliseconds = leadIn,
             Format = format,
             TransmitLevelDb = levelDb,
+            OccupiedBandwidthKhz = occupiedBandwidthKhz,
             Once = once,
             Detail = detail,
             LogFile = values.GetValueOrDefault("--log"),

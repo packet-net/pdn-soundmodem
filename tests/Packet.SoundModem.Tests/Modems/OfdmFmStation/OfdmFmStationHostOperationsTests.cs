@@ -37,6 +37,16 @@ public class OfdmFmStationHostOperationsTests
     }
 
     [Fact]
+    public async Task The_occupied_bandwidth_cap_reaches_the_station_and_defaults_to_none()
+    {
+        await using var capped = new StationRig(occupiedBandwidthKhz: 11);
+        capped.Host.StationForTests.OccupiedBandwidthKhz.Should().Be(11);
+
+        await using var open = new StationRig();
+        open.Host.StationForTests.OccupiedBandwidthKhz.Should().BeNull();
+    }
+
+    [Fact]
     public async Task Send_passes_each_result_through_and_every_parameter_reaches_the_station()
     {
         await using var rig = new StationRig();

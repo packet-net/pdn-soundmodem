@@ -210,6 +210,11 @@ internal static class Runner
             log.Write($"Transmit level {options.TransmitLevelDb.ToString("0.0", CultureInfo.InvariantCulture)} dB (the modem's bursts are -12.8 dBFS rms and at most 0.95 peak; the Morse identification is not scaled)");
         }
 
+        if (options.OccupiedBandwidthKhz is double occupiedBandwidthKhz)
+        {
+            log.Write($"Occupied bandwidth cap {occupiedBandwidthKhz.ToString("0.##", CultureInfo.InvariantCulture)} kHz (unverified until the transmitter's deviation is calibrated)");
+        }
+
         bool faulted = false;
         var transmitter = new Transmitter(opened.Ptt, time, stalled =>
         {
@@ -271,6 +276,7 @@ internal static class Runner
                 TimeProvider = time,
                 LeadInMilliseconds = options.LeadInMilliseconds,
                 BurstLevelDb = options.TransmitLevelDb,
+                OccupiedBandwidthKhz = options.OccupiedBandwidthKhz,
             });
             session = new ToolSession(host, options.Call, options.To, options.Detail, canTransmit, log, time, note) { Ax25Mode = options.Verb is Verb.Answer or Verb.Call };
             if (session.Start() is string notReady)
