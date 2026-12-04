@@ -14,6 +14,33 @@ pdn-ofdm --version
 
 `--device` and `--ptt` are the daemon's own: an ALSA name or `pipe:IN,OUT[,RATE]`, and `serial:DEVICE[:rts|:dtr]` or `cm108:HIDRAW[:GPIO]`. `--call` is this station's callsign and the link address it sends from and answers to; `--to` is the other station's link address. Both are typed as written and upper-cased.
 
+## Installing
+
+`pdn-ofdm` comes from the packet-net apt repository, for amd64 and arm64 on Debian 11 (bullseye), Ubuntu 22.04 or newer, and 64-bit Raspberry Pi OS. Add the repository once:
+
+```sh
+curl -fsSL https://packet-net.github.io/apt/pubkey.asc | sudo gpg --dearmor -o /usr/share/keyrings/packet-net.gpg
+echo "deb [signed-by=/usr/share/keyrings/packet-net.gpg] https://packet-net.github.io/apt ./" | sudo tee /etc/apt/sources.list.d/packet-net.list
+sudo apt update
+sudo apt install pdn-ofdm
+```
+
+The package is self-contained: it carries its own .NET runtime, so there is no runtime to install. It puts the program in `/usr/lib/pdn-ofdm/` and `/usr/bin/pdn-ofdm` is a symlink into it. There is no service, no config file and no system user; the tool is run by hand.
+
+To update it with everything else:
+
+```sh
+sudo apt update && sudo apt upgrade
+```
+
+or this package alone:
+
+```sh
+sudo apt install --only-upgrade pdn-ofdm
+```
+
+`pdn-ofdm --version` prints the tool version and the modem library it was built with, and so does the first line of every run. `/usr/lib/pdn-ofdm/BUILD.txt` names the source commit and the library version as well.
+
 ## Commands
 
 - `listen` prints the modem's trace and every datagram received. With `--ptt` it answers pings. Without it the station is receive-only and cannot key.
@@ -65,6 +92,6 @@ The station identifies before it first transmits: its identification burst, then
 
 The ping is this tool's own convention, not part of the modem: a datagram under protocol byte `0xC1` whose payload is a kind byte (1 request, 2 reply), a two-byte sequence number and filler to the size asked for. A request also carries the sender's address after those three bytes, when the size has room, so a listener can name a station it has only heard a ping from; the listener's own lines use it, while the modem's trace lines keep the library's names. The listener answers a request by sending the same bytes back with kind 2. A tool that predates the address still answers, because it reads only the first three bytes.
 
-## Building for a Raspberry Pi
+## Building from source
 
-Debian 13 arm64: `dotnet publish tools/Packet.SoundModem.OfdmFmTool -c Release -r linux-arm64 --self-contained` gives a `pdn-ofdm` binary to copy over. This was built but not run on a Pi.
+On Debian 13 arm64, `dotnet publish tools/Packet.SoundModem.OfdmFmTool -c Release -r linux-arm64 --self-contained` gives a `pdn-ofdm` binary to copy over. The package is built from this tree by `packaging/build-ofdm-deb.sh <version> [amd64|arm64]`, which is what the release workflow runs.

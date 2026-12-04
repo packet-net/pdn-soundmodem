@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fails if any package bundles a .NET 10 runtime older than the latest patch.
 
-The daemon in each .deb is self-contained and the npm package carries a WebAssembly build of the
-runtime, so each carries the runtime of whichever SDK (or SDK workload) built it, and an operating
+The daemon or pdn-ofdm in each .deb is self-contained and the npm package carries a WebAssembly
+build of the runtime, so each carries the runtime of whichever SDK (or SDK workload) built it, and an operating
 system update never patches it. A self-hosted runner with a stale SDK once shipped another
 packet-net project's armhf packages on runtime 10.0.7 while the rest had 10.0.13, months of
 security fixes behind, and nothing noticed. This reads the runtime version out of each package and
@@ -24,8 +24,8 @@ from pathlib import Path
 
 INDEX = "https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json"
 CHANNEL = "10.0"
-PROGRAM = "pdn-soundmodem"
-# The single-file daemon names its runtime pack in the embedded deps.json.
+PROGRAM = ("pdn-soundmodem", "pdn-ofdm")
+# The single-file program names its runtime pack in the embedded deps.json.
 NATIVE = re.compile(rb"runtimepack\.Microsoft\.NETCore\.App\.Runtime\.[a-z0-9-]+/(\d+\.\d+\.\d+)")
 # The WebAssembly runtime's loader carries the path of the pack it was built from.
 WASM = re.compile(rb"Microsoft\.NETCore\.App\.Runtime\.Mono\.browser-wasm/(\d+\.\d+\.\d+)/")
@@ -53,7 +53,8 @@ def program_bytes(package):
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["dpkg-deb", "-x", str(package), tmp], check=True)
         return [(str(p.relative_to(tmp)), p.read_bytes(), NATIVE)
-                for p in Path(tmp).rglob(PROGRAM) if p.is_file() and not p.is_symlink()]
+                for name in PROGRAM
+                for p in Path(tmp).rglob(name) if p.is_file() and not p.is_symlink()]
 
 
 def main(packages):
