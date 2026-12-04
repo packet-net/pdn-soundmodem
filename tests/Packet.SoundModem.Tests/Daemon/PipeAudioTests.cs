@@ -152,6 +152,40 @@ public class PipeAudioTests : IDisposable
         buffer.AsSpan(0, after).ToArray().Should().OnlyContain(s => s == 0f, "it is quiet after the recording, not a rewind");
     }
 
+    /// <summary>
+    /// A sample that is not a number or is infinite becomes silence as it is read, before the station, the recorder or any busy detector can see it. One such
+    /// sample used to latch the station's recursive carrier-sense filter for the rest of the run, so the station never saw the channel go quiet again
+    /// (packet-net/pdn-soundmodem#999 suspicion (d), host half).
+    /// </summary>
+    [Fact]
+    public void A_Sample_That_Is_Not_A_Number_Or_Is_Infinite_Is_Read_As_Silence()
+    {
+        string path = Path.Combine(_dir, "broken");
+        float[] sent = [float.NaN, float.PositiveInfinity, 0.5f, float.NegativeInfinity, -0.25f];
+        var bytes = new byte[sent.Length * sizeof(float)];
+        Buffer.BlockCopy(sent, 0, bytes, 0, bytes.Length);
+        File.WriteAllBytes(path, bytes);
+
+        using var input = new PipeAudioInput(path, 48000, new VirtualPacer());
+        var buffer = new float[sent.Length];
+
+        input.Read(buffer).Should().Be(sent.Length);
+
+        buffer.Should().Equal(0f, 0f, 0.5f, 0f, -0.25f);
+    }
+
+    /// <summary>A WAV where raw samples belong is a mistake worth naming: its bytes read as floats are mostly not a number. A raw recording is still accepted.</summary>
+    [Fact]
+    public void A_WAV_File_Where_Raw_Samples_Belong_Is_Refused_With_A_Name_For_What_Is_Wrong()
+    {
+        string path = Path.Combine(_dir, "capture.wav");
+        File.WriteAllBytes(path, [.. "RIFF"u8, 0x24, 0, 0, 0, .. "WAVE"u8]);
+
+        Action open = () => new PipeAudioInput(path, 48000, new VirtualPacer());
+
+        open.Should().Throw<InvalidDataException>().WithMessage("*is a WAV file, not a pipe*");
+    }
+
     [Fact]
     public void A_Quiet_Link_Delivers_Silence_Rather_Than_Blocking_Forever()
     {
