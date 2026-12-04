@@ -57,7 +57,8 @@ public sealed class OfdmFmStationHostOptions
     /// <summary>
     /// The occupied bandwidth the station's radio signal may not exceed, kHz: the ITU 99 percent power bandwidth, not a channel spacing. Null (the default) is no cap. The
     /// station holds every burst to it and announces the per-band limits it leaves to neighbours, which then recommend only formats it will use (M0LTE.OfdmFm 0.4.2,
-    /// packet-net/pdn-soundmodem#887). The figure is unverified until the transmitter's deviation is calibrated; the station's trace says so.
+    /// packet-net/pdn-soundmodem#887). Until a neighbour's calibration measures the transmitter, the limits assume the library's documented figure and the trace says the
+    /// cap is unverified; when a calibration arrives the station works the limits out again from measured kHz, announces them, and the trace says what the figure is.
     /// </summary>
     public double? OccupiedBandwidthKhz { get; init; }
 
