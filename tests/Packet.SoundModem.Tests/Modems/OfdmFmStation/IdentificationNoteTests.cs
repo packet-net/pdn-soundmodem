@@ -59,7 +59,6 @@ public class IdentificationNoteTests : IDisposable
     [InlineData("\n")]
     [InlineData("not a time\n")]
     [InlineData("2026-11-28\n")]
-    [InlineData("2026-11-28T09:15:02.250Z\nsecond line\n")]
     [InlineData("\0\0\0\0")]
     public void An_empty_or_garbled_file_is_no_record(string content)
     {
@@ -67,6 +66,47 @@ public class IdentificationNoteTests : IDisposable
         File.WriteAllText(Path.Combine(_dir, "note.txt"), content);
 
         Note().Read().Should().BeNull();
+    }
+
+    [Fact]
+    public void An_unknown_second_line_is_ignored_and_the_in_band_time_is_still_read()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(Path.Combine(_dir, "note.txt"), "1999-11-28T09:15:02.250Z\nsecond line\n");
+
+        Note().Read().Should().Be(DateTimeOffset.Parse("1999-11-28T09:15:02.250Z"));
+        Note().ReadMorse().Should().BeNull();
+    }
+
+    [Fact]
+    public void A_morse_time_is_written_on_its_own_line_and_each_write_keeps_the_other()
+    {
+        IdentificationNote note = Note();
+        DateTimeOffset inBand = _clock.GetUtcNow() - TimeSpan.FromMinutes(50);
+        DateTimeOffset morse = _clock.GetUtcNow() - TimeSpan.FromMinutes(49);
+
+        note.Write(inBand);
+        note.WriteMorse(morse);
+
+        note.Read().Should().Be(inBand);
+        note.ReadMorse().Should().Be(morse);
+        File.ReadAllText(Path.Combine(_dir, "note.txt")).Should().MatchRegex(
+            @"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\nmorse \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\n$");
+
+        // An in-band write later keeps the Morse time.
+        DateTimeOffset later = _clock.GetUtcNow() - TimeSpan.FromMinutes(1);
+        note.Write(later);
+        note.Read().Should().Be(later);
+        note.ReadMorse().Should().Be(morse);
+    }
+
+    [Fact]
+    public void A_file_with_only_a_morse_line_reads_no_in_band_time_and_the_morse()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(Path.Combine(_dir, "note.txt"), "morse 1999-11-28T09:15:16.000Z\n");
+        Note().Read().Should().BeNull();
+        Note().ReadMorse().Should().Be(DateTimeOffset.Parse("1999-11-28T09:15:16.000Z"));
     }
 
     [Fact]

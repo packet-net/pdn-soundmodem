@@ -67,13 +67,11 @@ public class OfdmFmStationHostTwoStationTests
         a.StartTransmitter();
         b.StartTransmitter();
 
+        // One station at a time: the identification and its Morse are separate keyups, and two stations keying at once is a collision this test is not about (the rig refuses a run whose order is the scheduler's).
         a.Host.Send(new byte[40], LinkAddress.Everyone, LinkAddress.FromAscii("G4ABC-1"), LinkProtocol.NoLayer3, new HostTag(1)).Should().Be(SendResult.Accepted);
+        await StationRig.PumpAsync(() => b.Identified.Length >= 1 && a.MorseSent.Length >= 1, "the first station's identification to be heard", a, b);
         b.Host.Send(new byte[40], LinkAddress.Everyone, LinkAddress.FromAscii("M0XYZ-1"), LinkProtocol.NoLayer3, new HostTag(2)).Should().Be(SendResult.Accepted);
-        await StationRig.PumpAsync(
-            () => a.Identified.Length >= 1 && b.Identified.Length >= 1 && a.MorseSent.Length >= 1 && b.MorseSent.Length >= 1,
-            "each station to identify and be heard doing it",
-            a,
-            b);
+        await StationRig.PumpAsync(() => a.Identified.Length >= 1 && b.MorseSent.Length >= 1, "the second station's identification to be heard", a, b);
 
         a.Identified.Select(i => i.Callsign).Should().Equal(["M0XYZ"], "the first station heard the second's identification burst");
         b.Identified.Select(i => i.Callsign).Should().Equal(["G4ABC"]);

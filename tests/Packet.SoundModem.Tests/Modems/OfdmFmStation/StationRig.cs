@@ -175,7 +175,8 @@ internal sealed class StationRig : IAsyncDisposable
         bool blockAtKey = false, Packet.SoundModem.CarrierSense.IChannelBusySource? radio = null, bool audioFallback = false, int subChannel = 0, int seed = 1, int txDelayMilliseconds = 100, int txTailMilliseconds = 20,
         int leadInMilliseconds = 0,
         Action<bool?>? afterExternalBusy = null, Func<IStationClockInput, IStationClockInput>? clockInput = null, OfdmFmStationHostOptions? morse = null,
-        TaskScheduler? signalScheduler = null, bool cold = false, TimeSpan? identifiedAgo = null, TimeSpan? startAt = null, DateTimeOffset? identifiedAt = null, double burstLevelDb = 0, double? occupiedBandwidthKhz = null)
+        TaskScheduler? signalScheduler = null, bool cold = false, TimeSpan? identifiedAgo = null, TimeSpan? startAt = null, DateTimeOffset? identifiedAt = null,
+        double burstLevelDb = 0, double? occupiedBandwidthKhz = null, TimeSpan? identificationInterval = null, TimeSpan? morseInterval = null, TimeSpan? morseAgo = null)
     {
         Clock = new VirtualAir.Clock();
         if (startAt is { } later)
@@ -187,7 +188,7 @@ internal sealed class StationRig : IAsyncDisposable
         Channel.Csma.Persistence = 255;
         Channel.Csma.TxDelayMilliseconds = txDelayMilliseconds;
         Channel.Csma.TxTailMilliseconds = txTailMilliseconds;
-        Host = new OfdmFmStationHost(Channel, new Random(seed), new OfdmFmStationHostOptions { RunJobsInline = true, SubChannel = subChannel, LeadInMilliseconds = leadInMilliseconds, AfterExternalBusy = afterExternalBusy, ClockInputWrapper = clockInput, MorseToneHz = morse?.MorseToneHz ?? 1500, MorseWordsPerMinute = morse?.MorseWordsPerMinute ?? 20, MorseAmplitude = morse?.MorseAmplitude ?? 0.8, BurstLevelDb = burstLevelDb, SignalScheduler = signalScheduler, TimeProvider = Clock, LastIdentification = identifiedAt ?? (identifiedAgo is { } ago ? Clock.GetUtcNow() - ago : cold ? null : Clock.GetUtcNow()), OccupiedBandwidthKhz = occupiedBandwidthKhz });
+        Host = new OfdmFmStationHost(Channel, new Random(seed), new OfdmFmStationHostOptions { RunJobsInline = true, SubChannel = subChannel, LeadInMilliseconds = leadInMilliseconds, AfterExternalBusy = afterExternalBusy, ClockInputWrapper = clockInput, MorseToneHz = morse?.MorseToneHz ?? 1500, MorseWordsPerMinute = morse?.MorseWordsPerMinute ?? 20, MorseAmplitude = morse?.MorseAmplitude ?? 0.8, BurstLevelDb = burstLevelDb, SignalScheduler = signalScheduler, TimeProvider = Clock, LastIdentification = identifiedAt ?? (identifiedAgo is { } ago ? Clock.GetUtcNow() - ago : cold ? null : Clock.GetUtcNow()), OccupiedBandwidthKhz = occupiedBandwidthKhz, IdentificationInterval = identificationInterval ?? OfdmFmStationHostOptions.DefaultIdentificationInterval, MorseIdentificationInterval = morseInterval ?? OfdmFmStationHostOptions.DefaultMorseIdentificationInterval, LastMorseIdentification = morseAgo is { } m ? Clock.GetUtcNow() - m : null });
         Air = new StationAir(Channel, Clock, () => Host.SampleCount) { BlockAtKey = blockAtKey };
         Channel.KeyupEnded += KeyupEnded;
         Channel.TransmitRejected += (_, _, _) => KeyupEnded();
@@ -197,6 +198,10 @@ internal sealed class StationRig : IAsyncDisposable
             lock (_gate)
             {
                 _requests.Add((e.Id, e.Samples.ToArray()));
+                if (e.Identification)
+                {
+                    _identificationRequests.Add(e.Samples.ToArray());
+                }
             }
         };
         Host.StationForTests.WithdrawRequest += e =>
@@ -251,6 +256,7 @@ internal sealed class StationRig : IAsyncDisposable
     }
 
     private readonly List<(long Id, float[] Samples)> _requests = [];
+    private readonly List<float[]> _identificationRequests = [];
     private readonly List<long> _withdrawn = [];
     private readonly List<TransmittedEvent> _transmitted = [];
     private readonly List<(byte[] Datagram, uint FromKey, Addressing Addressing)> _received = [];
@@ -263,19 +269,13 @@ internal sealed class StationRig : IAsyncDisposable
     public static float[] ExpectedMorse(string callsign = "G4ABC") => Packet.SoundModem.Ident.MorseGenerator.Real(callsign, 1500, 0.8, 20, 48000);
 
     /// <summary>
-    /// True if the keyup is an identification with the default Morse options: the key-up delay as silence, the identification burst, 0.25 s of silence, the callsign in Morse, then the tail. Read from the audio.
+    /// True if the keyup carries a burst the station flagged as its identification. There is no Morse in it: an audible Morse is a separate keyup, and the signature of that is read where the test cares.
     /// </summary>
-    public static bool IsIdentification(Keyup keyup, string callsign = "G4ABC", int tailMilliseconds = 20)
-    {
-        float[] tone = ExpectedMorse(callsign);
-        int tail = tailMilliseconds * 48000 / 1000;
-        int gap = 48000 / 4;
-        int morseAt = keyup.Audio.Length - tail - tone.Length;
-        return morseAt >= gap
-            && keyup.Audio.AsSpan(morseAt, tone.Length).SequenceEqual(tone)
-            && keyup.Audio.AsSpan(morseAt - gap, gap).ToArray().All(x => x == 0f)
-            && keyup.Audio.AsSpan(keyup.Audio.Length - tail).ToArray().All(x => x == 0f);
-    }
+    public static bool IsIdentification(Keyup keyup, StationRig rig) =>
+        rig.IdentificationRequests.Any(burst => keyup.Audio.AsSpan().IndexOf(burst) >= 0);
+
+    /// <summary>The bursts the station flagged as its identification, in the order it asked for them.</summary>
+    public float[][] IdentificationRequests { get { lock (_gate) { return [.. _identificationRequests]; } } }
 
     public VirtualAir.Clock Clock { get; }
 

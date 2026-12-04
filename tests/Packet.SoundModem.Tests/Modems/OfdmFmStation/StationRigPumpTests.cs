@@ -83,8 +83,8 @@ public class StationRigPumpTests
         // that signal, so with both stations' signals stuck nothing more is ever keyed and the pump feeds out its ten minutes (#860).
         // Built here: the pump runs on a thread of its own, and the hosts' signals run on that thread only when the pump is waiting and nothing is keyed. The pump has to wait for them to get them.
         using var pump = new PumpThread();
-        await using var a = new StationRig(seed: 11, signalScheduler: pump.WhenQuiet, cold: true);
-        await using var b = new StationRig(seed: 12, signalScheduler: pump.WhenQuiet, cold: true);
+        await using var a = new StationRig(seed: 11, signalScheduler: pump.WhenQuiet, cold: true, morseInterval: TimeSpan.Zero);
+        await using var b = new StationRig(seed: 12, signalScheduler: pump.WhenQuiet, cold: true, morseInterval: TimeSpan.Zero);
         pump.Quiet = () => !a.Air.Keyed && !b.Air.Keyed && !a.Channel.ChannelBusy && !b.Channel.ChannelBusy;
         var timeline = new Lock();
         a.Air.Timeline = timeline;
@@ -99,7 +99,7 @@ public class StationRigPumpTests
         a.Host.Send(new byte[40], LinkAddress.Everyone, LinkAddress.FromAscii("G4ABC-1"), LinkProtocol.NoLayer3, new HostTag(1)).Should().Be(SendResult.Accepted);
         b.Host.Send(new byte[40], LinkAddress.Everyone, LinkAddress.FromAscii("M0XYZ-1"), LinkProtocol.NoLayer3, new HostTag(2)).Should().Be(SendResult.Accepted);
         await pump.Run(() => StationRig.PumpAsync(
-            () => a.Identified.Length >= 1 && b.Identified.Length >= 1 && a.MorseSent.Length >= 1 && b.MorseSent.Length >= 1,
+            () => a.Identified.Length >= 1 && b.Identified.Length >= 1,
             "each station to identify and be heard doing it",
             a,
             b));

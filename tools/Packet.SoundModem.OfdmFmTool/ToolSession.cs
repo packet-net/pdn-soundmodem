@@ -42,7 +42,7 @@ internal sealed class ToolSession : IAsyncDisposable
     private int _wakesOwed;
     private int _notesOwed;
     private readonly Channel<(byte[] Reply, uint ToKey, ushort Sequence)> _replies = System.Threading.Channels.Channel.CreateUnbounded<(byte[], uint, ushort)>();
-    private readonly System.Threading.Channels.Channel<DateTimeOffset> _identifications = System.Threading.Channels.Channel.CreateUnbounded<DateTimeOffset>();
+    private readonly System.Threading.Channels.Channel<(bool Morse, DateTimeOffset When)> _identifications = System.Threading.Channels.Channel.CreateUnbounded<(bool, DateTimeOffset)>();
     private readonly IdentificationNote? _note;
     private Task _replier = Task.CompletedTask;
     private Task _noteWriter = Task.CompletedTask;
@@ -164,13 +164,18 @@ internal sealed class ToolSession : IAsyncDisposable
         _host.MorseIdentSent += text =>
         {
             _log.Write($"Identified in Morse as {text}");
+            Owe(ref _notesOwed, 1);
+            if (!_identifications.Writer.TryWrite((true, _time.GetUtcNow())))
+            {
+                Owe(ref _notesOwed, -1);
+            }
         };
 
         // The host raises this inside its lock on the audio thread: the file is written from a task of the tool's own.
         _host.IdentificationStarted += when =>
         {
             Owe(ref _notesOwed, 1);
-            if (!_identifications.Writer.TryWrite(when))
+            if (!_identifications.Writer.TryWrite((false, when)))
             {
                 Owe(ref _notesOwed, -1);
             }
@@ -437,11 +442,18 @@ internal sealed class ToolSession : IAsyncDisposable
 
     private async Task WriteNotesAsync()
     {
-        await foreach (DateTimeOffset when in _identifications.Reader.ReadAllAsync())
+        await foreach ((bool morse, DateTimeOffset when) in _identifications.Reader.ReadAllAsync())
         {
             try
             {
-                _note?.Write(when);
+                if (morse)
+                {
+                    _note?.WriteMorse(when);
+                }
+                else
+                {
+                    _note?.Write(when);
+                }
             }
             finally
             {

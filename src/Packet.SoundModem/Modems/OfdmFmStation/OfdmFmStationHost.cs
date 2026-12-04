@@ -10,6 +10,12 @@ namespace Packet.SoundModem.Modems.OfdmFmStation;
 /// <summary>Settings of an <see cref="OfdmFmStationHost"/> that only tests need.</summary>
 public sealed class OfdmFmStationHostOptions
 {
+    /// <summary>The default in-band identification interval: fifteen minutes.</summary>
+    public static readonly TimeSpan DefaultIdentificationInterval = TimeSpan.FromMinutes(15);
+
+    /// <summary>The default Morse ceiling: one hour.</summary>
+    public static readonly TimeSpan DefaultMorseIdentificationInterval = TimeSpan.FromHours(1);
+
     /// <summary>
     /// True: the station runs every decode job itself, on the receive thread, inside the call that pushes the audio. No worker threads are made.
     /// For tests; on a slow computer it holds the receive thread for a good part of a burst's airtime.
@@ -46,10 +52,28 @@ public sealed class OfdmFmStationHostOptions
     public double BurstLevelDb { get; init; }
 
     /// <summary>
-    /// When the station last identified, as the host program kept it (see <see cref="IdentificationNote"/>), or null for no record. Told to the station at construction, so a program started again within ten minutes
-    /// does not identify again on its first transmission. A time in the future, or more than ten minutes before the host's clock, is ignored: the station identifies.
+    /// When the station last identified in band, as the host program kept it (see <see cref="IdentificationNote"/>), or null for no record. Told to the station at construction, so a program started again within
+    /// <see cref="IdentificationInterval"/> does not identify again on its first transmission. A time in the future, or older than the interval, is ignored: the station identifies.
     /// </summary>
     public DateTimeOffset? LastIdentification { get; init; }
+
+    /// <summary>
+    /// When the host last sent audible Morse, or null for no record. A program started again within <see cref="MorseIdentificationInterval"/> does not send it again on the first identification, so the
+    /// hourly ceiling holds across restarts. Ignored when the Morse is switched off.
+    /// </summary>
+    public DateTimeOffset? LastMorseIdentification { get; init; }
+
+    /// <summary>
+    /// The interval between in-band identification bursts, counted from when the last one started. The default is fifteen minutes, the design's "about once per 15 minutes of active operation"; a host
+    /// whose licence requires another interval supplies it here. This is identification policy, not a tuning knob, and the tool does not expose it as a setting.
+    /// </summary>
+    public TimeSpan IdentificationInterval { get; init; } = DefaultIdentificationInterval;
+
+    /// <summary>
+    /// The longest interval between audible Morse transmissions. The default is one hour, the design's ceiling. A host whose licence needs audible Morse more often than the in-band identification
+    /// still sends it at most this often, as its own transmission after an identification; <see cref="TimeSpan.Zero"/> switches the Morse off.
+    /// </summary>
+    public TimeSpan MorseIdentificationInterval { get; init; } = DefaultMorseIdentificationInterval;
 
     /// <summary>The clock the host reads the time of an identification from, and the age of <see cref="LastIdentification"/> against. Null: the system's.</summary>
     public TimeProvider? TimeProvider { get; init; }
@@ -102,12 +126,13 @@ public sealed class OfdmFmStationHostOptions
 /// A channel that is receive-only says so once, through <see cref="Notice"/>.
 /// </para>
 /// <para>
-/// <b>Identification and the Morse.</b> The one rule for when is the station's: before a transmission of its own accord, when it has never identified or ten minutes of its own clock have passed since its last identification burst started
-/// (an idle station never identifies), the station asks to transmit its identification first, and the transmission that made it due follows. The host recognises that request (the station flags it, <c>TransmitRequestEvent.Identification</c>; a lone report may be requested ahead of it and carries no Morse) and keys it as
-/// one transmission: the host's lead-in as silence, the identification burst, a short gap, then the callsign in Morse (tone, speed and level from the options). The station is told the Morse's length beforehand
-/// (<c>SetIdentificationTail</c>, whenever the identity is set) so that every station that hears the burst stays off the channel until it is over, and is told the transmission ended when the Morse has gone.
-/// The host runs no clock of its own for this and does not use <see cref="StationIdentifier"/>'s rule. <see cref="MorseIdentSent"/> is raised when the Morse has gone, and <see cref="IdentificationStarted"/>, with the time on the host's clock,
-/// as the burst goes on air: that is the moment for a program to write down (<see cref="IdentificationNote"/>). The longest such key-up is the host's lead-in, the station's own 88 ms, the identification burst (at most 1.5 s), the gap and the Morse of a 16 character callsign (12.9 s at 20 words a minute), under 17.3 s.
+/// <b>Identification and the Morse.</b> The one rule for when is the station's: before a transmission of its own accord, when it has never identified or fifteen minutes of its own clock have passed since its last
+/// identification burst started (an idle station never identifies), the station asks to transmit its identification first, and the transmission that made it due follows. The interval is the design's default and a host
+/// whose licence requires another supplies it (<see cref="OfdmFmStationHostOptions.IdentificationInterval"/>). The host keys the station's request with the host's lead-in as silence and the burst, and nothing else:
+/// there is no Morse tail. If the host's policy asks for audible Morse (<see cref="OfdmFmStationHostOptions.MorseIdentificationInterval"/>, one hour by default, zero to switch it off), it sends the callsign in Morse as
+/// a separate transmission of its own after the burst, at most once an interval, queued on the channel like any other transmission and never announced as a length for others to wait out. <see cref="MorseIdentSent"/> is
+/// raised when that transmission has gone, and <see cref="IdentificationStarted"/>, with the time on the host's clock, as the burst goes on air: that is the moment for a program to write down (<see cref="IdentificationNote"/>).
+/// The longest station key-up is the host's lead-in, the station's own 88 ms and the identification burst, about 1.6 s; the Morse key-up is its own and has no tail.
 /// A refusal by the channel is the station's to answer, as for any request.
 /// </para>
 /// <para>
@@ -141,10 +166,14 @@ public sealed class OfdmFmStationHost : IDisposable
     private volatile bool _disposed;
     private long _audioLost;
 
-    // The identification's Morse. Touched under the lock. Only the request the station flags as its identification carries it.
-    private const double MorseGapSeconds = 0.25;
+    // The identification's Morse: its own transmission, after an identification, at most once an hour. Touched under the lock.
     private const int MaxLeadMilliseconds = 300;
     private readonly int _leadInMilliseconds;
+    private readonly TimeSpan _identificationInterval;
+    private readonly TimeSpan _morseInterval;
+    private long _lastMorseSample = long.MinValue;
+    private int _morseDue;
+    private int _morsePending;
     private readonly double _morseTone;
     private readonly double _morseSpeed;
     private readonly double _morseAmplitude;
@@ -177,7 +206,19 @@ public sealed class OfdmFmStationHost : IDisposable
             throw new ArgumentOutOfRangeException(nameof(options), options.MorseToneHz, "The Morse tone must be below half the channel's sample rate.");
         }
 
+        if (options.IdentificationInterval <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), options.IdentificationInterval, "The identification interval must be a positive time.");
+        }
+
+        if (options.MorseIdentificationInterval < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), options.MorseIdentificationInterval, "The Morse interval must be zero (off) or a positive time.");
+        }
+
         _leadInMilliseconds = options.LeadInMilliseconds;
+        _identificationInterval = options.IdentificationInterval;
+        _morseInterval = options.MorseIdentificationInterval;
         _morseTone = options.MorseToneHz;
         _morseSpeed = options.MorseWordsPerMinute;
         _morseAmplitude = options.MorseAmplitude;
@@ -193,6 +234,7 @@ public sealed class OfdmFmStationHost : IDisposable
         _signalScheduler = options.SignalScheduler ?? TaskScheduler.Default;
         _time = options.TimeProvider ?? TimeProvider.System;
         _station = new OfdmStation(random, options.RunJobsInline);
+        _station.IdentificationIntervalSeconds = options.IdentificationInterval.TotalSeconds;
         if (options.OccupiedBandwidthKhz is double occupiedBandwidthKhz)
         {
             _station.OccupiedBandwidthKhz = occupiedBandwidthKhz;
@@ -221,12 +263,22 @@ public sealed class OfdmFmStationHost : IDisposable
         _station.BurstNotDecoded += e => { if (!_disposed) { BurstNotDecoded?.Invoke(e); } };
         _station.Congestion += e => { if (!_disposed) { Congestion?.Invoke(e); } };
 
+        DateTimeOffset now = _time.GetUtcNow();
         if (options.LastIdentification is { } last)
         {
-            TimeSpan age = _time.GetUtcNow() - last;
-            if (age >= TimeSpan.Zero && age <= IdentificationInterval)
+            TimeSpan age = now - last;
+            if (age >= TimeSpan.Zero && age <= options.IdentificationInterval)
             {
                 _station.SetLastIdentification(age.TotalSeconds);
+            }
+        }
+
+        if (options.MorseIdentificationInterval > TimeSpan.Zero && options.LastMorseIdentification is { } lastMorse)
+        {
+            TimeSpan age = now - lastMorse;
+            if (age >= TimeSpan.Zero && age <= options.MorseIdentificationInterval)
+            {
+                _lastMorseSample = _station.SampleCount - (long)Math.Round(age.TotalSeconds * OfdmStation.SampleRate);
             }
         }
 
@@ -249,6 +301,7 @@ public sealed class OfdmFmStationHost : IDisposable
         channel.AddReceiveTap(_tap);
         channel.KeyedReceiveBlock += _keyed;
         channel.ReceiveAudioLost += _lost;
+        channel.KeyupEnded += OnKeyupEnded;
     }
 
     /// <summary>A datagram arrived. Raised on the receive thread inside the host's lock: return promptly and do not call the host. The datagram's memory is valid only during the call.</summary>
@@ -374,15 +427,7 @@ public sealed class OfdmFmStationHost : IDisposable
                 }
 
                 _morseText = MorseGenerator.IdText(own, null);
-                float[] tone = MorseGenerator.Real(_morseText, _morseTone, _morseAmplitude, _morseSpeed, _channel.SampleRate);
-                double tail = MorseGapSeconds + (tone.Length / (double)_channel.SampleRate);
-                if (tail > OfdmStation.MaxIdentificationTail)
-                {
-                    throw new InvalidOperationException($"The Morse of {_morseText} at {_morseSpeed} words a minute lasts {tail:0.0} s, more than the {OfdmStation.MaxIdentificationTail} s a station can announce: use a faster speed.");
-                }
-
-                _morse = tone;
-                _station.SetIdentificationTail(tail);
+                _morse = MorseGenerator.Real(_morseText, _morseTone, _morseAmplitude, _morseSpeed, _channel.SampleRate);
             }
 
             return result;
@@ -451,6 +496,23 @@ public sealed class OfdmFmStationHost : IDisposable
             _requests.Remove(request.Id);
             return taken.Render(txDelayMilliseconds, _channel.SampleRate, _burstGain);
         }
+    }
+
+    /// <summary>The Morse key-up a test would hear, with the channel's TXDELAY as silence in front of it, at its own level whatever the burst level is.</summary>
+    internal float[] RenderMorseForTests(int txDelayMilliseconds)
+    {
+        lock (_gate)
+        {
+            return RenderMorse(_morse, txDelayMilliseconds);
+        }
+    }
+
+    private float[] RenderMorse(float[] tone, int txDelayMilliseconds)
+    {
+        int lead = (int)Math.Round(Math.Max(0, txDelayMilliseconds) / 1000.0 * _channel.SampleRate);
+        var audio = new float[lead + tone.Length];
+        tone.CopyTo(audio, lead);
+        return audio;
     }
 
     /// <summary>The station, for tests that look at what it was asked.</summary>
@@ -532,6 +594,7 @@ public sealed class OfdmFmStationHost : IDisposable
         // The channel has no way to remove a tap: the tap stays and answers nothing once disposed.
         _channel.KeyedReceiveBlock -= _keyed;
         _channel.ReceiveAudioLost -= _lost;
+        _channel.KeyupEnded -= OnKeyupEnded;
         if (_workers.Length > 0)
         {
             _work.Release(_workers.Length);
@@ -546,9 +609,6 @@ public sealed class OfdmFmStationHost : IDisposable
         }
     }
 
-    /// <summary>The station's identification interval, which the host's note of the last identification is read against.</summary>
-    internal static readonly TimeSpan IdentificationInterval = TimeSpan.FromMinutes(10);
-
     private void OnModemSent(ModemSentEvent e)
     {
         if (_disposed)
@@ -559,9 +619,80 @@ public sealed class OfdmFmStationHost : IDisposable
         if (e.Kind == ModemSentKind.Identification)
         {
             IdentificationStarted?.Invoke(_time.GetUtcNow());
+            QueueMorse();
         }
 
         ModemSent?.Invoke(e);
+    }
+
+    /// <summary>
+    /// Notes that an identification has just gone on air and that the callsign in Morse is due as a transmission of its own, at most once per
+    /// <see cref="OfdmFmStationHostOptions.MorseIdentificationInterval"/>. It is not queued here: the channel keeps the transmitter keyed until the queue is
+    /// empty, so a Morse queued now would ride in the identification's own keyup. <see cref="OnKeyupEnded"/> sends it once the channel has unkeyed.
+    /// Runs under the lock, on the receive thread.
+    /// </summary>
+    private void QueueMorse()
+    {
+        if (_morse.Length == 0 || _morseInterval <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        long interval = (long)Math.Round(_morseInterval.TotalSeconds * OfdmStation.SampleRate);
+        long last = Interlocked.Read(ref _lastMorseSample);
+        if (last != long.MinValue && _station.SampleCount - last < interval)
+        {
+            return;
+        }
+
+        Volatile.Write(ref _morseDue, 1);
+    }
+
+    /// <summary>The channel has unkeyed. An identification's Morse, if one is due, goes now as a keyup of its own, by the ordinary channel access rules.</summary>
+    private void OnKeyupEnded()
+    {
+        if (_disposed || Interlocked.Exchange(ref _morseDue, 0) == 0)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _morsePending, 1, 0) != 0)
+        {
+            return;
+        }
+
+        long interval = (long)Math.Round(_morseInterval.TotalSeconds * OfdmStation.SampleRate);
+        long last = Interlocked.Read(ref _lastMorseSample);
+        if (last != long.MinValue && _station.SampleCount - last < interval)
+        {
+            Volatile.Write(ref _morsePending, 0);
+            return;
+        }
+
+        float[] tone = _morse;
+        string text = _morseText;
+        int onAir = 0;
+        Task sent = _channel.EnqueueTransmit(
+            txDelay => RenderMorse(tone, txDelay),
+            rejected: _ => Volatile.Write(ref _morsePending, 0),
+            source: this,
+            started: _ => Volatile.Write(ref onAir, 1));
+        _ = sent.ContinueWith(
+            finished =>
+            {
+                _ = finished.Exception;
+                if (Volatile.Read(ref onAir) == 0)
+                {
+                    Volatile.Write(ref _morsePending, 0);
+                    return;
+                }
+
+                Interlocked.Increment(ref _signalsOwed);
+                Post(new Signal(SignalKind.MorseFinished, 0, text));
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            _signalScheduler);
     }
 
     private void OnReceiveBlock(ReadOnlySpan<float> samples)
@@ -604,15 +735,7 @@ public sealed class OfdmFmStationHost : IDisposable
             return;
         }
 
-        var request = new Outstanding(e.Samples, e.EarliestSample);
-        if (e.Identification)
-        {
-            // The identification, and only it: its key-up carries the Morse after the burst.
-            request.Morse = _morse;
-            request.MorseText = _morseText;
-        }
-
-        _requests[e.Id] = request;
+        _requests[e.Id] = new Outstanding(e.Samples, e.EarliestSample);
         _book.Requested(e.Id, e.EarliestSample);
     }
 
@@ -720,15 +843,16 @@ public sealed class OfdmFmStationHost : IDisposable
                     }
 
                     break;
+                case SignalKind.MorseFinished:
+                    Volatile.Write(ref _morsePending, 0);
+                    Interlocked.Exchange(ref _lastMorseSample, _station.SampleCount);
+                    MorseIdentSent?.Invoke(signal.Text);
+                    break;
                 default:
                     _book.Finished(signal.Id);
                     if (_requests.Remove(signal.Id, out Outstanding? done))
                     {
                         done.Cancellation?.Dispose();
-                        if (done.OnAir && done.Morse.Length > 0)
-                        {
-                            MorseIdentSent?.Invoke(done.MorseText);
-                        }
                     }
 
                     break;
@@ -760,9 +884,10 @@ public sealed class OfdmFmStationHost : IDisposable
         OnAir,
         Refused,
         Finished,
+        MorseFinished,
     }
 
-    private readonly record struct Signal(SignalKind Kind, long Id);
+    private readonly record struct Signal(SignalKind Kind, long Id, string Text = "");
 
     private sealed class Outstanding(ReadOnlyMemory<float> samples, long earliest)
     {
@@ -771,23 +896,18 @@ public sealed class OfdmFmStationHost : IDisposable
         /// <summary>Set when the request is handed to the channel.</summary>
         public CancellationTokenSource? Cancellation { get; set; }
 
-        /// <summary>The Morse that follows the burst, for the station's identification; empty for any other request.</summary>
-        public float[] Morse { get; set; } = [];
-
-        public string MorseText { get; set; } = "";
-
         /// <summary>True once the transmitter has started it.</summary>
         public bool OnAir { get; set; }
 
         /// <summary>
-        /// The host's lead-in as silence, then a copy of the station's samples scaled by <paramref name="burstGain"/>, then for an identification the gap and the Morse at its own level.
+        /// The host's lead-in as silence, then a copy of the station's samples scaled by <paramref name="burstGain"/>. The identification is the whole transmission: its Morse, if licence policy
+        /// asks for one, is a separate key-up.
         /// Runs on the transmitter's thread; the station keeps the samples until it is told the transmission ended.
         /// </summary>
         public float[] Render(int leadInMilliseconds, int sampleRate, float burstGain)
         {
             int lead = (int)Math.Round(Math.Clamp(leadInMilliseconds, 0, MaxLeadMilliseconds) / 1000.0 * sampleRate);
-            int gap = Morse.Length > 0 ? (int)Math.Round(MorseGapSeconds * sampleRate) : 0;
-            var audio = new float[lead + samples.Length + gap + Morse.Length];
+            var audio = new float[lead + samples.Length];
             Span<float> burst = audio.AsSpan(lead, samples.Length);
             samples.Span.CopyTo(burst);
             if (burstGain != 1f)
@@ -798,7 +918,6 @@ public sealed class OfdmFmStationHost : IDisposable
                 }
             }
 
-            Morse.CopyTo(audio, lead + samples.Length + gap);
             return audio;
         }
     }

@@ -59,7 +59,7 @@ Every run also says how busy the channel was: a line at each whole minute the st
 
 At exit it gives each sender's key-up leads, as its receiver saw them: the carrier's edge to the burst's first training symbol, with the middle and the range. A lead the station could not time (the carrier was already up when it started listening, or the edge was another station's) is counted as not measured. `--carrier` or an open receiver gives the edge; without either every burst is not measured.
 
-The station identifies before it first transmits: its identification burst, then the callsign in Morse, then the data. The time of each identification is kept in `${XDG_STATE_HOME:-$HOME/.local/state}/pdn-ofdm/`, one file for each callsign and device, so that running the tool again within ten minutes does not identify again.
+The station identifies before it first transmits: its identification burst, then the data. There is no Morse tail; when an hour has passed since the last audible Morse, the callsign in Morse follows as a transmission of its own, never more than once an hour. The time of the in-band identification and of the last Morse is kept in `${XDG_STATE_HOME:-$HOME/.local/state}/pdn-ofdm/`, one file for each callsign and device, so that running the tool again within fifteen minutes does not identify again and within an hour does not send the Morse again.
 
 ## The echo
 

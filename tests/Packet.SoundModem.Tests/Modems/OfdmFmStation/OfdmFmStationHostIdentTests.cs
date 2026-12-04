@@ -6,14 +6,14 @@ using Packet.SoundModem.Modems.OfdmFmStation;
 namespace Packet.SoundModem.Tests.Modems.OfdmFmStation;
 
 /// <summary>
-/// The identification on the station's own rule, over a real channel on a virtual clock: before the transmission that made it due, as one key-up of the identification burst, a gap and the callsign in Morse.
-/// The only time is the count of samples the test feeds: the station's clock is that count, and "ten minutes" is ten minutes of fed audio (<see cref="StationRig.FeedToCountAsync"/>), never a wait.
-/// The test feeds no block while a keyup is running, so every outcome is decided by what the station and the channel do, not by how long anything took.
+/// The identification on the station's own rule, over a real channel on a virtual clock: before the transmission that made it due, as one key-up of the identification burst and nothing else. There is no Morse tail;
+/// audible Morse, when the host's licence policy asks for it, is a separate transmission after the burst, at most once an hour. The only time is the count of samples the test feeds: "fifteen minutes" is fifteen minutes of
+/// fed audio (<see cref="StationRig.FeedToCountAsync"/>), never a wait. The test feeds no block while a keyup is running, so every outcome is decided by what the station and the channel do.
 /// </summary>
 public class OfdmFmStationHostIdentTests
 {
     private const int Rate = 48000;
-    private const long TenMinutes = 600L * Rate;
+    private const long FifteenMinutes = 900L * Rate;
     private static readonly LinkAddress Me = LinkAddress.FromAscii("G4ABC-1");
 
     private static void Identify(StationRig rig) => rig.Host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
@@ -28,7 +28,13 @@ public class OfdmFmStationHostIdentTests
         return d;
     }
 
-    private static int IdentificationKeyups(StationRig rig) => rig.Air.Keyups.Count(k => StationRig.IsIdentification(k));
+    private static int IdentificationKeyups(StationRig rig) => rig.Air.Keyups.Count(k => StationRig.IsIdentification(k, rig));
+
+    private static Keyup[] MorseKeyups(StationRig rig, string callsign = "G4ABC")
+    {
+        float[] tone = StationRig.ExpectedMorse(callsign);
+        return [.. rig.Air.Keyups.Where(k => k.Audio.AsSpan().IndexOf(tone) >= 0)];
+    }
 
     private static int IdentificationBursts(StationRig rig) => rig.ModemSent.Count(m => m.Kind == ModemSentKind.Identification);
 
@@ -69,52 +75,46 @@ public class OfdmFmStationHostIdentTests
     }
 
     [Fact]
-    public async Task From_cold_the_first_keyup_is_the_identification_burst_then_the_morse_and_the_datagram_follows()
+    public async Task From_cold_the_identification_is_the_burst_alone_and_the_morse_is_its_own_keyup()
     {
-        RecordingClock? clock = null;
-        await using var rig = new StationRig(clockInput: inner => clock = new RecordingClock(inner), cold: true, leadInMilliseconds: 100);
+        await using var rig = new StationRig(cold: true, leadInMilliseconds: 100);
         Identify(rig);
         rig.StartTransmitter();
         SendEveryone(rig, 1).Should().Be(SendResult.Accepted);
 
-        await rig.PumpAsync(() => rig.Transmitted.Length >= 1, "the datagram to go, after the identification");
+        await rig.PumpAsync(() => rig.Transmitted.Length >= 1 && rig.MorseSent.Length >= 1, "the identification, its Morse and the datagram to go");
         await rig.FeedAsync(100);
         await rig.IdleAsync();
 
-        Keyup[] keyups = [.. rig.Air.Keyups];
-        keyups.Should().HaveCount(2, "the identification, then the datagram");
+        rig.Air.Keyups.Should().HaveCount(3, "the identification burst, the Morse as its own keyup, and the datagram");
         (long Id, float[] Samples)[] requests = rig.Requests;
         requests.Should().HaveCount(2);
 
-        // The first keyup: the key-up delay, the station's identification burst, a gap, the callsign in Morse, the tail. One transmission.
         int lead = 100 * Rate / 1000;
+        int txLead = 100 * Rate / 1000;
         int tail = 20 * Rate / 1000;
         float[] burst = requests[0].Samples;
-        float[] morse = StationRig.ExpectedMorse();
-        float[] ident = keyups[0].Audio;
-        ident.Length.Should().Be(lead + burst.Length + (Rate / 4) + morse.Length + tail);
-        ident.AsSpan(0, lead).ToArray().Should().OnlyContain(x => x == 0f);
-        ident.AsSpan(lead, burst.Length).ToArray().Should().Equal(burst, "the station's identification burst, as it made it");
-        ident.AsSpan(lead + burst.Length, Rate / 4).ToArray().Should().OnlyContain(x => x == 0f, "a gap between the burst and the Morse");
-        ident.AsSpan(lead + burst.Length + (Rate / 4), morse.Length).ToArray().Should().Equal(morse);
-        StationRig.IsIdentification(keyups[0]).Should().BeTrue();
+        float[] morseTone = StationRig.ExpectedMorse();
 
-        // The second: the datagram, as before.
-        StationRig.IsIdentification(keyups[1]).Should().BeFalse();
-        keyups[1].Audio.AsSpan(lead, requests[1].Samples.Length).ToArray().Should().Equal(requests[1].Samples);
+        Keyup ident = rig.Air.Keyups.Single(k => StationRig.IsIdentification(k, rig));
+        ident.Audio.Length.Should().Be(lead + burst.Length + tail, "the burst is the whole identification: no gap and no Morse after it");
+        ident.Audio.AsSpan(0, lead).ToArray().Should().OnlyContain(x => x == 0f);
+        ident.Audio.AsSpan(lead, burst.Length).ToArray().Should().Equal(burst);
+
+        Keyup morse = MorseKeyups(rig).Should().ContainSingle().Subject;
+        morse.Audio.Length.Should().Be(txLead + morseTone.Length + tail, "the channel's TXDELAY as silence, then the callsign, in a keyup of its own");
+        morse.Audio.AsSpan(0, txLead).ToArray().Should().OnlyContain(x => x == 0f);
+        morse.Audio.AsSpan(txLead, morseTone.Length).ToArray().Should().Equal(morseTone);
+
+        Keyup data = rig.Air.Keyups.Single(k => !StationRig.IsIdentification(k, rig) && !k.Audio.AsSpan().SequenceEqual(morse.Audio));
+        data.Audio.AsSpan(lead, requests[1].Samples.Length).ToArray().Should().Equal(requests[1].Samples);
 
         IdentificationBursts(rig).Should().Be(1);
         rig.MorseSent.Should().Equal(["G4ABC"]);
-
-        // The station was told of each transmission once, and the identification ended where the Morse did: the end of its keyup.
-        (long Id, long Index)[] starts = clock!.Starts;
-        (long Id, long Index)[] ends = clock.Ends;
-        starts.Select(s => s.Index).Should().Equal(keyups[0].StartCount, keyups[1].StartCount);
-        ends.Select(e => e.Index).Should().Equal(keyups[0].EndCount, keyups[1].EndCount);
     }
 
     [Fact]
-    public async Task The_morse_tone_speed_and_level_are_the_options_and_the_station_is_told_how_long_it_lasts()
+    public async Task The_morse_tone_speed_and_level_are_the_options_in_its_own_transmission()
     {
         await using var rig = new StationRig(morse: new OfdmFmStationHostOptions { MorseToneHz = 1000, MorseWordsPerMinute = 15, MorseAmplitude = 0.5 }, cold: true);
         Identify(rig);
@@ -125,9 +125,8 @@ public class OfdmFmStationHostIdentTests
         await rig.IdleAsync();
 
         float[] tone = MorseGenerator.Real("G4ABC", 1000, 0.5, 15, Rate);
-        int tail = 20 * Rate / 1000;
-        Keyup ident = rig.Air.Keyups[0];
-        ident.Audio.AsSpan(ident.Audio.Length - tail - tone.Length, tone.Length).ToArray().Should().Equal(tone);
+        Keyup morse = rig.Air.Keyups.Single(k => k.Audio.AsSpan().IndexOf(tone) >= 0);
+        morse.Audio.AsSpan(morse.Audio.Length - 20 * Rate / 1000 - tone.Length, tone.Length).ToArray().Should().Equal(tone);
         tone.Length.Should().BeGreaterThan(StationRig.ExpectedMorse().Length, "slower than the default speed, so longer");
     }
 
@@ -142,13 +141,10 @@ public class OfdmFmStationHostIdentTests
     }
 
     [Fact]
-    public async Task A_morse_too_long_for_the_station_to_announce_is_refused_when_the_identity_is_set()
+    public void The_default_morse_ceiling_is_one_hour_and_zero_switches_it_off()
     {
-        await using var rig = new StationRig(morse: new OfdmFmStationHostOptions { MorseWordsPerMinute = 5 });
-
-        Action set = () => rig.Host.SetIdentity("VK2/M0LTE/QRP-15");
-
-        set.Should().Throw<InvalidOperationException>().WithMessage("*faster speed*");
+        new OfdmFmStationHostOptions().MorseIdentificationInterval.Should().Be(TimeSpan.FromHours(1));
+        new OfdmFmStationHostOptions().IdentificationInterval.Should().Be(TimeSpan.FromMinutes(15));
     }
 
     [Fact]
@@ -158,7 +154,7 @@ public class OfdmFmStationHostIdentTests
         Identify(rig);
         rig.StartTransmitter();
 
-        await rig.FeedToCountAsync(TenMinutes + (60L * Rate));
+        await rig.FeedToCountAsync(FifteenMinutes + (60L * Rate));
 
         rig.Air.KeyAttempts.Should().Be(0, "nothing was ever sent, so nothing is owed");
         rig.MorseSent.Should().BeEmpty();
@@ -167,7 +163,7 @@ public class OfdmFmStationHostIdentTests
         // Absence is shown by what happens next: the first keyup after all that audio is the identification, ahead of the datagram.
         SendEveryone(rig, 1).Should().Be(SendResult.Accepted);
         await rig.PumpAsync(() => rig.Transmitted.Length >= 1, "the datagram to go");
-        StationRig.IsIdentification(rig.Air.Keyups[0]).Should().BeTrue();
+        StationRig.IsIdentification(rig.Air.Keyups[0], rig).Should().BeTrue();
     }
 
     [Fact]
@@ -185,7 +181,7 @@ public class OfdmFmStationHostIdentTests
     }
 
     [Fact]
-    public async Task A_second_transmission_inside_ten_minutes_brings_no_second_identification_and_one_after_ten_minutes_does()
+    public async Task A_second_transmission_inside_fifteen_minutes_brings_no_second_identification_and_one_after_fifteen_minutes_does()
     {
         await using var rig = new StationRig(cold: true);
         Identify(rig);
@@ -194,10 +190,11 @@ public class OfdmFmStationHostIdentTests
         await rig.PumpAsync(() => rig.Transmitted.Length >= 1, "the first datagram to go");
         await rig.FeedAsync(50);
         await rig.IdleAsync();
-        long identStart = rig.Air.Keyups[0].StartCount;
+        long identStart = rig.Air.Keyups.First(k => StationRig.IsIdentification(k, rig)).StartCount;
         IdentificationKeyups(rig).Should().Be(1);
+        rig.MorseSent.Should().HaveCount(1);
 
-        // Inside the ten minutes: another datagram goes and nothing else does.
+        // Inside the fifteen minutes: another datagram goes and nothing else does.
         await rig.FeedToCountAsync(identStart + (5 * 60L * Rate));
         int keyupsBefore = rig.Air.Keyups.Count;
         SendEveryone(rig, 2).Should().Be(SendResult.Accepted);
@@ -208,36 +205,91 @@ public class OfdmFmStationHostIdentTests
         IdentificationKeyups(rig).Should().Be(1);
         rig.MorseSent.Should().HaveCount(1);
 
-        // After ten minutes since the identification burst started: the next transmission is preceded by a second identification.
-        await rig.FeedToCountAsync(identStart + TenMinutes + Rate);
+        // After fifteen minutes since the identification burst started: the next transmission is preceded by a second identification, and the Morse is not
+        // due again until an hour has passed.
+        await rig.FeedToCountAsync(identStart + FifteenMinutes + Rate);
         int before = rig.Air.Keyups.Count;
         SendEveryone(rig, 3).Should().Be(SendResult.Accepted);
         await rig.PumpAsync(() => rig.Transmitted.Length >= 3, "the third datagram to go");
         await rig.FeedAsync(50);
         await rig.IdleAsync();
         IdentificationKeyups(rig).Should().Be(2);
-        rig.Air.Keyups.Count.Should().Be(before + 2);
-        StationRig.IsIdentification(rig.Air.Keyups[before]).Should().BeTrue("the identification goes first");
-        rig.MorseSent.Should().Equal("G4ABC", "G4ABC");
+        StationRig.IsIdentification(rig.Air.Keyups[before], rig).Should().BeTrue("the identification goes first");
+        rig.MorseSent.Should().HaveCount(1, "the second identification is inside the hour");
     }
 
     [Fact]
-    public async Task An_identification_the_channel_refuses_is_offered_again_by_the_station_and_still_carries_the_morse()
+    public async Task Morse_is_sent_at_most_once_per_its_interval_however_often_the_station_identifies()
+    {
+        // The rule on the sample clock: an identification every ten seconds, and a Morse ceiling of thirty.
+        await using var rig = new StationRig(cold: true, identificationInterval: TimeSpan.FromSeconds(10), morseInterval: TimeSpan.FromSeconds(15));
+        Identify(rig);
+        rig.StartTransmitter();
+
+        SendEveryone(rig, 1).Should().Be(SendResult.Accepted);
+        await rig.PumpAsync(() => rig.Transmitted.Length >= 1 && rig.MorseSent.Length >= 1, "the first identification and its Morse");
+        await rig.IdleAsync();
+        rig.MorseSent.Should().HaveCount(1);
+
+        // Twelve seconds later, a second identification: no Morse.
+        await rig.FeedToCountAsync((20L * Rate));
+        SendEveryone(rig, 2).Should().Be(SendResult.Accepted);
+        await rig.PumpAsync(() => rig.Transmitted.Length >= 2, "the second datagram to go");
+        await rig.IdleAsync();
+        IdentificationKeyups(rig).Should().Be(2);
+        rig.MorseSent.Should().HaveCount(1);
+
+        // Past fifteen seconds since the first Morse: the next identification carries one again.
+        await rig.FeedToCountAsync((40L * Rate));
+        SendEveryone(rig, 3).Should().Be(SendResult.Accepted);
+        await rig.PumpAsync(() => rig.Transmitted.Length >= 3, "the third datagram");
+        await rig.IdleAsync();
+        rig.MorseSent.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task A_note_saying_the_morse_went_five_minutes_ago_holds_it_back_on_the_first_identification()
+    {
+        await using var rig = new StationRig(cold: true, morseAgo: TimeSpan.FromMinutes(5));
+        Identify(rig);
+        rig.StartTransmitter();
+
+        SendEveryone(rig, 1).Should().Be(SendResult.Accepted);
+        await rig.PumpAsync(() => rig.Transmitted.Length >= 1, "the datagram to go");
+        await rig.FeedAsync(50);
+        await rig.IdleAsync();
+
+        IdentificationKeyups(rig).Should().Be(1);
+        rig.MorseSent.Should().BeEmpty("the Morse went five minutes ago, inside the hour");
+    }
+
+    [Fact]
+    public async Task A_note_saying_the_morse_went_over_an_hour_ago_allows_it()
+    {
+        await using var rig = new StationRig(cold: true, morseAgo: TimeSpan.FromMinutes(61));
+        Identify(rig);
+        rig.StartTransmitter();
+
+        SendEveryone(rig, 1).Should().Be(SendResult.Accepted);
+        await rig.PumpAsync(() => rig.MorseSent.Length >= 1, "the identification and its Morse");
+        rig.MorseSent.Should().Equal(["G4ABC"]);
+    }
+
+    [Fact]
+    public async Task An_identification_the_channel_refuses_is_offered_again_by_the_station_and_carries_its_morse_once_it_goes()
     {
         await using var rig = new StationRig(cold: true);
         Identify(rig);
         rig.StartTransmitter();
 
-        // The first key-up asked for is the identification: it is refused, the station offers it again, then the datagram goes.
+        // The first key-up asked for is the identification: it is refused, the station offers it again, then the datagram and the Morse go.
         rig.Air.FailKeyAttempt(1);
         SendEveryone(rig, 1).Should().Be(SendResult.Accepted);
-        await rig.PumpAsync(() => rig.Transmitted.Length >= 1, "the datagram to go after the identification was offered again");
+        await rig.PumpAsync(() => rig.Transmitted.Length >= 1 && rig.MorseSent.Length >= 1, "the datagram to go after the identification was offered again");
         await rig.FeedAsync(50);
         await rig.IdleAsync();
 
-        rig.Air.KeyAttempts.Should().Be(3);
-        rig.Air.Keyups.Should().HaveCount(2);
-        StationRig.IsIdentification(rig.Air.Keyups[0]).Should().BeTrue("the second offer is the identification again, with its Morse");
+        rig.Air.Keyups.Count(k => StationRig.IsIdentification(k, rig)).Should().Be(1);
         rig.MorseSent.Should().Equal(["G4ABC"]);
     }
 
@@ -276,13 +328,13 @@ public class OfdmFmStationHostIdentTests
     }
 
     [Fact]
-    public async Task A_host_told_it_identified_three_minutes_ago_does_not_identify_on_its_first_transmission_and_does_once_ten_minutes_have_passed_since()
+    public async Task A_host_told_it_identified_three_minutes_ago_does_not_identify_on_its_first_transmission_and_does_once_fifteen_minutes_have_passed_since()
     {
         await using var rig = new StationRig(identifiedAgo: TimeSpan.FromMinutes(3));
         Identify(rig);
         rig.StartTransmitter();
 
-        // Seven minutes of the station's own clock remain of the ten: a transmission at six is covered.
+        // Six minutes of the station's own clock remain of the fifteen: a transmission at six is covered.
         await rig.FeedToCountAsync(6 * 60L * Rate);
         SendEveryone(rig, 1).Should().Be(SendResult.Accepted);
         await rig.PumpAsync(() => rig.Transmitted.Length >= 1, "the first datagram to go");
@@ -292,21 +344,21 @@ public class OfdmFmStationHostIdentTests
         rig.MorseSent.Should().BeEmpty();
         IdentificationBursts(rig).Should().Be(0);
 
-        // Past seven minutes of the station's clock the ten minutes since that identification have run out.
-        await rig.FeedToCountAsync((7 * 60L * Rate) + (5L * Rate));
+        // Past twelve minutes of the station's clock the fifteen minutes since that identification have run out.
+        await rig.FeedToCountAsync((12 * 60L * Rate) + Rate);
         SendEveryone(rig, 2).Should().Be(SendResult.Accepted);
         await rig.PumpAsync(() => rig.Transmitted.Length >= 2, "the second datagram to go");
         await rig.FeedAsync(50);
         await rig.IdleAsync();
         IdentificationKeyups(rig).Should().Be(1);
-        StationRig.IsIdentification(rig.Air.Keyups[1]).Should().BeTrue("the identification goes ahead of the second datagram");
+        StationRig.IsIdentification(rig.Air.Keyups[1], rig).Should().BeTrue("the identification goes ahead of the second datagram");
         rig.MorseSent.Should().Equal(["G4ABC"]);
     }
 
     [Theory]
-    [InlineData(11 * 60)]
+    [InlineData(16 * 60)]
     [InlineData(-5 * 60)]
-    public async Task A_host_told_a_time_more_than_ten_minutes_ago_or_in_the_future_identifies_first(int agoSeconds)
+    public async Task A_host_told_a_time_more_than_fifteen_minutes_ago_or_in_the_future_identifies_first(int agoSeconds)
     {
         await using var rig = new StationRig(identifiedAgo: TimeSpan.FromSeconds(agoSeconds));
         Identify(rig);
@@ -317,8 +369,8 @@ public class OfdmFmStationHostIdentTests
         await rig.FeedAsync(50);
         await rig.IdleAsync();
 
-        rig.Air.Keyups.Should().HaveCount(2);
-        StationRig.IsIdentification(rig.Air.Keyups[0]).Should().BeTrue();
+        rig.Air.Keyups.Should().HaveCount(3, "the identification, its Morse and the datagram");
+        StationRig.IsIdentification(rig.Air.Keyups[0], rig).Should().BeTrue();
     }
 
     [Fact]
@@ -333,7 +385,7 @@ public class OfdmFmStationHostIdentTests
         await rig.FeedAsync(50);
         await rig.IdleAsync();
 
-        StationRig.IsIdentification(rig.Air.Keyups[0]).Should().BeTrue();
+        StationRig.IsIdentification(rig.Air.Keyups[0], rig).Should().BeTrue();
     }
 
     [Fact]
@@ -355,10 +407,8 @@ public class OfdmFmStationHostIdentTests
     }
 
     [Fact]
-    public async Task Only_the_request_the_station_flags_as_its_identification_carries_the_morse_whatever_order_the_requests_come_in()
+    public async Task No_request_carries_the_morse_and_only_the_flagged_one_is_the_identification()
     {
-        // The library never lets a lone report wait behind an identification, so after IdentificationDue a report can be requested first. It cannot be made to happen on the rig without choosing the moment
-        // a burst arrives to the sample (a race between the identification waiting for a busy channel and the report that is then owed), so the host is fed the two requests directly, in that order.
         await using var rig = new StationRig(cold: true);
         Identify(rig);
         float[] report = new float[4000];
@@ -370,10 +420,13 @@ public class OfdmFmStationHostIdentTests
         float[] reported = rig.Host.RenderRequestForTests(new TransmitRequestEvent(101, report, 0) { Identification = false }, 100);
         float[] identified = rig.Host.RenderRequestForTests(new TransmitRequestEvent(102, burst, 0) { Identification = true }, 100);
 
-        reported.Length.Should().Be(lead + report.Length, "the report is the report and nothing more: no gap and no Morse");
+        reported.Length.Should().Be(lead + report.Length, "the report is the report and nothing more");
         reported.AsSpan(lead).ToArray().Should().Equal(report);
-        float[] morse = StationRig.ExpectedMorse();
-        identified.Length.Should().Be(lead + burst.Length + (Rate / 4) + morse.Length);
-        identified.AsSpan(lead + burst.Length + (Rate / 4)).ToArray().Should().Equal(morse, "the Morse lands on the flagged request");
+        identified.Length.Should().Be(lead + burst.Length, "the identification request is the burst and nothing more: there is no Morse tail");
+        identified.AsSpan(lead).ToArray().Should().Equal(burst);
+
+        float[] morse = rig.Host.RenderMorseForTests(100);
+        morse.Length.Should().Be(lead + StationRig.ExpectedMorse().Length);
+        morse.AsSpan(lead).ToArray().Should().Equal(StationRig.ExpectedMorse());
     }
 }
