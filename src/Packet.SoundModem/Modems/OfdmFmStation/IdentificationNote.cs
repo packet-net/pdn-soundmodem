@@ -5,8 +5,12 @@ using System.Text;
 namespace Packet.SoundModem.Modems.OfdmFmStation;
 
 /// <summary>
-/// The note a program keeps of when its OFDM-FM station last identified, so that a program started again within ten minutes does not identify again (<see cref="OfdmFmStationHostOptions.LastIdentification"/>).
-/// One file holding one line: the time in ISO 8601, UTC, to the millisecond, such as <c>2026-11-28T09:15:02.250Z</c>. Written through a temporary file and a rename, so a reader never sees half a line.
+/// The note a program keeps of when its OFDM-FM station last identified, so that a program started again within the interval does not identify again
+/// (<see cref="OfdmFmStationHostOptions.LastIdentification"/>), and when it last sent audible Morse, so the hourly ceiling holds across restarts
+/// (<see cref="OfdmFmStationHostOptions.LastMorseIdentification"/>).
+/// One file of one or two lines: the in-band identification time in ISO 8601, UTC, to the millisecond, such as <c>2026-11-28T09:15:02.250Z</c>, then, when a Morse
+/// has gone, a line <c>morse 2026-11-28T09:15:16.000Z</c>. A file written before the Morse line existed, holding the one line, still reads. Written through a
+/// temporary file and a rename, so a reader never sees half a file.
 /// </summary>
 /// <remarks>
 /// Reading never throws: a file that is missing, unreadable, empty or garbled, or that holds a time later than the clock, is no record. Writing never throws either: a failure is said once, in one plain line,
@@ -14,6 +18,9 @@ namespace Packet.SoundModem.Modems.OfdmFmStation;
 /// </remarks>
 public sealed class IdentificationNote
 {
+    private const string MorsePrefix = "morse ";
+    private const string TimeFormat = "yyyy-MM-dd'T'HH:mm:ss.fff'Z'";
+
     private readonly string _path;
     private readonly TimeProvider _time;
     private readonly Action<string> _say;
@@ -30,29 +37,77 @@ public sealed class IdentificationNote
         _say = say;
     }
 
-    /// <summary>The time written last, or null when there is no usable record.</summary>
-    public DateTimeOffset? Read()
+    /// <summary>The in-band identification time written last, or null when there is no usable record.</summary>
+    public DateTimeOffset? Read() => ReadBoth().InBand;
+
+    /// <summary>The time of the last audible Morse written, or null when there is no usable record. A file without a Morse line reads null.</summary>
+    public DateTimeOffset? ReadMorse() => ReadBoth().Morse;
+
+    /// <summary>Records an in-band identification at <paramref name="when"/>, keeping any Morse time already written. Never throws.</summary>
+    public void Write(DateTimeOffset when) => WriteBoth(when, ReadBoth().Morse);
+
+    /// <summary>Records an audible Morse at <paramref name="when"/>, keeping any in-band time already written. Never throws.</summary>
+    public void WriteMorse(DateTimeOffset when) => WriteBoth(ReadBoth().InBand, when);
+
+    private (DateTimeOffset? InBand, DateTimeOffset? Morse) ReadBoth()
     {
         try
         {
             string[] lines = File.ReadAllLines(_path);
-            if (lines.Length != 1 || !DateTimeOffset.TryParseExact(lines[0].Trim(), "yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out DateTimeOffset when))
+            if (lines.Length == 0)
             {
-                return null;
+                return (null, null);
             }
 
-            return when > _time.GetUtcNow() ? null : when;
+            DateTimeOffset? inBand = null;
+            DateTimeOffset? morse = null;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.Length == 0)
+                {
+                    continue;
+                }
+
+                if (line.StartsWith(MorsePrefix, StringComparison.Ordinal))
+                {
+                    if (Parse(line[MorsePrefix.Length..].Trim(), out DateTimeOffset when))
+                    {
+                        morse = when;
+                    }
+                }
+                else if (inBand is null && Parse(line, out DateTimeOffset first))
+                {
+                    inBand = first;
+                }
+            }
+
+            return (inBand, morse);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            return null;
+            return (null, null);
         }
     }
 
-    /// <summary>Records <paramref name="when"/>. Never throws.</summary>
-    public void Write(DateTimeOffset when)
+    private bool Parse(string text, out DateTimeOffset when) =>
+        DateTimeOffset.TryParseExact(text, TimeFormat, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out when)
+        && when <= _time.GetUtcNow();
+
+    private void WriteBoth(DateTimeOffset? inBand, DateTimeOffset? morse)
     {
         string temp = _path + ".tmp";
+        var text = new StringBuilder();
+        if (inBand is { } first)
+        {
+            text.Append(first.UtcDateTime.ToString(TimeFormat, CultureInfo.InvariantCulture)).Append('\n');
+        }
+
+        if (morse is { } second)
+        {
+            text.Append(MorsePrefix).Append(second.UtcDateTime.ToString(TimeFormat, CultureInfo.InvariantCulture)).Append('\n');
+        }
+
         try
         {
             string? directory = Path.GetDirectoryName(Path.GetFullPath(_path));
@@ -61,7 +116,7 @@ public sealed class IdentificationNote
                 Directory.CreateDirectory(directory);
             }
 
-            File.WriteAllText(temp, when.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture) + "\n");
+            File.WriteAllText(temp, text.ToString());
             File.Move(temp, _path, overwrite: true);
             _failing = false;
         }

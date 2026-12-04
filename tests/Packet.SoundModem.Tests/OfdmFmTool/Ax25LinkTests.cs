@@ -43,8 +43,8 @@ public class Ax25LinkTests
         await answering;
 
         // The identification came before the first transmission on each side, and the run kept its own check that no two radios were keyed at once.
-        StationRig.IsIdentification(bench.Caller.Rig.Air.Keyups[0], "G4ABC-1").Should().BeTrue();
-        StationRig.IsIdentification(bench.Answerer.Rig.Air.Keyups[0], "M0XYZ-1").Should().BeTrue();
+        StationRig.IsIdentification(bench.Caller.Rig.Air.Keyups[0], bench.Caller.Rig).Should().BeTrue();
+        StationRig.IsIdentification(bench.Answerer.Rig.Air.Keyups[0], bench.Answerer.Rig).Should().BeTrue();
         Console.WriteLine(string.Join(Environment.NewLine, await bench.Caller.LinesAsync()));
     }
 

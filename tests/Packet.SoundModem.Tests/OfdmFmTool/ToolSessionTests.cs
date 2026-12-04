@@ -136,8 +136,8 @@ public class ToolSessionTests
 
         string[] heard = await listener.LinesAsync();
         heard.Count(l => l.Contains("answering")).Should().Be(5);
-        StationRig.IsIdentification(pinger.Rig.Air.Keyups[0], "G4ABC-1").Should().BeTrue("the pinger's first transmission is its identification");
-        StationRig.IsIdentification(listener.Rig.Air.Keyups[0], "M0XYZ-1").Should().BeTrue("and the listener's");
+        StationRig.IsIdentification(pinger.Rig.Air.Keyups[0], pinger.Rig).Should().BeTrue("the pinger's first transmission is its identification");
+        StationRig.IsIdentification(listener.Rig.Air.Keyups[0], listener.Rig).Should().BeTrue("and the listener's");
     }
 
     [Fact]
@@ -241,12 +241,14 @@ public class ToolSessionTests
 
         // The rig's record of every keyup of both radios, in the order they began. Both stations count the same audio, so the counts are on one timeline.
         (string Who, Keyup Keyup)[] air = [.. pinger.Rig.Air.Keyups.Select(k => ("A", k)).Concat(listener.Rig.Air.Keyups.Select(k => ("B", k))).OrderBy(x => x.k.StartCount)];
+        bool IsMorse(Keyup keyup, string callsign) => keyup.Audio.AsSpan().IndexOf(StationRig.ExpectedMorse(callsign)) >= 0;
         string Describe((string Who, Keyup Keyup) x) =>
-            x.Who + (StationRig.IsIdentification(x.Keyup, x.Who == "A" ? "G4ABC-1" : "M0XYZ-1") ? " identification+morse" : " data");
+            x.Who + (StationRig.IsIdentification(x.Keyup, x.Who == "A" ? pinger.Rig : listener.Rig) ? " identification"
+                : IsMorse(x.Keyup, x.Who == "A" ? "G4ABC-1" : "M0XYZ-1") ? " morse" : " data");
         string[] order = [.. air.Select(Describe)];
         Console.WriteLine(string.Join(Environment.NewLine, air.Select(x => $"{Describe(x)}: {x.Keyup.StartCount / 48000.0:0.00} s to {x.Keyup.EndCount / 48000.0:0.00} s")));
 
-        order.Should().Equal("A identification+morse", "A data", "B identification+morse", "B data", "A data", "B data");
+        order.Should().Equal("A identification", "A morse", "A data", "B identification", "B morse", "B data", "A data", "B data");
 
         // Nothing overlaps, and the first station's second ping starts only after the other station's Morse has ended.
         for (int i = 1; i < air.Length; i++)
@@ -275,7 +277,7 @@ public class ToolSessionTests
                 Task<PingSummary> ping = first.Session.PingAsync(2, 32, CancellationToken.None);
                 await PumpAsync(clock, () => ping.IsCompleted, "the first run to finish", first, listener);
                 (await ping).Answered.Should().Be(2);
-                first.Rig.Air.Keyups.Count(k => StationRig.IsIdentification(k, "G4ABC-1")).Should().Be(1);
+                first.Rig.Air.Keyups.Count(k => StationRig.IsIdentification(k, first.Rig)).Should().Be(1);
                 await first.Session.DisposeAsync();
             }
 
@@ -303,7 +305,7 @@ public class ToolSessionTests
 
             (await again).Answered.Should().Be(2);
             second.Rig.Air.Keyups.Should().NotBeEmpty();
-            second.Rig.Air.Keyups.Count(k => StationRig.IsIdentification(k, "G4ABC-1")).Should().Be(0, "it identified three minutes ago");
+            second.Rig.Air.Keyups.Count(k => StationRig.IsIdentification(k, second.Rig)).Should().Be(0, "it identified three minutes ago");
             second.Rig.MorseSent.Should().BeEmpty();
         }
         finally
@@ -564,7 +566,7 @@ public class ToolSessionTests
 
         // One datagram too big for a 2.5 s burst goes alone and whole, and the biggest the modem accepts at the slowest rate takes about 10.6 s on air.
         sender.Rig.Air.Keyups.Should().NotBeEmpty();
-        foreach (Keyup keyup in sender.Rig.Air.Keyups.Where(k => !StationRig.IsIdentification(k, "G4ABC-1")))
+        foreach (Keyup keyup in sender.Rig.Air.Keyups.Where(k => !StationRig.IsIdentification(k, sender.Rig)))
         {
             Console.WriteLine($"data keyup {keyup.Audio.Length / 48000.0:0.000} s");
             (keyup.Audio.Length / 48000.0).Should().BeLessThanOrEqualTo(12.0);
@@ -572,17 +574,21 @@ public class ToolSessionTests
     }
 
     [Fact]
-    public async Task The_identification_of_the_longest_callsign_is_the_longest_keyup_and_is_under_twenty_seconds()
+    public async Task The_identification_of_the_longest_callsign_and_its_separate_morse_are_each_bounded()
     {
         await using var sender = new Side("VK2/M0LTE/QRP-15", "M0XYZ-1", seed: 11, new VirtualAir.Clock());
         sender.Begin();
         sender.Rig.Host.Send(new byte[10], LinkAddress.FromAscii("M0XYZ-1"), LinkAddress.FromAscii("VK2/M0LTE/QRP-15"), LinkProtocol.NoLayer3, new HostTag(1)).Should().Be(SendResult.Accepted);
 
-        await StationRig.PumpAsync(() => sender.Rig.Transmitted.Length >= 1, "the datagram to go after the identification", sender.Rig);
+        await StationRig.PumpAsync(() => sender.Rig.Transmitted.Length >= 1 && sender.Rig.MorseSent.Length >= 1, "the datagram and the Morse to go after the identification", sender.Rig);
 
         Keyup ident = sender.Rig.Air.Keyups[0];
-        StationRig.IsIdentification(ident, "VK2/M0LTE/QRP-15").Should().BeTrue();
+        StationRig.IsIdentification(ident, sender.Rig).Should().BeTrue();
         Console.WriteLine($"identification keyup of the longest callsign {ident.Audio.Length / 48000.0:0.000} s");
-        (ident.Audio.Length / 48000.0).Should().BeLessThan(20);
+        (ident.Audio.Length / 48000.0).Should().BeLessThan(2.0, "the burst is the whole identification: no Morse after it");
+
+        Keyup morse = sender.Rig.Air.Keyups.First(k => k.Audio.AsSpan().IndexOf(StationRig.ExpectedMorse("VK2/M0LTE/QRP-15")) >= 0);
+        Console.WriteLine($"its separate Morse keyup {morse.Audio.Length / 48000.0:0.000} s");
+        (morse.Audio.Length / 48000.0).Should().BeLessThan(20);
     }
 }

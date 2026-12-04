@@ -6,6 +6,7 @@ namespace Packet.SoundModem.Tests.Modems.OfdmFmStation;
 
 /// <summary>
 /// Issue #999: the burst level (<c>pdn-ofdm --level</c>) scales the modem's bursts and nothing else. The Morse identification keeps its own level, so a station sending its data 60 dB down still identifies at a level anyone can read.
+/// The Morse is a separate key-up from the burst, so each is checked where it is rendered.
 /// </summary>
 public class OfdmFmStationHostLevelTests
 {
@@ -22,11 +23,12 @@ public class OfdmFmStationHostLevelTests
 
         float[] identified = rig.Host.RenderRequestForTests(new TransmitRequestEvent(102, burst, 0) { Identification = true }, 100);
 
-        float[] morse = StationRig.ExpectedMorse();
-        identified.Length.Should().Be(lead + burst.Length + (Rate / 4) + morse.Length);
+        identified.Length.Should().Be(lead + burst.Length, "the identification request is the burst alone: no Morse tail");
         identified.AsSpan(0, lead).ToArray().Should().OnlyContain(x => x == 0f, "the lead-in is silence");
         identified.AsSpan(lead, burst.Length).ToArray().Should().OnlyContain(x => Math.Abs(x - 0.0005f) < 1e-7f, "the burst is 60 dB down: 0.5 becomes 0.0005");
-        identified.AsSpan(lead + burst.Length + (Rate / 4)).ToArray().Should().Equal(morse, "the Morse is at its own level, not scaled with the burst");
+
+        float[] morse = rig.Host.RenderMorseForTests(100);
+        morse.AsSpan(lead).ToArray().Should().Equal(StationRig.ExpectedMorse(), "the Morse is at its own level, not scaled with the burst");
     }
 
     [Fact]

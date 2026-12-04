@@ -273,6 +273,7 @@ internal static class Runner
             host = new OfdmFmStationHost(channel, new Random(), new OfdmFmStationHostOptions
             {
                 LastIdentification = note?.Read(),
+                LastMorseIdentification = note?.ReadMorse(),
                 TimeProvider = time,
                 LeadInMilliseconds = options.LeadInMilliseconds,
                 BurstLevelDb = options.TransmitLevelDb,
