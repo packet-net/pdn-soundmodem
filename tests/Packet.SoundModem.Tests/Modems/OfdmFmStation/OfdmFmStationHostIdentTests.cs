@@ -141,6 +141,16 @@ public class OfdmFmStationHostIdentTests
     }
 
     [Fact]
+    public async Task A_morse_longer_than_the_host_will_key_is_refused_when_the_identity_is_set()
+    {
+        await using var rig = new StationRig(morse: new OfdmFmStationHostOptions { MorseWordsPerMinute = 5 });
+
+        Action set = () => rig.Host.SetIdentity("VK2/M0LTE/QRP-15");
+
+        set.Should().Throw<InvalidOperationException>().WithMessage("*faster speed*");
+    }
+
+    [Fact]
     public void The_default_morse_ceiling_is_one_hour_and_zero_switches_it_off()
     {
         new OfdmFmStationHostOptions().MorseIdentificationInterval.Should().Be(TimeSpan.FromHours(1));

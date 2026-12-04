@@ -168,6 +168,9 @@ public sealed class OfdmFmStationHost : IDisposable
 
     // The identification's Morse: its own transmission, after an identification, at most once an hour. Touched under the lock.
     private const int MaxLeadMilliseconds = 300;
+
+    /// <summary>The longest Morse key-up the host will send, seconds: under the tool's 30 s stuck-keyup guard, so a slow speed is refused rather than keying a header the transmitter treats as stalled.</summary>
+    private const double MaxMorseSeconds = 25.5;
     private readonly int _leadInMilliseconds;
     private readonly TimeSpan _identificationInterval;
     private readonly TimeSpan _morseInterval;
@@ -427,7 +430,14 @@ public sealed class OfdmFmStationHost : IDisposable
                 }
 
                 _morseText = MorseGenerator.IdText(own, null);
-                _morse = MorseGenerator.Real(_morseText, _morseTone, _morseAmplitude, _morseSpeed, _channel.SampleRate);
+                float[] tone = MorseGenerator.Real(_morseText, _morseTone, _morseAmplitude, _morseSpeed, _channel.SampleRate);
+                double seconds = tone.Length / (double)_channel.SampleRate;
+                if (seconds > MaxMorseSeconds)
+                {
+                    throw new InvalidOperationException($"The Morse of {_morseText} at {_morseSpeed} words a minute lasts {seconds:0.0} s, more than the {MaxMorseSeconds:0.0} s the host will key: use a faster speed.");
+                }
+
+                _morse = tone;
             }
 
             return result;
@@ -661,14 +671,7 @@ public sealed class OfdmFmStationHost : IDisposable
             return;
         }
 
-        long interval = (long)Math.Round(_morseInterval.TotalSeconds * OfdmStation.SampleRate);
-        long last = Interlocked.Read(ref _lastMorseSample);
-        if (last != long.MinValue && _station.SampleCount - last < interval)
-        {
-            Volatile.Write(ref _morsePending, 0);
-            return;
-        }
-
+        // The due decision was made under the lock when the identification went on air; between then and this unkey is a second or two at most.
         float[] tone = _morse;
         string text = _morseText;
         int onAir = 0;
