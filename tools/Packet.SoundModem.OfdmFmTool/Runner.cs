@@ -212,7 +212,7 @@ internal static class Runner
 
         if (options.OccupiedBandwidthKhz is double occupiedBandwidthKhz)
         {
-            log.Write($"Occupied bandwidth cap {occupiedBandwidthKhz.ToString("0.##", CultureInfo.InvariantCulture)} kHz (unverified until the transmitter's deviation is calibrated)");
+            log.Write(CapLine.Describe(occupiedBandwidthKhz));
         }
 
         bool faulted = false;

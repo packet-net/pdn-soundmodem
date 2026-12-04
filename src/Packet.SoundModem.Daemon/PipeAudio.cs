@@ -104,6 +104,7 @@ internal sealed class PipeAudioInput : IAudioInput, IDisposable
     {
         _pacer = pacer ?? RealTimePacer.Instance;
         PipeAudio.EnsureFifo(path);
+        RefuseWav(path);
 
         // Opened read-write, which on a FIFO is the one mode that neither blocks waiting for a
         // writer nor ever reports end of file when the writer goes away. Two daemons starting in
@@ -113,6 +114,34 @@ internal sealed class PipeAudioInput : IAudioInput, IDisposable
             path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite, 0, useAsync: false);
         SampleRate = sampleRate;
         _bytes = new byte[sampleRate * sizeof(float)];
+    }
+
+    /// <summary>
+    /// A regular file where the FIFO should be is a mistake worth naming: a WAV opened as raw 32-bit floats decodes to nonsense, and its upper sample of each
+    /// pair often makes a float that is not a number, which used to latch the station's audio carrier sense. A FIFO reports a length of zero, so only a regular
+    /// file is looked at.
+    /// </summary>
+    private static void RefuseWav(string path)
+    {
+        var file = new FileInfo(path);
+        if (!file.Exists || file.Length < 4)
+        {
+            return;
+        }
+
+        Span<byte> magic = stackalloc byte[4];
+        using (var peek = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            if (peek.Read(magic) != magic.Length)
+            {
+                return;
+            }
+        }
+
+        if (magic.SequenceEqual("RIFF"u8))
+        {
+            throw new InvalidDataException($"{path} is a WAV file, not a pipe: give a FIFO path, or point the tool at a real capture device");
+        }
     }
 
     public int SampleRate { get; }
@@ -159,7 +188,11 @@ internal sealed class PipeAudioInput : IAudioInput, IDisposable
             taken = got / sizeof(float);
             for (int n = 0; n < taken; n++)
             {
-                destination[n] = BitConverter.ToSingle(_bytes, n * sizeof(float));
+                // A pipe carries whatever 32-bit floats a writer put in it, and a WAV read as floats (or any broken writer) gives not-a-number or infinity.
+                // One such sample latches the library's recursive carrier-sense filter and the busy detectors for the rest of the run, so it is zeroed here,
+                // once, for every consumer: the station, the recorder, occupancy and the level checks.
+                float sample = BitConverter.ToSingle(_bytes, n * sizeof(float));
+                destination[n] = float.IsFinite(sample) ? sample : 0f;
             }
         }
 

@@ -39,7 +39,8 @@ internal static class Usage
                            The station's occupied bandwidth, ITU 99 percent power,
                            in kHz: an emission limit, not a channel spacing. 11 for
                            a 12.5 kHz channel (11K0), 16 for 25 kHz (16K0). Default:
-                           no cap. The figure is unverified until calibrated.
+                           no cap. Until calibration, the limits assume 5.85 kHz
+                           peak deviation and the trace says the cap is unverified.
           --detail         Trace in detail.
           --log FILE       Append every line to FILE.
           --record FILE    Write the received audio to FILE, 48 kHz mono WAV.
