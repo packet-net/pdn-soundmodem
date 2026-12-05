@@ -123,7 +123,9 @@ public class OfdmFmStationHostOperationsTests
         LinkAddress address = Peer;
 
         Raise(host, nameof(OfdmStation.Received), e => host.Received += e, new ReceivedEvent(new byte[] { 1, 2, 3 }, 0xA1B2C3, 7, Addressing.ToEveryone, null, 12.5));
-        Raise(host, nameof(OfdmStation.LinkState), e => host.LinkState += e, new LinkStateEvent(address, true, 3, 1200.0, 900.0, 200, default, 4.5, false));
+        Raise(host, nameof(OfdmStation.Receiving), e => host.Receiving += e, new ReceivingEvent(address, 12.5));
+        Raise(host, nameof(OfdmStation.BurstFinished), e => host.BurstFinished += e, new BurstFinishedEvent(address, true));
+        Raise(host, nameof(OfdmStation.LinkState), e => host.LinkState += e, new LinkStateEvent(address, true, 3, 1200.0, 900.0, 200, default, 4.5, false, 0, null, null, null));
         Raise(host, nameof(OfdmStation.PathReport), e => host.PathReport += e, new PathReportEvent(address, 2, true));
         Raise(host, nameof(OfdmStation.BurstNotDecoded), e => host.BurstNotDecoded += e, new BurstNotDecodedEvent(address, [new HostTag(4), new HostTag(5)]));
         Raise(host, nameof(OfdmStation.ChannelBusy), e => host.ChannelBusy += e, new ChannelBusyEvent(true));
@@ -132,7 +134,7 @@ public class OfdmFmStationHostOperationsTests
         Raise(host, nameof(OfdmStation.Congestion), e => host.Congestion += e, new CongestionEvent(address, false));
         Raise(host, nameof(OfdmStation.ModemSent), e => host.ModemSent += e, new ModemSentEvent(ModemSentKind.Identification, 1));
         Raise(host, nameof(OfdmStation.Identified), e => host.Identified += e, new IdentifiedEvent("M0XYZ", 0));
-        Raise(host, nameof(OfdmStation.Transmitted), e => host.Transmitted += e, new TransmittedEvent(new HostTag(1), address, 2, 3, 1200.0, 1.5, 6.0));
+        Raise(host, nameof(OfdmStation.Transmitted), e => host.Transmitted += e, new TransmittedEvent(new HostTag(1), address, 2, 3, 1200.0, 1.5, 6.0, 1.0, 2.0));
         Raise(host, nameof(OfdmStation.Dropped), e => host.Dropped += e, new DroppedEvent(new HostTag(1), DropReason.NoLongerFits));
     }
 
