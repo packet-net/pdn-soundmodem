@@ -6,6 +6,7 @@ using Packet.SoundModem.Tests.Modems.OfdmFmStation;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 
+[Collection(nameof(LinkTunerTransferTests))]
 public class LinkTunerTests
 {
     private static Tuning At(double outKbit, double backKbit, int burstRoomBytes = 4096, double replyUpper = 2.203, bool located = true) =>
