@@ -6,9 +6,9 @@ using Packet.SoundModem.Tests.Modems.OfdmFmStation;
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 
 /// <summary>
-/// The tool's simulated AX.25 transfers on eight fixed seeds, with the tuner using the modem's burst room and reply wait against the arithmetic it replaced. The seed drives the station's own
-/// randomness as well as the noise, so the eight runs differ; every seed is reported. The one-way transfer compares the data sender's T1 expiries, repeats and polls; the two-way transfer has
-/// both ends sending.
+/// The tool's simulated AX.25 transfers with the tuner using the modem's burst room and reply wait against the arithmetic it replaced. The seed drives the station's own randomness, a small
+/// path gain and the noise, so the runs differ; every seed is reported. The one-way transfer compares the data sender's T1 expiries, repeats and polls; the two-way transfer has both ends
+/// sending I frames and measures the delivered bytes each way.
 /// </summary>
 [Collection(nameof(LinkTunerTransferTests))]
 public class LinkTunerTransferTests
@@ -34,44 +34,60 @@ public class LinkTunerTransferTests
     }
 
     [Fact]
-    public async Task A_path_that_steps_down_on_eight_seeds_is_no_slower_over_the_eight_and_sends_no_more_than_the_old_guess()
+    public async Task A_path_that_steps_down_over_the_32_seed_grid_is_no_slower_on_every_seed_and_sends_no_more_than_the_old_guess()
     {
-        double beforeTotal = 0;
-        double afterTotal = 0;
-        for (int seed = 1; seed <= 8; seed++)
+        var results = new List<(int Seed, Result Before, Result After)>();
+        for (int seed = 1; seed <= 32; seed++)
         {
-            Result before = await RunAsync(seed, legacy: true, impaired: true);
-            Result after = await RunAsync(seed, legacy: false, impaired: true);
+            Result before = await RunAsync(seed, legacy: true, impaired: true, bytes: 5000);
+            Result after = await RunAsync(seed, legacy: false, impaired: true, bytes: 5000);
+            results.Add((seed, before, after));
             Console.WriteLine(
-                $"stepped seed {seed}: before {before.KbitPerSecond:0.00} kbit/s, {before.Expiries} T1 expiries, {before.Repeated} repeats, {before.Polls} polls; "
+                $"stepped seed {seed} (5000 bytes): before {before.KbitPerSecond:0.00} kbit/s, {before.Expiries} T1 expiries, {before.Repeated} repeats, {before.Polls} polls; "
                 + $"after {after.KbitPerSecond:0.00} kbit/s, {after.Expiries} T1 expiries, {after.Repeated} repeats, {after.Polls} polls");
+        }
 
-            beforeTotal += before.KbitPerSecond;
-            afterTotal += after.KbitPerSecond;
-            after.KbitPerSecond.Should().BeGreaterThanOrEqualTo(before.KbitPerSecond * 0.97, $"stepped seed {seed} stays within the 3 percent gate");
+        double beforeTotal = results.Sum(r => r.Before.KbitPerSecond);
+        double afterTotal = results.Sum(r => r.After.KbitPerSecond);
+        Console.WriteLine($"stepped total: before {beforeTotal:0.00} kbit/s, after {afterTotal:0.00} kbit/s");
+        foreach ((int seed, Result before, Result after) in results)
+        {
+            after.KbitPerSecond.Should().BeGreaterThanOrEqualTo(before.KbitPerSecond, $"stepped seed {seed} delivers at least what the old guess did");
             after.Repeated.Should().BeLessThanOrEqualTo(before.Repeated, $"stepped seed {seed} sends no more frames twice than the old guess did");
             after.Polls.Should().BeLessThanOrEqualTo(before.Polls, $"stepped seed {seed} polls no more than the old guess did");
             after.Expiries.Should().BeLessThanOrEqualTo(before.Expiries, $"stepped seed {seed} has no more T1 expiries than the old guess");
         }
 
-        afterTotal.Should().BeGreaterThanOrEqualTo(beforeTotal, "the eight-seed delivered total is no worse");
+        afterTotal.Should().BeGreaterThanOrEqualTo(beforeTotal, "the 32-seed delivered total is no worse");
     }
 
-    private static bool IsPatternLine(string line) => line.Length == 79 && line.All(c => c is >= '!' and <= '~');
+    [Fact]
+    public async Task A_two_way_transfer_on_eight_seeds_is_no_slower_each_way_and_has_no_more_expiries_than_the_old_guess()
+    {
+        for (int seed = 1; seed <= 8; seed++)
+        {
+            TwoWay before = await RunTwoWayAsync(seed, legacy: true);
+            TwoWay after = await RunTwoWayAsync(seed, legacy: false);
+            Console.WriteLine(
+                $"two-way seed {seed}: before caller {before.CallerKbitPerSecond:0.00} kbit/s, {before.CallerExpiries} T1 expiries, {before.CallerRepeated} repeats, {before.CallerPolls} polls; "
+                + $"answerer {before.AnswererKbitPerSecond:0.00} kbit/s, {before.AnswererExpiries} T1 expiries, {before.AnswererRepeated} repeats, {before.AnswererPolls} polls; "
+                + $"after caller {after.CallerKbitPerSecond:0.00} kbit/s, {after.CallerExpiries} T1 expiries, {after.CallerRepeated} repeats, {after.CallerPolls} polls; "
+                + $"answerer {after.AnswererKbitPerSecond:0.00} kbit/s, {after.AnswererExpiries} T1 expiries, {after.AnswererRepeated} repeats, {after.AnswererPolls} polls");
 
-    private static async Task<Result> RunAsync(int seed, bool legacy, bool impaired)
+            after.CallerKbitPerSecond.Should().BeGreaterThanOrEqualTo(before.CallerKbitPerSecond, $"two-way seed {seed}: the caller's way is no slower");
+            after.AnswererKbitPerSecond.Should().BeGreaterThanOrEqualTo(before.AnswererKbitPerSecond, $"two-way seed {seed}: the answerer's way is no slower");
+            after.CallerExpiries.Should().BeLessThanOrEqualTo(before.CallerExpiries, $"two-way seed {seed}: the caller has no more T1 expiries");
+            after.AnswererExpiries.Should().BeLessThanOrEqualTo(before.AnswererExpiries, $"two-way seed {seed}: the answerer has no more T1 expiries");
+        }
+    }
+
+    private static async Task<Result> RunAsync(int seed, bool legacy, bool impaired, int bytes = Bytes)
     {
         await using var bench = new Ax25Bench(noiseSeed: seed, callerSeed: 100 + seed, answererSeed: 200 + seed);
         await bench.StartAsync();
         if (impaired)
         {
             bench.NoiseFor = (side, keyup) => ReferenceEquals(side, bench.Answerer) && keyup >= 4 ? 0.1 : 0;
-        }
-
-        // The seed drives the station's own random source (the side seeds below) and a small noise, so the eight runs are not one run repeated.
-        if (!impaired)
-        {
-            bench.NoiseFor = (side, keyup) => ReferenceEquals(side, bench.Answerer) ? 0.005 : 0;
         }
 
         if (legacy)
@@ -82,7 +98,7 @@ public class LinkTunerTransferTests
 
         using var stop = new CancellationTokenSource();
         Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
-        Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", Bytes, null, stop.Token);
+        Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", bytes, null, stop.Token);
         await bench.PumpAsync(() => calling.IsCompleted, "the transfer and the link to end");
 
         (await calling).Should().Be(0, $"seed {seed}: every byte arrived");
@@ -95,6 +111,52 @@ public class LinkTunerTransferTests
         await answering;
         return new Result(kbit, expiries, repeated, polls);
     }
+
+    private static async Task<TwoWay> RunTwoWayAsync(int seed, bool legacy)
+    {
+        await using var bench = new Ax25Bench(noiseSeed: seed, callerSeed: 100 + seed, answererSeed: 200 + seed);
+        await bench.StartAsync();
+        if (legacy)
+        {
+            bench.Caller.Link.TuningOverride = OldGuess;
+            bench.Answerer.Link.TuningOverride = OldGuess;
+        }
+
+        using var stop = new CancellationTokenSource();
+        Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
+        var typed = new ScriptedReader();
+        Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", null, typed, stop.Token);
+        await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("pdn-ofdm M0XYZ-1"), "the banner");
+
+        DateTimeOffset start = bench.Clock.GetUtcNow();
+        typed.Say("SEND 2000");
+        string longLine = new string('y', 200);
+        typed.Say(longLine);
+        await bench.PumpAsync(
+            () => calling.IsCompleted || (bench.Caller.Link.Said.Count(IsPatternLine) >= 25 && bench.Caller.Link.Said.Contains(longLine)),
+            "both directions to be delivered");
+        DateTimeOffset end = bench.Clock.GetUtcNow();
+
+        calling.IsCompleted.Should().BeFalse($"two-way seed {seed}: the link held in both directions");
+        bench.Caller.Link.Said.Count(IsPatternLine).Should().BeGreaterThanOrEqualTo(25, $"two-way seed {seed}: the answerer's data arrived");
+        bench.Caller.Link.Said.Should().Contain(longLine, $"two-way seed {seed}: the caller's line was echoed back");
+
+        double elapsed = (end - start).TotalSeconds;
+        double callerKbit = (2000 + longLine.Length) * 8 / elapsed / 1000;
+        double answererKbit = ("SEND 2000\r".Length + longLine.Length + 1) * 8 / elapsed / 1000;
+        (long _, long callerRepeated) = bench.Caller.Link.CountsFor("M0XYZ-1");
+        (long _, long answererRepeated) = bench.Answerer.Link.CountsFor("G4ABC-1");
+        var result = new TwoWay(
+            callerKbit, bench.Caller.Link.TimerExpiries, callerRepeated, bench.Caller.Link.Polls,
+            answererKbit, bench.Answerer.Link.TimerExpiries, answererRepeated, bench.Answerer.Link.Polls);
+
+        stop.Cancel();
+        await answering;
+        (await calling).Should().Be(0, $"two-way seed {seed}: the disconnect was answered");
+        return result;
+    }
+
+    private static bool IsPatternLine(string line) => line.Length == 79 && line.All(c => c is >= '!' and <= '~');
 
     /// <summary>The arithmetic the tuner replaced: a guessed 2.5 s ceiling, 0.35 s overhead, T2, a 2 s channel wait, a 20-byte acknowledgement, 0.5 s decode and a 1.5 margin.</summary>
     private static Tuning OldGuess(LinkStateEvent? state)
@@ -119,6 +181,10 @@ public class LinkTunerTransferTests
     }
 
     private readonly record struct Result(double KbitPerSecond, long Expiries, long Repeated, long Polls);
+
+    private readonly record struct TwoWay(
+        double CallerKbitPerSecond, long CallerExpiries, long CallerRepeated, long CallerPolls,
+        double AnswererKbitPerSecond, long AnswererExpiries, long AnswererRepeated, long AnswererPolls);
 }
 
 /// <summary>The transfer bench runs alone: minutes of sample-clock audio and the real threads the two stations use starve the timing-sensitive station tests beside it.</summary>
