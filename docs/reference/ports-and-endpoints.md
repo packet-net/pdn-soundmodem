@@ -77,7 +77,11 @@ A known command with too short a payload is ignored the same way: TXDELAY, P, SL
 
 TXDELAY, P, SLOTTIME and TXTAIL set the channel's CSMA parameters, which every modem in the process shares, so a value sent by any host on any port applies to all of them. The values live in memory: a restart returns to the configured `txDelay` and the channel's defaults.
 
-On an `ofdm-fm` port the station decides its own channel access, so TXDELAY, P, SLOTTIME and TXTAIL are ignored there rather than changing the channel.
+On an `ofdm-fm` port the station decides its own channel access, so TXDELAY, P, SLOTTIME and TXTAIL are ignored there rather than changing the channel. The first time each is sent the journal says so once, and every later one is counted; the count is on the station page.
+
+```
+ofdm-fm: txdelay ignored, set by the modem
+```
 
 ### SETHW on ms110d
 

@@ -19,7 +19,8 @@ public interface ISubChannelPort
     /// <summary>
     /// True when the modem itself decides when, how fast and with what lead-in a frame goes out,
     /// so the KISS link and channel-access settings a host sends (TXDELAY, persistence, slot time,
-    /// TXTAIL and the link timers) do not apply to it. False for an ordinary port, and for every
+    /// TXTAIL and the link timers) do not apply to it. The KISS server warns once per setting and
+    /// counts the rest instead of changing them. False for an ordinary port, and for every
     /// <see cref="Modems.IModem"/>.
     /// </summary>
     bool ModemDriven => false;
@@ -35,4 +36,13 @@ public interface ISubChannelPort
     /// </summary>
     byte[]? UnidentifiedAdvisory(byte[] frame) => null;
 
+    /// <summary>
+    /// A KISS link or channel-access setting was sent for this port and is ignored because
+    /// <see cref="ModemDriven"/> is true. The port counts it; the KISS server calls this once per
+    /// command received, however many hosts send it. An ordinary port is never called.
+    /// </summary>
+    /// <param name="setting">The setting's name in KISS's own spelling, lower case: <c>txdelay</c>, <c>persistence</c>, <c>slottime</c> or <c>txtail</c>.</param>
+    void NoteIgnoredKissSetting(string setting)
+    {
+    }
 }

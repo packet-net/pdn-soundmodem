@@ -902,15 +902,20 @@ public sealed class WaterfallWebServer : IAsyncDisposable
     /// <param name="subChannel">The station's KISS sub-channel.</param>
     /// <param name="callsign">The callsign the station transmits as, or null when a host has not given one and it only listens.</param>
     /// <param name="peers">Every neighbour the station knows, in any order.</param>
-    public void SetOfdmState(int subChannel, string? callsign, IReadOnlyList<OfdmPeerState> peers)
+    /// <param name="ignored">KISS settings a host sent that the station ignores, by name and count; null for none.</param>
+    public void SetOfdmState(
+        int subChannel, string? callsign, IReadOnlyList<OfdmPeerState> peers,
+        IReadOnlyDictionary<string, int>? ignored = null)
     {
         ArgumentNullException.ThrowIfNull(peers);
+        ignored ??= new Dictionary<string, int>();
         byte[] message = JsonSerializer.SerializeToUtf8Bytes(
             new
             {
                 type = "ofdm",
                 sub = subChannel,
                 callsign,
+                ignored,
                 peers = peers.Select(p => new
                 {
                     address = p.Address,
