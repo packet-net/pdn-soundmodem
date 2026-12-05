@@ -573,8 +573,25 @@ internal sealed class Ax25Link : IAsyncDisposable
             {
                 Interlocked.Increment(ref _t1Expiries);
                 T1Expired?.Invoke();
+                LogTimerExpiry(session);
             }
         };
+    }
+
+    /// <summary>The T1 expiry and the retry count, with the modem's path state at that moment (packet-net/pdn-soundmodem#1016, for #1009).</summary>
+    private void LogTimerExpiry(Ax25Session session)
+    {
+        uint key = LinkAddress.FromAscii(session.Context.Remote.ToString()).Key;
+        LinkPathState? path = ViewOf(key, fromEvent: null)?.PathState;
+        string state = path switch
+        {
+            LinkPathState.Up => "up",
+            LinkPathState.BeingQueried => "being queried",
+            LinkPathState.Gone => "gone",
+            _ => "unknown",
+        };
+
+        Say($"Link to {session.Context.Remote}: T1 expiry, retry {session.Context.RC} of {LinkSettings.Retries}, path {state}");
     }
 
     /// <summary>For a test or a detail trace: every frame the stack sends or receives, in a few words.</summary>
