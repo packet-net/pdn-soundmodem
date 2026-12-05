@@ -41,7 +41,8 @@ internal static class StationFactory
     /// <summary>The rate a set of modems shares a channel at: 48000 if any of them needs it, else
     /// 12000. The one rule, for a site's start-up and for the page's check of a site.</summary>
     internal static int DspRateOf(IReadOnlyList<ModemConfig> modems) =>
-        modems.Any(m => !DaemonConfig.IsArdop(m.Mode) && ModemCatalog.DspRateFor(m.Mode) == 48000) ? 48000 : 12000;
+        modems.Any(m => DaemonConfig.IsOfdmFm(m.Mode)
+            || (!DaemonConfig.IsArdop(m.Mode) && ModemCatalog.DspRateFor(m.Mode) == 48000)) ? 48000 : 12000;
 
     internal static bool TryResolveDspRate(
         IReadOnlyList<ModemConfig> modems, StationJournal journal, out int dspRate)
@@ -49,7 +50,8 @@ internal static class StationFactory
         dspRate = 12000;
         foreach (ModemConfig unchecked_ in modems)
         {
-            if (DaemonConfig.IsArdop(unchecked_.Mode) || ModemCatalog.IsKnown(unchecked_.Mode))
+            if (DaemonConfig.IsArdop(unchecked_.Mode) || DaemonConfig.IsOfdmFm(unchecked_.Mode)
+                || ModemCatalog.IsKnown(unchecked_.Mode))
             {
                 continue;
             }
@@ -162,7 +164,7 @@ internal static class StationFactory
             int subChannel = modemConfig.SubChannel;
             string mode = modemConfig.Mode;
             double? frequency = modemConfig.Frequency;
-            if (DaemonConfig.IsArdop(mode))
+            if (DaemonConfig.IsArdop(mode) || DaemonConfig.IsOfdmFm(mode))
             {
                 // Not a demodulator: a whole virtual TNC with its own host protocol. Wired by the
                 // caller, against the same channel, as a receive tap plus a priority transmitter.
@@ -347,13 +349,19 @@ internal static class StationFactory
     /// ARDOP, which is a receive tap rather than an <c>IModem</c> and so cannot be probed at all.
     /// </summary>
     internal static IReadOnlyList<DeclaredBand> DeclaredBandsFor(IReadOnlyList<ModemConfig> modems) =>
-        [.. modems.Select(m => new DeclaredBand(
-            m.SubChannel,
-            DaemonConfig.IsArdop(m.Mode) ? "ardop" : m.Mode,
-            m.Frequency ?? (DaemonConfig.IsArdop(m.Mode) ? ArdopChannelBridge.NativeCentreHz : 0),
-            DaemonConfig.IsArdop(m.Mode)
-                ? m.Bandwidth ?? ArdopChannelBridge.WidestBandwidthHz
-                : null))];
+        [.. modems.Select(m => DaemonConfig.IsOfdmFm(m.Mode)
+            ? new DeclaredBand(m.SubChannel, "ofdm-fm", OfdmFmWidthHz(m) / 2, OfdmFmWidthHz(m))
+            : new DeclaredBand(
+                m.SubChannel,
+                DaemonConfig.IsArdop(m.Mode) ? "ardop" : m.Mode,
+                m.Frequency ?? (DaemonConfig.IsArdop(m.Mode) ? ArdopChannelBridge.NativeCentreHz : 0),
+                DaemonConfig.IsArdop(m.Mode)
+                    ? m.Bandwidth ?? ArdopChannelBridge.WidestBandwidthHz
+                    : null))];
+
+    /// <summary>How wide to draw the adaptive station's band: its cap when it has one, else the widest payload band it uses.</summary>
+    internal static double OfdmFmWidthHz(ModemConfig modem) =>
+        Math.Min(modem.OccupiedBandwidthKhz ?? 8, 8) * 1000;
 
     /// <summary>
     /// Opens the links pane on the links the station already knows about.

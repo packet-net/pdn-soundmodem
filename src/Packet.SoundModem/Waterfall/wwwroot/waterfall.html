@@ -226,6 +226,18 @@
      host that dropped its TCP session looks, from here, exactly like a quiet band. */
   .chip .host { color: #f27e7e; border-left: 1px solid var(--edge); padding-left: 7px; }
   .chip .host.on { color: #7bd88f; }
+  /* OFDM-FM: what the adaptive station knows of each neighbour. A line per link address, in the
+     station's own figures; hidden until the station reports, so other stations see nothing. */
+  #ofdm { padding: 7px 14px; background: var(--panel); border-bottom: 1px solid var(--edge); }
+  #ofdm[hidden] { display: none; }
+  #ofdm h2 { display: inline; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 0 10px 0 0; }
+  #ofdm .call { font-family: var(--mono); font-size: 11px; color: var(--ink); }
+  #ofdm .call.none { color: var(--amber); }
+  #ofdmBody { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 5px; font-family: var(--mono); font-size: 11px; }
+  #ofdm .peer { white-space: nowrap; }
+  #ofdm .peer b { color: var(--ink); font-weight: 500; }
+  #ofdm .peer span { color: var(--muted); margin-left: 7px; }
+  #ofdm .none-yet { color: var(--muted); }
 
   main { flex: 1; display: flex; min-height: 0; }
   #display { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
@@ -639,6 +651,10 @@
 <div id="about" hidden></div>
 <div id="updateNotice" hidden></div>
 <div id="chips"></div>
+<section id="ofdm" hidden>
+  <h2>OFDM-FM</h2><span id="ofdmCall" class="call"></span>
+  <div id="ofdmBody"></div>
+</section>
 
 <main>
   <div id="display">
@@ -1614,6 +1630,48 @@ async function initMixer() {
     try { localStorage.setItem(MIX_LS, given.trim()); } catch { /* private mode: this session only */ }
     initMixer();
   });
+}
+
+// OFDM-FM's neighbours, by sub-channel, from the station's own link state. The server sends a
+// snapshot on every change and again to a page that joins; nothing here is inferred from frames.
+let ofdmStates = {};
+
+function setOfdmState(msg) {
+  ofdmStates[msg.sub] = msg;
+  renderOfdm();
+}
+
+function renderOfdm() {
+  const panel = $("ofdm");
+  if (!cfg || cfg.publicMonitor) { panel.hidden = true; return; }
+  const states = Object.values(ofdmStates).filter(s => cfg.modems.some(m => m.sub === s.sub));
+  if (!states.length) { panel.hidden = true; return; }
+  panel.hidden = false;
+  const calls = [];
+  const rows = [];
+  for (const s of states) {
+    calls.push(s.callsign
+      ? `<span class="call">${esc(s.callsign)}</span>`
+      : `<span class="call none">listening, no callsign</span>`);
+    if (!s.peers.length) {
+      rows.push(`<span class="none-yet">No neighbours yet.</span>`);
+      continue;
+    }
+    for (const p of s.peers) {
+      const rate = p.rate == null ? "no rate yet" : `${kbit(p.rate)} kbit/s`;
+      const back = p.back == null ? "" : ` / ${kbit(p.back)} back`;
+      const room = p.room ? `, ${p.room} B a burst` : "";
+      const age = p.age ? `, ${p.age} s old` : "";
+      rows.push(`<span class="peer"><b>${esc(p.address)}</b>` +
+        `<span>${rate}${back}${room} (${esc(p.knowledge)}${age})</span></span>`);
+    }
+  }
+  $("ofdmCall").innerHTML = calls.join(" · ");
+  $("ofdmBody").innerHTML = rows.join("");
+}
+
+function kbit(bits) {
+  return (bits / 1000).toFixed(bits < 1000 ? 2 : 1);
 }
 
 function renderChips() {
@@ -2637,7 +2695,7 @@ function connect() {
         setReferenceStatus(cfg.reference);
         setListeners(cfg.listeners);
         syncTxTestRunning();
-        renderChips(); resizeAll(); drawRuler(); drawOverlay();
+        renderChips(); renderOfdm(); resizeAll(); drawRuler(); drawOverlay();
       } else if (msg.type === "radio") {
         setRadioStatus(msg.status);
       } else if (msg.type === "reference") {
@@ -2652,6 +2710,8 @@ function connect() {
         onTxTest(msg);
       } else if (msg.type === "hosts") {
         setHostPorts(msg);
+      } else if (msg.type === "ofdm") {
+        setOfdmState(msg);
       } else if (msg.type === "frame") {
         onFrameEvent(msg);
       } else if (msg.type === "history") {

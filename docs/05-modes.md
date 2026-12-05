@@ -143,18 +143,21 @@ A NinoTNC cannot identify itself inside the PSK modes, so it idents beside them 
 
 `modemPlugins` loads assemblies from outside the package, and the modes they bring join the list the modem accepts. You write one as `pluginId:mode`; `--modem` cannot spell it, because that flag already uses the colon. Each plugin that loads is named in the journal as `modem plugin: <id> from <path> [mode, mode]`. The keys are under [`modemPlugins`](reference/config.md#modemplugins), and the contract a plugin implements is in [docs/dev/modem-plugins.md](dev/modem-plugins.md).
 
-## ARDOP and POCSAG
+## ARDOP, POCSAG and OFDM-FM
 
-Neither is a catalogue mode, so neither appears in the tables above and neither is spelt like one.
+None of these is a catalogue mode, so none appears in the tables above and none is spelt like one.
 
 | | What you write | Where it listens | What it carries |
 |---|---|---|---|
 | ARDOP | `"mode": "ardop"` on a `modems` entry | 8515, data on 8516 | HF ARQ sessions for Pat and Winlink Express |
+| OFDM-FM, adaptive | `"mode": "ofdm-fm"` on a `modems` entry | the station's KISS port, or `"port"` on the entry | Fast data over an ordinary FM radio, between two stations running this mode; one station alone on its radio |
 | POCSAG | the top-level `paging` section | 8106 | pages you transmit to POCSAG pagers |
 
-Both take `frequency` or `rfFrequency` like a modem, and both share the channel, the carrier sense and the PTT line with the packet modems. The journal names the paging service `pocsag1200` (or 512 or 2400, by baud), which is a label and not a mode you write.
+ARDOP and POCSAG take `frequency` or `rfFrequency` like a modem, and both share the channel, the carrier sense and the PTT line with the packet modems. The OFDM-FM station refuses both: it occupies the audio band from DC upwards and runs alone on its radio. The journal names the paging service `pocsag1200` (or 512 or 2400, by baud), which is a label and not a mode you write.
 
-[06-connect-your-software.md](06-connect-your-software.md) sets up both, and [reference/ports-and-endpoints.md](reference/ports-and-endpoints.md) has the two protocols.
+The adaptive OFDM-FM station is not a catalogue mode either: it is a whole station with its own channel access, and it runs alone on its radio. Give it no callsign: the callsign comes from a host, and until one gives it the station listens and never transmits. Its one setting is [`occupiedBandwidthKhz`](reference/config.md#modems).
+
+[06-connect-your-software.md](06-connect-your-software.md) sets up ARDOP and POCSAG, and [reference/ports-and-endpoints.md](reference/ports-and-endpoints.md) has their protocols.
 
 ## Related
 

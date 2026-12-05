@@ -78,6 +78,9 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IDisposable
     /// <inheritdoc />
     public string Mode => ModeName;
 
+    /// <inheritdoc />
+    public bool ModemDriven => true;
+
     /// <summary>Datagrams heard whose protocol byte is not 0x00 (a whole AX.25 frame). They are not delivered as frames.</summary>
     public long NonAx25Datagrams => Interlocked.Read(ref _nonAx25);
 

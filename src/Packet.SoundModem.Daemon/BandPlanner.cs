@@ -167,6 +167,11 @@ internal static class BandPlanner
             return ArdopWidestHz;
         }
 
+        if (DaemonConfig.IsOfdmFm(modem.Mode))
+        {
+            return StationFactory.OfdmFmWidthHz(modem);
+        }
+
         try
         {
             // Built at the mode's own default centre: occupied width does not depend on where

@@ -1136,7 +1136,8 @@ internal sealed class ConfigApi
 
             foreach (ModemConfig modem in ModemsOf(proposed))
             {
-                if (!DaemonConfig.IsArdop(modem.Mode) && !ModemCatalog.IsKnown(modem.Mode))
+                if (!DaemonConfig.IsArdop(modem.Mode) && !DaemonConfig.IsOfdmFm(modem.Mode)
+                    && !ModemCatalog.IsKnown(modem.Mode))
                 {
                     // Named plainly, because this is the one that took the node down: a mode
                     // string with a stray character parses as perfectly good JSON.
@@ -1201,7 +1202,8 @@ internal sealed class ConfigApi
         proposed.Monitor is not null ? StationFactory.DspRateOf(proposed.Monitor.Modems) :
         // A leftover mailcast section still counts as an MS110D modem, as start-up has it.
         proposed.Mailcast is not null || ModemsOf(proposed).Any(
-            m => !DaemonConfig.IsArdop(m.Mode) && ModemCatalog.DspRateFor(m.Mode) == 48000)
+            m => DaemonConfig.IsOfdmFm(m.Mode)
+                || (!DaemonConfig.IsArdop(m.Mode) && ModemCatalog.DspRateFor(m.Mode) == 48000))
             ? 48000
             : 12000;
 

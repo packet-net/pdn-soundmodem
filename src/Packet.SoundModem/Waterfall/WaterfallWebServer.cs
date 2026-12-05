@@ -367,6 +367,23 @@ public sealed record LoggedFrame(
 public sealed record DeclaredBand(int SubChannel, string Mode, double CentreHz, double? BandwidthHz);
 
 /// <summary>
+/// What the adaptive OFDM-FM station knows of one neighbour, for the station page: the same
+/// figures as the modem's own link state, in words and units an operator reads.
+/// </summary>
+/// <param name="Address">The link address, as the host spells it.</param>
+/// <param name="Located">True when the station knows where the address lives.</param>
+/// <param name="Format">The standard format number it sends at, or null when nothing is known yet.</param>
+/// <param name="RateBitsPerSecond">What this station sends to it at, or null when nothing is known yet.</param>
+/// <param name="RecommendedBitsPerSecond">What it has been told the path back supports, or null when none has been advised.</param>
+/// <param name="DatagramRoom">The largest datagram that fits one burst to it now.</param>
+/// <param name="Knowledge">Where the figures came from: <c>report</c>, <c>estimate</c>, <c>first contact</c> or <c>none</c>.</param>
+/// <param name="AgeSeconds">How old that knowledge is, seconds.</param>
+/// <param name="Gone">True when the station has forgotten the neighbour.</param>
+public sealed record OfdmPeerState(
+    string Address, bool Located, int? Format, double? RateBitsPerSecond,
+    double? RecommendedBitsPerSecond, int DatagramRoom, string Knowledge, double AgeSeconds, bool Gone);
+
+/// <summary>
 /// One host-facing KISS port and how many hosts hold a session on it, for the page's per-modem
 /// attachment indicator.
 /// </summary>
@@ -552,6 +569,7 @@ public sealed class WaterfallWebServer : IAsyncDisposable
     private WaterfallSource? _source;
     private byte[]? _surveyMessage;
     private byte[]? _hostPortsMessage;
+    private byte[]? _ofdmMessage;
 
     /// <summary>The last <c>hosts</c> message (which KISS ports have how many programs on them), as
     /// JSON, or null before the first. For the settings page, which asks over HTTP so that it is not
@@ -869,6 +887,53 @@ public sealed class WaterfallWebServer : IAsyncDisposable
             _hostPortsMessage = message;
             // Inside the lock, as for the transmit readout: a connect and a disconnect racing
             // must not leave the page holding the older of the two snapshots.
+            Broadcast(WebSocketMessageType.Text, message);
+        }
+    }
+
+    /// <summary>
+    /// The adaptive OFDM-FM station's neighbours, for the station page: one line per link
+    /// address, with the rate each way, the room in a burst and how old the figures are.
+    /// </summary>
+    /// <remarks>
+    /// A snapshot, not a delta, sent whenever the station reports a change. The page draws it
+    /// beside the modem chips; a page that joins late is given the last one with its config.
+    /// </remarks>
+    /// <param name="subChannel">The station's KISS sub-channel.</param>
+    /// <param name="callsign">The callsign the station transmits as, or null when a host has not given one and it only listens.</param>
+    /// <param name="peers">Every neighbour the station knows, in any order.</param>
+    public void SetOfdmState(int subChannel, string? callsign, IReadOnlyList<OfdmPeerState> peers)
+    {
+        ArgumentNullException.ThrowIfNull(peers);
+        byte[] message = JsonSerializer.SerializeToUtf8Bytes(
+            new
+            {
+                type = "ofdm",
+                sub = subChannel,
+                callsign,
+                peers = peers.Select(p => new
+                {
+                    address = p.Address,
+                    located = p.Located,
+                    format = p.Format,
+                    rate = p.RateBitsPerSecond is double rate ? Math.Round(rate) : (double?)null,
+                    back = p.RecommendedBitsPerSecond is double back ? Math.Round(back) : (double?)null,
+                    room = p.DatagramRoom,
+                    knowledge = p.Knowledge,
+                    age = Math.Round(p.AgeSeconds),
+                    gone = p.Gone,
+                }),
+            },
+            Json);
+
+        lock (_stateLock)
+        {
+            if (_ofdmMessage is { } previous && previous.AsSpan().SequenceEqual(message))
+            {
+                return;
+            }
+
+            _ofdmMessage = message;
             Broadcast(WebSocketMessageType.Text, message);
         }
     }
@@ -3502,12 +3567,14 @@ public sealed class WaterfallWebServer : IAsyncDisposable
         byte[]? transmit;
         byte[]? hosts;
         byte[]? links;
+        byte[]? ofdm;
         int viewers;
         lock (_stateLock)
         {
             transmit = _transmitMessage;
             hosts = _hostPortsMessage;
             links = BuildLinksMessage();
+            ofdm = _ofdmMessage;
             lock (_clientsLock)
             {
                 _clients.Add(client);
@@ -3552,6 +3619,12 @@ public sealed class WaterfallWebServer : IAsyncDisposable
             if (hosts is not null)
             {
                 await socket.SendAsync(hosts, WebSocketMessageType.Text, true, stop.Token)
+                    .ConfigureAwait(false);
+            }
+
+            if (ofdm is not null)
+            {
+                await socket.SendAsync(ofdm, WebSocketMessageType.Text, true, stop.Token)
                     .ConfigureAwait(false);
             }
 

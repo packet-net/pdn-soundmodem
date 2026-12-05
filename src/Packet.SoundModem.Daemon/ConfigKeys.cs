@@ -257,6 +257,8 @@ internal static class ConfigKeys
         K("rfFrequency", "Radio frequency", "Hz");
         K("transmitOnlyUnderLease", "Transmit only under a lease", advanced: true);
         K("bandwidth", "Bandwidth", "Hz", advanced: true);
+        K("occupiedBandwidthKhz", "Occupied bandwidth cap", "kHz", advanced: true,
+            when: new ShownWhen(SiblingKey: "mode", SiblingIn: ["ofdm-fm"]));
         K("busyDetect", "Tell ARDOP when the channel is busy", advanced: true);
         K("identify", "Morse ident", advanced: true);
         K("maxBurstSeconds", "Longest MS110D burst", "s", advanced: true);

@@ -16,7 +16,16 @@ public interface ISubChannelPort
     /// <summary>The mode's name, as shown wherever a modem's would be.</summary>
     string Mode { get; }
 
+    /// <summary>
+    /// True when the modem itself decides when, how fast and with what lead-in a frame goes out,
+    /// so the KISS link and channel-access settings a host sends (TXDELAY, persistence, slot time,
+    /// TXTAIL and the link timers) do not apply to it. False for an ordinary port, and for every
+    /// <see cref="Modems.IModem"/>.
+    /// </summary>
+    bool ModemDriven => false;
+
     /// <summary>Sends one frame. The task completes when the frame has gone on air and faults
     /// when it was refused or dropped; the channel announces the frame accordingly.</summary>
     Task Transmit(byte[] frame);
+
 }

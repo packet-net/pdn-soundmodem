@@ -197,6 +197,9 @@ internal static class ModeLabels
         // ------------------------------------------------------------ ARDOP (not a catalogue mode)
         M("ardop", "ARDOP", "Pat, Winlink Express and other ARDOP software", "ardop");
 
+        // The adaptive station, also not a catalogue mode.
+        M("ofdm-fm", "OFDM over FM, adaptive", $"{Ofdm}; one station per radio, callsign from the host", "ofdmfm");
+
         return table;
     }
 }
