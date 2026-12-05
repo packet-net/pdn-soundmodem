@@ -44,7 +44,8 @@ public readonly record struct Tuning(int K, TimeSpan T1V);
 /// <para><b>T1V.</b> With the stack starting T1 when our burst has left, T1 has to cover the upper reply wait and the acknowledgement's own airtime at the rate back. The upper wait is the library's bound
 /// from <see cref="TransmittedEvent.TimeOutSeconds"/> to the first sample of a reply: the answer turn, the notice time without a carrier indication, the lead-in and detector frame, the ordinary access wait if the
 /// reply misses the first slot, and the neighbour's decode of the burst itself. The acknowledgement is then <see cref="AcknowledgementBytes"/> at the back rate. There is no margin on top: the upper wait is already
-/// the upper figure, and a margin would be the guess this replaces. Until the link is located and a rate is known each way it is <see cref="FirstContactT1"/>: a cold exchange holds two identifications with Morse. A
+/// the upper figure, and a margin would be the guess this replaces. The reply wait assumes the peer's stack acknowledges within about 1 s (packet.net's T2); a longer T2, such as the Linux kernel AX.25's 3 s, waits for
+/// story 2.2's measured turn-round. Until the link is located and a rate is known each way it is <see cref="FirstContactT1"/>: a cold exchange holds two identifications with Morse. A
 /// peer that is slower than this costs one poll and no more: the stack asks with a poll when T1 runs out.</para>
 /// </remarks>
 public static class LinkTuner
