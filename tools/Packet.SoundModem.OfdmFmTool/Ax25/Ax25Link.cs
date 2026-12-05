@@ -2,8 +2,10 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using Packet.Ax25;
+using Packet.Ax25.Sdl;
 using Packet.Ax25.Session;
 using M0LTE.OfdmFm;
+using SdlAx25Event = Packet.Ax25.Sdl.Ax25Event;
 using Packet.Core;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems.OfdmFmStation;
@@ -30,6 +32,13 @@ internal sealed class Ax25Link : IAsyncDisposable
     private Ax25Listener? _listener;
     private Action<Ax25Session, DataLinkSignal>? _onSignal;
     private volatile bool _closing;
+    private long _timerExpiries;
+
+    /// <summary>For a test comparing a proposed tuning with this one; null uses <see cref="LinkTuner"/>.</summary>
+    internal Func<LinkStateEvent?, Tuning>? TuningOverride { get; set; }
+
+    /// <summary>How many T1 expiries the stack has reported on either session.</summary>
+    internal long TimerExpiries => Interlocked.Read(ref _timerExpiries);
 
     /// <param name="host">The station host, already given its identity.</param>
     /// <param name="channel">The channel the host listens on.</param>
@@ -43,6 +52,9 @@ internal sealed class Ax25Link : IAsyncDisposable
         _callText = call;
         _call = Callsign.Parse(call);
         _host = host;
+
+        // Before the frame port subscribes: the port completes the frame's task, and the stack re-arms T1 in that continuation with the timer set here.
+        host.Transmitted += OnBurstTransmitted;
         _port = OfdmFmFramePort.Attach(channel, 0, host);
         Transport = new OfdmFmAx25Transport(_port, host, channel, 0, time);
         Transport.Refused += reason =>
@@ -381,6 +393,25 @@ internal sealed class Ax25Link : IAsyncDisposable
         }
     }
 
+    /// <summary>The burst that just went: its own upper reply wait is the one the stack's timer should wait for, not the last burst's in the link state.</summary>
+    private void OnBurstTransmitted(TransmittedEvent e)
+    {
+        if (TuningOverride is not null)
+        {
+            return;
+        }
+
+        if (!_linked.TryGetValue(e.Address.Key, out Ax25Session? session))
+        {
+            return;
+        }
+
+        double? backRate = _latest.TryGetValue(e.Address.Key, out LinkStateEvent known) ? known.RecommendedRateBitsPerSecond : null;
+        TimeSpan t1 = LinkTuner.Timer(e.ReplyWaitUpperSeconds, backRate);
+        session.Context.T1V = t1;
+        session.Context.Srt = t1 / 2;
+    }
+
     private LinkStateEvent? ViewOf(uint key, LinkStateEvent? fromEvent)
     {
         if (fromEvent is { } given)
@@ -410,15 +441,15 @@ internal sealed class Ax25Link : IAsyncDisposable
 
     private void Apply(Ax25Session session, uint key, LinkStateEvent? state)
     {
-        LinkView view = state is { } s ? new LinkView(s.Located, s.RateBitsPerSecond, s.RecommendedRateBitsPerSecond) : new LinkView(false, null, null);
-        Tuning tuning = LinkTuner.Compute(view);
+        Tuning tuning = TuningOverride?.Invoke(state)
+            ?? (state is { } known ? LinkTuner.Compute(known) : LinkTuner.Compute(new LinkView(false, null, null, 0, null, null)));
         session.Context.K = tuning.K;
         session.Context.T1V = tuning.T1V;
         session.Context.Srt = tuning.T1V / 2;
         if (!_applied.TryGetValue(key, out Tuning before) || before != tuning)
         {
             _applied[key] = tuning;
-            Say($"Link to {session.Context.Remote}: window {tuning.K}, acknowledgement timer {tuning.T1V.TotalSeconds.ToString("0", CultureInfo.InvariantCulture)} s");
+            Say($"Link to {session.Context.Remote}: window {tuning.K}, acknowledgement timer {tuning.T1V.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s");
         }
     }
 
@@ -435,11 +466,22 @@ internal sealed class Ax25Link : IAsyncDisposable
         }
 
         _host.LinkState -= OnLinkState;
+        _host.Transmitted -= OnBurstTransmitted;
         await Transport.DisposeAsync().ConfigureAwait(false);
         _port.Dispose();
     }
 
-    private void Configure(Ax25Session session) => session.DataLinkSignalEmitted += (_, signal) => _onSignal?.Invoke(session, signal);
+    private void Configure(Ax25Session session)
+    {
+        session.DataLinkSignalEmitted += (_, signal) => _onSignal?.Invoke(session, signal);
+        session.TransitionFired += (_, transition) =>
+        {
+            if (transition.On == SdlAx25Event.T1Expiry)
+            {
+                Interlocked.Increment(ref _timerExpiries);
+            }
+        };
+    }
 
     /// <summary>For a test or a detail trace: every frame the stack sends or receives, in a few words.</summary>
     internal Action<string>? FrameTrace { get; set; }
