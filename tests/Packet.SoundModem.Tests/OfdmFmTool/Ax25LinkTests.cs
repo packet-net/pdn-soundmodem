@@ -287,11 +287,13 @@ public class Ax25LinkTests
         await bench.PumpAsync(() => Count(callerSent, Ax25FrameType.Sabme) + Count(callerSent, Ax25FrameType.Sabm) >= 1, "the first SABM");
         DateTimeOffset stopped = bench.Clock.GetUtcNow();
         await callerStop.CancelAsync();
-        await bench.PumpAsync(() => calling.IsCompleted, "the call to give up");
+
+        // The stop is a signal, not something the stack has to be pumped to see: the call returns 1 as soon as the token is cancelled, so the task itself is the thing to wait on, and the clock must not have moved.
+        await Eventually.SignalAsync(calling, "the call to give up");
 
         (await calling).Should().Be(1);
         bench.Caller.Link.Said.Should().Contain("Could not connect to M9ZZZ-1: stopped");
-        (bench.Clock.GetUtcNow() - stopped).Should().BeLessThan(TimeSpan.FromSeconds(5), "it is not waited out");
+        (bench.Clock.GetUtcNow() - stopped).Should().Be(TimeSpan.Zero, "it is not waited out");
     }
 
     [Fact]
