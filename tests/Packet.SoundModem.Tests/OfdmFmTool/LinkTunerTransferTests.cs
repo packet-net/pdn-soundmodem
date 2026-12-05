@@ -1,0 +1,101 @@
+using AwesomeAssertions;
+using M0LTE.OfdmFm;
+using Packet.SoundModem.Modems.OfdmFmStation;
+using Packet.SoundModem.Tests.Modems.OfdmFmStation;
+
+namespace Packet.SoundModem.Tests.OfdmFmTool;
+
+/// <summary>
+/// The tool's simulated AX.25 transfers on eight fixed seeds, with the tuner using the modem's burst room and reply wait against the arithmetic it replaced. The seeds are the same on both sides of
+/// each comparison and none is chosen: every seed is reported. The clean run is the test that no timer expires before a reply; the stepped run is the test that a worse path costs nothing.
+/// </summary>
+public class LinkTunerTransferTests
+{
+    private const int Bytes = 20000;
+
+    [Fact]
+    public async Task A_clean_transfer_on_eight_seeds_never_expires_before_a_reply_and_is_no_slower()
+    {
+        for (int seed = 1; seed <= 8; seed++)
+        {
+            Result before = await RunAsync(seed, legacy: true, impaired: false);
+            Result after = await RunAsync(seed, legacy: false, impaired: false);
+            Console.WriteLine(
+                $"clean seed {seed}: before {before.KbitPerSecond:0.00} kbit/s, {before.Expiries} T1 expiries, {before.Repeated} sent twice; "
+                + $"after {after.KbitPerSecond:0.00} kbit/s, {after.Expiries} T1 expiries, {after.Repeated} sent twice");
+
+            after.KbitPerSecond.Should().BeGreaterThanOrEqualTo(before.KbitPerSecond, $"clean seed {seed} delivers at least what the old guess did");
+            after.Expiries.Should().Be(0, $"clean seed {seed}: no timer expires before the reply it waits for");
+            after.Repeated.Should().Be(0, $"clean seed {seed}: nothing is sent twice");
+        }
+    }
+
+    [Fact]
+    public async Task A_path_that_steps_down_on_eight_seeds_is_no_slower_and_sends_no_more_than_the_old_guess()
+    {
+        for (int seed = 1; seed <= 8; seed++)
+        {
+            Result before = await RunAsync(seed, legacy: true, impaired: true);
+            Result after = await RunAsync(seed, legacy: false, impaired: true);
+            Console.WriteLine(
+                $"stepped seed {seed}: before {before.KbitPerSecond:0.00} kbit/s, {before.Expiries} T1 expiries, {before.Repeated} sent twice; "
+                + $"after {after.KbitPerSecond:0.00} kbit/s, {after.Expiries} T1 expiries, {after.Repeated} sent twice");
+
+            after.KbitPerSecond.Should().BeGreaterThanOrEqualTo(before.KbitPerSecond, $"stepped seed {seed} delivers at least what the old guess did");
+            after.Repeated.Should().BeLessThanOrEqualTo(before.Repeated, $"stepped seed {seed} sends no more frames twice than the old guess did");
+            after.Expiries.Should().BeLessThanOrEqualTo(before.Expiries + 1, $"stepped seed {seed} has no expiry beyond the one a lost burst can cost");
+        }
+    }
+
+    private static async Task<Result> RunAsync(int seed, bool legacy, bool impaired)
+    {
+        await using var bench = new Ax25Bench(noiseSeed: seed);
+        await bench.StartAsync();
+        if (impaired)
+        {
+            bench.NoiseFor = (side, keyup) => ReferenceEquals(side, bench.Answerer) && keyup >= 4 ? 0.1 : 0;
+        }
+
+        if (legacy)
+        {
+            bench.Caller.Link.TuningOverride = OldGuess;
+        }
+
+        using var stop = new CancellationTokenSource();
+        Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
+        Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", Bytes, null, stop.Token);
+        await bench.PumpAsync(() => calling.IsCompleted, "the transfer and the link to end");
+
+        (await calling).Should().Be(0, $"seed {seed}: every byte arrived");
+        string result = bench.Caller.Link.Said.Single(line => line.StartsWith("Received ", StringComparison.Ordinal));
+        double kbit = double.Parse(result.Split(" kbit/s")[0].Split(", ")[^1], System.Globalization.CultureInfo.InvariantCulture);
+        (long _, long repeated) = bench.Caller.Link.CountsFor("M0XYZ-1");
+        stop.Cancel();
+        await answering;
+        return new Result(kbit, bench.Caller.Link.TimerExpiries, repeated);
+    }
+
+    /// <summary>The arithmetic the tuner replaced: a guessed 2.5 s ceiling, 0.35 s overhead, T2, a 2 s channel wait, a 20-byte acknowledgement, 0.5 s decode and a 1.5 margin.</summary>
+    private static Tuning OldGuess(LinkStateEvent? state)
+    {
+        if (state is not { Located: true } known
+            || known.RateBitsPerSecond is not { } outRate
+            || known.RecommendedRateBitsPerSecond is not { } backRate
+            || outRate <= 0
+            || backRate <= 0)
+        {
+            return new Tuning(1, LinkTuner.FirstContactT1);
+        }
+
+        const int frameBytes = 282;
+        double burstBytes = outRate * (2.5 - 0.35) / 8;
+        int k = Math.Clamp((int)(burstBytes / frameBytes), 1, LinkTuner.MostFrames);
+        TimeSpan peerBurst = TimeSpan.FromSeconds(Math.Max(2.5, (frameBytes * 8 / backRate) + 0.35));
+        TimeSpan acknowledgement = TimeSpan.FromSeconds((20 * 8 / backRate) + 0.35);
+        TimeSpan answer = TimeSpan.FromSeconds(1) + TimeSpan.FromSeconds(2) + peerBurst + acknowledgement + TimeSpan.FromSeconds(0.5);
+        TimeSpan t1 = TimeSpan.FromSeconds(Math.Ceiling(answer.TotalSeconds * 1.5));
+        return new Tuning(k, t1 < TimeSpan.FromSeconds(6) ? TimeSpan.FromSeconds(6) : t1);
+    }
+
+    private readonly record struct Result(double KbitPerSecond, long Expiries, long Repeated);
+}

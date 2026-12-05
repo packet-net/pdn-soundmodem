@@ -62,7 +62,7 @@ sudo apt install --only-upgrade pdn-ofdm
 
 - `answer` accepts AX.25 connections to `--call`. It sends a one-line banner, echoes each line, sends `n` bytes of a printable pattern on `SEND n`, reports its frame counts on `STATS` and disconnects on `BYE`. With `--once` it releases everything and exits 0 after the first session has ended, however it ended.
 - `call` connects to a callsign and is interactive: each line typed is sent, each line received is printed. With `--get BYTES` it asks for that many bytes, times them from the request to the last byte, prints the throughput and how many frames the other side sent again, and disconnects.
-  The link is modulo 128 (SABME; the stack falls back for a peer that cannot), 256 bytes a frame. Its window and acknowledgement timer follow what the modem says about the link: one frame and 30 s until the peer is located and a rate is known each way, then as many frames as one burst carries at the rate out (at most 32) and a timer worked out from the answer's parts (at least 6 s). Delay 1 s, idle poll 120 s, 10 retries. `--get` also prints the modem's rate each way.
+  The link is modulo 128 (SABME; the stack falls back for a peer that cannot), 256 bytes a frame. Its window and acknowledgement timer follow what the modem says about the link: one frame and 30 s until the peer is located and a rate is known each way, then the frames one burst's room carries at the rate out (at most 32) and the modem's upper reply wait plus the acknowledgement's airtime at the rate back. Delay 1 s, idle poll 120 s, 10 retries. `--get` also prints the modem's rate each way.
 
 ## Output
 
