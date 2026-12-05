@@ -97,6 +97,9 @@ public sealed class OfdmFmStationHostOptions
 
     /// <summary>A test's hook: where the continuation that posts a finished transmission's signal runs, so that a test can choose when it runs. Null: the thread pool.</summary>
     internal TaskScheduler? SignalScheduler { get; init; }
+
+    /// <summary>A test's hook: the longest key-up, seconds. Null: 30, the daemon's bound.</summary>
+    internal double? MaxKeyUpSecondsOverride { get; init; }
 }
 
 /// <summary>
@@ -165,12 +168,21 @@ public sealed class OfdmFmStationHost : IDisposable
     private volatile bool _stopping;
     private volatile bool _disposed;
     private long _audioLost;
+    private readonly double _maxKeyUpSeconds;
+    private bool _keyUpRefusing;
 
     // The identification's Morse: its own transmission, after an identification, at most once an hour. Touched under the lock.
     private const int MaxLeadMilliseconds = 300;
 
     /// <summary>The longest Morse key-up the host will send, seconds: under the tool's 30 s stuck-keyup guard, so a slow speed is refused rather than keying a header the transmitter treats as stalled.</summary>
     private const double MaxMorseSeconds = 25.5;
+
+    /// <summary>
+    /// No single key-up may last longer than this, seconds. The station's longest burst is 11.5 s and the Morse is under 25.5 s, so this only ever catches a fault;
+    /// it is the audio layer's bound on a runaway transmission, beside the radio's own time-out timer.
+    /// </summary>
+    private const double MaxKeyupSeconds = 30.0;
+
     private readonly int _leadInMilliseconds;
     private readonly TimeSpan _identificationInterval;
     private readonly TimeSpan _morseInterval;
@@ -220,6 +232,8 @@ public sealed class OfdmFmStationHost : IDisposable
         }
 
         _leadInMilliseconds = options.LeadInMilliseconds;
+        _maxKeyUpSeconds = options.MaxKeyUpSecondsOverride ?? MaxKeyupSeconds;
+
         _identificationInterval = options.IdentificationInterval;
         _morseInterval = options.MorseIdentificationInterval;
         _morseTone = options.MorseToneHz;
@@ -349,7 +363,10 @@ public sealed class OfdmFmStationHost : IDisposable
     /// </summary>
     public event Action<DateTimeOffset>? IdentificationStarted;
 
-    /// <summary>A line for the operator, raised once: the channel cannot transmit and every request will be refused. Same rules as <see cref="Received"/>.</summary>
+    /// <summary>
+    /// A line for the operator, raised once per cause: the channel cannot transmit and every request will be refused, or the transmitter duty limit has
+    /// refused a burst. Same rules as <see cref="Received"/>.
+    /// </summary>
     public event Action<string>? Notice;
 
     /// <summary>
@@ -655,6 +672,13 @@ public sealed class OfdmFmStationHost : IDisposable
             return;
         }
 
+        // The Morse is keyed time like any burst: checked here, under the lock, against the same
+        // key-up bound, and its lead-in and tail count.
+        if (!KeyUpAllowed(_morse.Length + KeyupOverheadSamples))
+        {
+            return;
+        }
+
         Volatile.Write(ref _morseDue, 1);
     }
 
@@ -679,7 +703,10 @@ public sealed class OfdmFmStationHost : IDisposable
             txDelay => RenderMorse(tone, txDelay),
             rejected: _ => Volatile.Write(ref _morsePending, 0),
             source: this,
-            started: _ => Volatile.Write(ref onAir, 1));
+            started: _ =>
+            {
+                Volatile.Write(ref onAir, 1);
+            });
         _ = sent.ContinueWith(
             finished =>
             {
@@ -768,12 +795,27 @@ public sealed class OfdmFmStationHost : IDisposable
     /// <summary>Hands the outstanding request to the channel once the count has reached its earliest sample, or refuses it to the station while the transmit lease excludes this host.</summary>
     private void HandOver()
     {
-        while (_book.TakeDue(out long id))
+        while (_book.DueNow(out long id))
         {
             if (!_requests.TryGetValue(id, out Outstanding? request))
             {
+                _book.TakeDue(out _);
                 continue;
             }
+
+            // The duty limit is the audio layer's (design goals 24 and the plan's open note): a burst that would take this station over half of the last ten
+            // minutes, or one longer than the key-up bound, is refused back to the station the way the transmit lease is, so it re-offers by its own rules. Nothing
+            // is left parked in the channel.
+            int keyUp = request.SamplesLength + KeyupOverheadSamples;
+            if (!KeyUpAllowed(keyUp))
+            {
+                _book.TakeDue(out id);
+                _requests.Remove(id);
+                _station.TransmitRefused(id);
+                continue;
+            }
+
+            _book.TakeDue(out id);
 
             if (!_channel.TransmitLease.Admits(this))
             {
@@ -785,6 +827,39 @@ public sealed class OfdmFmStationHost : IDisposable
 
             Enqueue(id, request);
         }
+    }
+
+    private int LeadInSamples => (int)Math.Round(Math.Clamp(_leadInMilliseconds, 0, MaxLeadMilliseconds) / 1000.0 * _channel.SampleRate);
+
+    /// <summary>The lead-in and the channel's tail, samples: both are keyed time and count towards the key-up bound and the duty.</summary>
+    private int KeyupOverheadSamples =>
+        LeadInSamples + (int)Math.Round(_channel.Csma.TxTailMilliseconds / 1000.0 * _channel.SampleRate);
+
+    /// <summary>
+    /// Whether a key-up may start now: it must fit the key-up bound, which includes the host's
+    /// lead-in and the channel's tail. One line when the bound refuses, one when sending resumes.
+    /// </summary>
+    private bool KeyUpAllowed(int samples)
+    {
+        if (samples > _maxKeyUpSeconds * _channel.SampleRate)
+        {
+            if (!_keyUpRefusing)
+            {
+                _keyUpRefusing = true;
+                Notice?.Invoke(
+                    $"transmit duty limit: burst refused, over the {_maxKeyUpSeconds:0.##} s key-up bound");
+            }
+
+            return false;
+        }
+
+        if (_keyUpRefusing)
+        {
+            _keyUpRefusing = false;
+            Notice?.Invoke("transmit duty limit: clear, sending again");
+        }
+
+        return true;
     }
 
     // Apart from HandOver so that the closures are made only when a request really goes: a closure over a variable of the loop's scope is allocated each time the scope is entered, and this runs on every block.
@@ -895,6 +970,9 @@ public sealed class OfdmFmStationHost : IDisposable
     private sealed class Outstanding(ReadOnlyMemory<float> samples, long earliest)
     {
         public long Earliest { get; } = earliest;
+
+        /// <summary>The station's rendered samples, before the host's lead-in.</summary>
+        public int SamplesLength { get; } = samples.Length;
 
         /// <summary>Set when the request is handed to the channel.</summary>
         public CancellationTokenSource? Cancellation { get; set; }

@@ -155,7 +155,7 @@ None of these is a catalogue mode, so none appears in the tables above and none 
 
 ARDOP and POCSAG take `frequency` or `rfFrequency` like a modem, and both share the channel, the carrier sense and the PTT line with the packet modems. The OFDM-FM station refuses both: it occupies the audio band from DC upwards and runs alone on its radio. The journal names the paging service `pocsag1200` (or 512 or 2400, by baud), which is a label and not a mode you write.
 
-The adaptive OFDM-FM station is not a catalogue mode either: it is a whole station with its own channel access, and it runs alone on its radio. Give it no callsign: the callsign comes from a host, and until one gives it the station listens and never transmits. Its one setting is [`occupiedBandwidthKhz`](reference/config.md#modems).
+The adaptive OFDM-FM station is not a catalogue mode either: it is a whole station with its own channel access, and it runs alone on its radio. Give it no callsign: the callsign comes from a host, and until one gives it the station listens and never transmits. Its one setting is [`occupiedBandwidthKhz`](reference/config.md#modems). It will not key for longer than 30 seconds in one burst: a burst that would exceed that is refused back to the station, which offers it again by its own rules.
 
 [06-connect-your-software.md](06-connect-your-software.md) sets up ARDOP and POCSAG, and [reference/ports-and-endpoints.md](reference/ports-and-endpoints.md) has their protocols.
 
