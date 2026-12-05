@@ -123,6 +123,7 @@ public class Ax25BracketProofTests
     public async Task The_bracket_is_compared_with_the_channel_hold_at_each_decode_delay(int delayIndex, bool sharedCarrier)
     {
         Assert.SkipWhen(!Gated, "set SM_BRACKET_GATE=1: the seeded bracket proof for story 2.1a");
+        Assert.SkipWhen(sharedCarrier && Environment.GetEnvironmentVariable("SM_BRACKET_ONLY") == "deaf", "SM_BRACKET_ONLY=deaf: only the rows without the shared carrier");
         var delay = Delays[delayIndex];
         foreach (TimerHoldPolicy policy in new[] { TimerHoldPolicy.ChannelBusy, TimerHoldPolicy.Bracket })
         {
