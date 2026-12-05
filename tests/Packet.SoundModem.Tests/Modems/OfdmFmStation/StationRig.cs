@@ -45,6 +45,9 @@ internal sealed class StationAir(SoundModemChannel channel, VirtualAir.Clock clo
     private int _failAttempt;
     private volatile bool _keyed;
     private volatile bool _overlapped;
+    private int _overlaps;
+    private long _keyedSamples;
+    private long _lastKeyupSamples;
 
     /// <summary>Where a block of what this radio radiates goes (the far station's receiver). Null: nowhere. Set before the first keyup.</summary>
     public Action<ReadOnlySpan<float>>? Radiated { get; set; }
@@ -71,6 +74,15 @@ internal sealed class StationAir(SoundModemChannel channel, VirtualAir.Clock clo
     /// each channel hears is the thread scheduler's choice and the run cannot be reproduced. <see cref="StationRig.PumpAsync(Func{bool}, string, StationRig[])"/> fails on it rather than carry on.
     /// </summary>
     public bool Overlapped => _overlapped;
+
+    /// <summary>How many times this radio keyed while another on its timeline was keyed: the collisions it caused.</summary>
+    public int Overlaps => Volatile.Read(ref _overlaps);
+
+    /// <summary>
+    /// The length in samples of the burst this radio is sending, or of the last it sent once it has unkeyed. A far receiver decodes a burst at the end of its audio, which can be the block after the keyup ended.
+    /// Read without the host's lock, so a receiver may ask it from inside its own.
+    /// </summary>
+    public long KeyedSamples => _keyed ? Volatile.Read(ref _keyedSamples) : Volatile.Read(ref _lastKeyupSamples);
 
     /// <summary>How many times the PTT was taken down, counting the ones that threw.</summary>
     public int KeyAttempts => Volatile.Read(ref _keys);
@@ -109,10 +121,12 @@ internal sealed class StationAir(SoundModemChannel channel, VirtualAir.Clock clo
 
         _startCount = count();
         _audio = [];
+        Volatile.Write(ref _keyedSamples, 0);
         _keyed = true;
         if (Interlocked.Increment(ref KeyedOn.GetValue(Timeline, _ => new()).Value) > 1)
         {
             _overlapped = true;
+            Interlocked.Increment(ref _overlaps);
         }
 
         OnKey?.Invoke();
@@ -128,6 +142,7 @@ internal sealed class StationAir(SoundModemChannel channel, VirtualAir.Clock clo
         lock (Timeline)
         {
             _audio.AddRange(samples.ToArray());
+            Volatile.Write(ref _keyedSamples, _audio.Count);
             clock.Elapse(TimeSpan.FromTicks(samples.Length * TimeSpan.TicksPerSecond / SampleRate));
             for (int at = 0; at < samples.Length; at += Block)
             {
@@ -151,6 +166,7 @@ internal sealed class StationAir(SoundModemChannel channel, VirtualAir.Clock clo
         }
 
         Interlocked.Decrement(ref KeyedOn.GetValue(Timeline, _ => new()).Value);
+        Volatile.Write(ref _lastKeyupSamples, Volatile.Read(ref _keyedSamples));
         _keyed = false;
     }
 }
@@ -177,7 +193,7 @@ internal sealed class StationRig : IAsyncDisposable
         Action<bool?>? afterExternalBusy = null, Func<IStationClockInput, IStationClockInput>? clockInput = null, OfdmFmStationHostOptions? morse = null,
         TaskScheduler? signalScheduler = null, bool cold = false, TimeSpan? identifiedAgo = null, TimeSpan? startAt = null, DateTimeOffset? identifiedAt = null,
         double burstLevelDb = 0, double? occupiedBandwidthKhz = null, TimeSpan? identificationInterval = null, TimeSpan? morseInterval = null, TimeSpan? morseAgo = null,
-        double? maxKeyUpSeconds = null, int decodeDelaySamples = 0)
+        double? maxKeyUpSeconds = null, int decodeDelaySamples = 0, Func<int>? decodeDelaySource = null, Action<ReceivedEvent>? decoded = null, int channelSeed = 3)
     {
         Clock = new VirtualAir.Clock();
         if (startAt is { } later)
@@ -185,11 +201,11 @@ internal sealed class StationRig : IAsyncDisposable
             Clock.Elapse(later);
         }
 
-        Channel = new SoundModemChannel(48000, Clock, randomSeed: 3, channelBusySource: radio, audioFallback: audioFallback);
+        Channel = new SoundModemChannel(48000, Clock, randomSeed: channelSeed, channelBusySource: radio, audioFallback: audioFallback);
         Channel.Csma.Persistence = 255;
         Channel.Csma.TxDelayMilliseconds = txDelayMilliseconds;
         Channel.Csma.TxTailMilliseconds = txTailMilliseconds;
-        Host = new OfdmFmStationHost(Channel, new Random(seed), new OfdmFmStationHostOptions { RunJobsInline = true, SubChannel = subChannel, LeadInMilliseconds = leadInMilliseconds, AfterExternalBusy = afterExternalBusy, ClockInputWrapper = clockInput, MorseToneHz = morse?.MorseToneHz ?? 1500, MorseWordsPerMinute = morse?.MorseWordsPerMinute ?? 20, MorseAmplitude = morse?.MorseAmplitude ?? 0.8, BurstLevelDb = burstLevelDb, SignalScheduler = signalScheduler, TimeProvider = Clock, LastIdentification = identifiedAt ?? (identifiedAgo is { } ago ? Clock.GetUtcNow() - ago : cold ? null : Clock.GetUtcNow()), OccupiedBandwidthKhz = occupiedBandwidthKhz, IdentificationInterval = identificationInterval ?? OfdmFmStationHostOptions.DefaultIdentificationInterval, MorseIdentificationInterval = morseInterval ?? OfdmFmStationHostOptions.DefaultMorseIdentificationInterval, LastMorseIdentification = morseAgo is { } m ? Clock.GetUtcNow() - m : null, MaxKeyUpSecondsOverride = maxKeyUpSeconds, DecodeDelaySamples = decodeDelaySamples });
+        Host = new OfdmFmStationHost(Channel, new Random(seed), new OfdmFmStationHostOptions { RunJobsInline = true, SubChannel = subChannel, LeadInMilliseconds = leadInMilliseconds, AfterExternalBusy = afterExternalBusy, ClockInputWrapper = clockInput, MorseToneHz = morse?.MorseToneHz ?? 1500, MorseWordsPerMinute = morse?.MorseWordsPerMinute ?? 20, MorseAmplitude = morse?.MorseAmplitude ?? 0.8, BurstLevelDb = burstLevelDb, SignalScheduler = signalScheduler, TimeProvider = Clock, LastIdentification = identifiedAt ?? (identifiedAgo is { } ago ? Clock.GetUtcNow() - ago : cold ? null : Clock.GetUtcNow()), OccupiedBandwidthKhz = occupiedBandwidthKhz, IdentificationInterval = identificationInterval ?? OfdmFmStationHostOptions.DefaultIdentificationInterval, MorseIdentificationInterval = morseInterval ?? OfdmFmStationHostOptions.DefaultMorseIdentificationInterval, LastMorseIdentification = morseAgo is { } m ? Clock.GetUtcNow() - m : null, MaxKeyUpSecondsOverride = maxKeyUpSeconds, DecodeDelaySamples = decodeDelaySamples, DecodeDelaySource = decodeDelaySource, Decoded = decoded });
         Air = new StationAir(Channel, Clock, () => Host.SampleCount) { BlockAtKey = blockAtKey };
         Channel.KeyupEnded += KeyupEnded;
         Channel.TransmitRejected += (_, _, _) => KeyupEnded();

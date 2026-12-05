@@ -44,6 +44,9 @@ internal sealed class Ax25Link : IAsyncDisposable
         _callText = call;
         _call = Callsign.Parse(call);
         _host = host;
+
+        // Before the port's own handler, so that the retry time of a burst is set before the report of that burst can complete the send the stack is awaiting, and a T1 armed on that completion reads it.
+        host.Transmitted += OnTransmitted;
         _port = OfdmFmFramePort.Attach(channel, 0, host);
         Transport = new OfdmFmAx25Transport(_port, host, channel, 0, time);
         Transport.Refused += reason =>
@@ -221,6 +224,7 @@ internal sealed class Ax25Link : IAsyncDisposable
                     if (measurement.GotAllBytes && !askedStats)
                     {
                         askedStats = true;
+                        AllBytesDelivered?.Invoke();
                         Send("STATS\r");
                     }
 
@@ -435,6 +439,25 @@ internal sealed class Ax25Link : IAsyncDisposable
     /// <summary>For the bracket proof: do not let LinkTuner set T1V; the bench sets it from each TransmittedEvent's upper reply wait.</summary>
     internal bool T1FromReplyWait { get; set; }
 
+    /// <summary>Raised for each burst the station reports transmitted, after the retry time has been set from it. For the bracket proof.</summary>
+    internal event Action<TransmittedEvent>? BurstTransmitted;
+
+    /// <summary>Raised once, on the stack's thread, when the last byte of a measured transfer has been handed to the application. For the bracket proof.</summary>
+    internal event Action? AllBytesDelivered;
+
+    /// <summary>Raised for each frame the stack sends (true) or receives (false), with the parsed frame. For the bracket proof.</summary>
+    internal event Action<bool, Ax25Frame>? FrameObserved;
+
+    private void OnTransmitted(TransmittedEvent e)
+    {
+        if (T1FromReplyWait)
+        {
+            SetT1FromReplyWait(e);
+        }
+
+        BurstTransmitted?.Invoke(e);
+    }
+
     /// <summary>For the bracket proof: gives the session to the peer the retry time the library says this burst's reply should take.</summary>
     internal void SetT1FromReplyWait(TransmittedEvent e)
     {
@@ -461,6 +484,7 @@ internal sealed class Ax25Link : IAsyncDisposable
         }
 
         _host.LinkState -= OnLinkState;
+        _host.Transmitted -= OnTransmitted;
         await Transport.DisposeAsync().ConfigureAwait(false);
         _port.Dispose();
     }
@@ -483,6 +507,7 @@ internal sealed class Ax25Link : IAsyncDisposable
 
     private void OnFrameTraced(object? sender, Ax25FrameEventArgs e)
     {
+        FrameObserved?.Invoke(e.Direction == FrameDirection.Transmitted, e.Frame);
         FrameTrace?.Invoke($"{(e.Direction == FrameDirection.Transmitted ? "tx" : "rx")} {e.Frame.FrameType} {e.Frame.Source.Callsign}>{e.Frame.Destination.Callsign} ns={e.Frame.Ns} nr={e.Frame.Nr} pf={e.Frame.PollFinal} cmd={e.Frame.IsCommand} info={e.Frame.Info.Length}");
         if (e.Direction == FrameDirection.Transmitted && e.Frame.FrameType == Ax25FrameType.I)
         {

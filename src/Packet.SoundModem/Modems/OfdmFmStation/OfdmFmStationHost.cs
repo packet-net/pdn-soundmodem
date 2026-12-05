@@ -95,6 +95,12 @@ public sealed class OfdmFmStationHostOptions
     /// </summary>
     internal int DecodeDelaySamples { get; init; }
 
+    /// <summary>A test's hook: asked for the delay, in samples, of each burst's hand-up when it is raised, so that the delay can follow the burst's airtime. When set it replaces <see cref="DecodeDelaySamples"/>.</summary>
+    internal Func<int>? DecodeDelaySource { get; init; }
+
+    /// <summary>A test's hook: called with each datagram as soon as the station has decoded it, before any modelled decode delay. Called inside the host's lock: return promptly and do not call the host.</summary>
+    internal Action<ReceivedEvent>? Decoded { get; init; }
+
     /// <summary>A test's hook: wraps what the host gives the station's clock, so that a test can see every push, skip and transmit start and end the station was told.</summary>
     internal Func<IStationClockInput, IStationClockInput>? ClockInputWrapper { get; init; }
 
@@ -163,6 +169,8 @@ public sealed class OfdmFmStationHost : IDisposable
     private readonly Thread[] _workers;
     private readonly Action? _beforeJob;
     private readonly int _decodeDelaySamples;
+    private readonly Func<int>? _decodeDelaySource;
+    private readonly Action<ReceivedEvent>? _decoded;
     private readonly Queue<DelayedEvent> _delayed = new();
     private readonly Action<bool?>? _afterExternalBusy;
     private readonly IChannelBusySource? _radio;
@@ -256,6 +264,8 @@ public sealed class OfdmFmStationHost : IDisposable
         _channel = channel;
         _beforeJob = options.BeforeJob;
         _decodeDelaySamples = options.DecodeDelaySamples;
+        _decodeDelaySource = options.DecodeDelaySource;
+        _decoded = options.Decoded;
         _afterExternalBusy = options.AfterExternalBusy;
         _signalScheduler = options.SignalScheduler ?? TaskScheduler.Default;
         _time = options.TimeProvider ?? TimeProvider.System;
@@ -1037,13 +1047,15 @@ public sealed class OfdmFmStationHost : IDisposable
             return;
         }
 
-        if (_decodeDelaySamples <= 0)
+        _decoded?.Invoke(e);
+        int delay = _decodeDelaySource?.Invoke() ?? _decodeDelaySamples;
+        if (delay <= 0)
         {
             Received?.Invoke(e);
             return;
         }
 
-        _delayed.Enqueue(new DelayedEvent(_station.SampleCount + _decodeDelaySamples, e with { Datagram = e.Datagram.ToArray() }, null));
+        _delayed.Enqueue(new DelayedEvent(_station.SampleCount + delay, e with { Datagram = e.Datagram.ToArray() }, null));
     }
 
     private void OnBurstFinished(BurstFinishedEvent e)
@@ -1053,13 +1065,14 @@ public sealed class OfdmFmStationHost : IDisposable
             return;
         }
 
-        if (_decodeDelaySamples <= 0)
+        int delay = _decodeDelaySource?.Invoke() ?? _decodeDelaySamples;
+        if (delay <= 0)
         {
             BurstFinished?.Invoke(e);
             return;
         }
 
-        _delayed.Enqueue(new DelayedEvent(_station.SampleCount + _decodeDelaySamples, null, e));
+        _delayed.Enqueue(new DelayedEvent(_station.SampleCount + delay, null, e));
     }
 
     /// <summary>Raises the datagrams and closes whose modelled decode has finished, in the order they were queued.</summary>

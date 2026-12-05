@@ -1,3 +1,4 @@
+using System.Globalization;
 using AwesomeAssertions;
 using M0LTE.OfdmFm;
 using Microsoft.Extensions.Time.Testing;
@@ -8,6 +9,31 @@ using Packet.SoundModem.OfdmFmTool.Ax25;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;
+
+/// <summary>How a station's stack clock is held against the channel and the bracket.</summary>
+internal enum TimerHoldPolicy
+{
+    /// <summary>The stack clock always advances.</summary>
+    None,
+
+    /// <summary>The stack clock stops while this station's channel is busy: the PH-BUSY timer hold on carrier sense alone.</summary>
+    ChannelBusy,
+
+    /// <summary>The stack clock stops while this station's channel is busy or a burst it heard is still being decoded (its own Receiving to BurstFinished).</summary>
+    Bracket,
+}
+
+/// <summary>What one transfer measured. The counts are the bench's own, taken independently of the policy that held the clocks.</summary>
+/// <param name="Completed">Every byte arrived, undamaged, and no collision ended the run.</param>
+/// <param name="Collisions">Overlapping key-ups seen. A run that saw one is ended there: the collision is counted and recovery from it is not simulated.</param>
+/// <param name="T1Expiries">T1 expiries at either stack.</param>
+/// <param name="WrongT1Expiries">T1 expiries when the peer had already decoded the frame T1 was timing.</param>
+/// <param name="Retransmissions">I frames sent again.</param>
+/// <param name="UnnecessaryRetransmissions">I frames sent again after the peer had already decoded the earlier copy.</param>
+/// <param name="Polls">Command frames with the poll bit set, I and supervisory.</param>
+/// <param name="BytesPerSecond">Application bytes handed to the caller over the caller's sample clock from the start of the call to the last byte; zero unless <paramref name="Completed"/>.</param>
+/// <param name="Seconds">That sample-clock time, seconds; zero unless <paramref name="Completed"/>.</param>
+internal sealed record TransferResult(int Result, bool Completed, long Collisions, long T1Expiries, long WrongT1Expiries, long Retransmissions, long UnnecessaryRetransmissions, long Polls, double BytesPerSecond, double Seconds);
 
 /// <summary>
 /// Two stations on the two-station rig, each with the AX.25 stack on top, on a stack clock that only the bench moves.
@@ -26,93 +52,194 @@ namespace Packet.SoundModem.Tests.OfdmFmTool;
 /// </list>
 /// <para>The stack's own dial polls in real time (<c>ConnectAsync</c>), but only to return the session and to raise an event nobody here uses; it changes nothing in the link, and the call is followed through the link's signals instead.</para>
 /// </remarks>
-internal enum TimerHoldPolicy
-{
-    /// <summary>The stack clock always advances.</summary>
-    None,
-
-    /// <summary>The stack clock stops while the channel is busy: the PH-BUSY timer hold on carrier sense alone.</summary>
-    ChannelBusy,
-
-    /// <summary>The stack clock stops while the channel is busy or a burst from the peer is still being decoded (Receiving to BurstFinished).</summary>
-    Bracket,
-}
-
 internal sealed class Ax25Bench : IAsyncDisposable
 {
     private const int BlockMilliseconds = 20;
+    private const int SampleRate = 48000;
     private readonly Lock _timeline = new();
-    private long _t1Expiries;
-    private long _wrongT1Expiries;
-    private long _bracketClearSteps;
+    private readonly Lock _ledger = new();
+    private long _ordinal;
+    private long _bracketOnlySteps;
+    private long _deliveredAt = -1;
     private long _replyWaits;
     private double _replyWaitSum;
     private double _replyWaitMin = double.PositiveInfinity;
     private double _replyWaitMax;
 
-    public Ax25Bench(int noiseSeed = 5, int decodeDelaySamples = 0, bool t1FromReplyWait = false)
+    /// <param name="noiseSeed">Seeds the receiver noise.</param>
+    /// <param name="decodeDelaySamples">A fixed delay of each burst's hand-up, in samples of the receiving station's own clock.</param>
+    /// <param name="t1FromReplyWait">T1 is set from each burst's upper reply wait, not the tuner.</param>
+    /// <param name="stationSeed">When given, seeds both stations' random sources (the host's and the channel's, a different pair for each station) and nothing else is fixed.</param>
+    /// <param name="decodeDelayAirtimeFactor">When above zero, each burst's hand-up is delayed by this many times that burst's airtime, in place of <paramref name="decodeDelaySamples"/>.</param>
+    /// <param name="receiverNoise">The standard deviation of white noise added to everything a station hears, 0 for none.</param>
+    public Ax25Bench(int noiseSeed = 5, int decodeDelaySamples = 0, bool t1FromReplyWait = false, int? stationSeed = null, double decodeDelayAirtimeFactor = 0, double receiverNoise = 0)
     {
         _noise = new Random(noiseSeed);
-        Clock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
-        Caller = new Side("G4ABC-1", 11, Clock, decodeDelaySamples, t1FromReplyWait);
-        Answerer = new Side("M0XYZ-1", 12, Clock, decodeDelaySamples, t1FromReplyWait);
+        _receiverNoise = receiverNoise;
+        DateTimeOffset epoch = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        Func<int>? callerDelay = decodeDelayAirtimeFactor > 0 ? () => (int)Math.Round(decodeDelayAirtimeFactor * Answerer!.Rig.Air.KeyedSamples) : null;
+        Func<int>? answererDelay = decodeDelayAirtimeFactor > 0 ? () => (int)Math.Round(decodeDelayAirtimeFactor * Caller!.Rig.Air.KeyedSamples) : null;
+        (int callerHost, int callerChannel, int answererHost, int answererChannel) = stationSeed is { } n ? (1000 + 2 * n, 3000 + 2 * n, 1001 + 2 * n, 3001 + 2 * n) : (11, 3, 12, 3);
+        Caller = new Side("G4ABC-1", callerHost, callerChannel, epoch, decodeDelaySamples, callerDelay, t1FromReplyWait, e => OnDecoded(Caller!, e));
+        Answerer = new Side("M0XYZ-1", answererHost, answererChannel, epoch, decodeDelaySamples, answererDelay, t1FromReplyWait, e => OnDecoded(Answerer!, e));
         Caller.Rig.Air.Timeline = _timeline;
         Answerer.Rig.Air.Timeline = _timeline;
         Caller.Rig.Air.Radiated = chunk => Hear(Caller, Answerer, chunk);
         Answerer.Rig.Air.Radiated = chunk => Hear(Answerer, Caller, chunk);
-        Caller.Link.T1Expired += () => OnT1Expired(Caller);
-        Answerer.Link.T1Expired += () => OnT1Expired(Answerer);
-        if (t1FromReplyWait)
-        {
-            Caller.Rig.Host.Transmitted += e => OnReplyWait(Caller, e);
-            Answerer.Rig.Host.Transmitted += e => OnReplyWait(Answerer, e);
-        }
+        Watch(Caller, Answerer);
+        Watch(Answerer, Caller);
+        Caller.Link.AllBytesDelivered += () => Interlocked.CompareExchange(ref _deliveredAt, Caller.Rig.Host.SampleCount, -1);
     }
 
-    /// <summary>How the stack clock is held against the channel and the bracket. Set before <see cref="StartAsync"/>.</summary>
+    /// <summary>How each station's stack clock is held against the channel and the bracket. Set before <see cref="StartAsync"/>.</summary>
     public TimerHoldPolicy HoldTimers { get; set; }
 
     /// <summary>T1 expiries seen by both stacks.</summary>
-    public long T1Expiries => Interlocked.Read(ref _t1Expiries);
+    public long T1Expiries => Caller.T1Expiries + Answerer.T1Expiries;
 
-    /// <summary>T1 expiries seen while the stack's own station had an open bracket, so a reply from the peer was being received or decoded: the wrong ones the bracket is meant to remove.</summary>
-    public long WrongT1Expiries => Interlocked.Read(ref _wrongT1Expiries);
+    /// <summary>
+    /// T1 expiries when the frame T1 was timing (the oldest I frame not yet acknowledged, else the last command sent) had already been decoded by the peer. Defined from what the two modems decoded and what each stack sent,
+    /// not from either hold policy: the reply, if the peer made one, was on its way and the wait was unnecessary.
+    /// </summary>
+    public long WrongT1Expiries => Caller.WrongT1Expiries + Answerer.WrongT1Expiries;
 
-    /// <summary>Pump steps of <see cref="BlockMilliseconds"/> spent with a bracket open and the channel clear: the decode window the bracket policy holds the stack clock through and the channel policy does not.</summary>
-    public long BracketClearSteps => Interlocked.Read(ref _bracketClearSteps);
+    /// <summary>I frames sent again by either stack.</summary>
+    public long Retransmissions => Caller.Retransmissions + Answerer.Retransmissions;
+
+    /// <summary>I frames sent again after the peer had already decoded the earlier copy.</summary>
+    public long UnnecessaryRetransmissions => Caller.UnnecessaryRetransmissions + Answerer.UnnecessaryRetransmissions;
+
+    /// <summary>Command frames with the poll bit set (I and supervisory) sent by either stack.</summary>
+    public long Polls => Caller.Polls + Answerer.Polls;
+
+    /// <summary>Key-ups that began while the other radio was keyed.</summary>
+    public long Collisions => Caller.Rig.Air.Overlaps + Answerer.Rig.Air.Overlaps;
+
+    /// <summary>Pump steps of <see cref="BlockMilliseconds"/> in which a stack clock was held by the bracket and not by its channel: the decode window the bracket policy holds through and the channel policy does not, summed over the two stations.</summary>
+    public long BracketOnlySteps => Interlocked.Read(ref _bracketOnlySteps);
 
     /// <summary>The mean, smallest and largest upper reply wait the library gave for a transmitted burst, seconds; zero until one has been sent.</summary>
     public (double Mean, double Min, double Max) ReplyWaits
     {
         get
         {
-            long count = Interlocked.Read(ref _replyWaits);
-            return count == 0 ? (0, 0, 0) : (Volatile.Read(ref _replyWaitSum) / count, Volatile.Read(ref _replyWaitMin), Volatile.Read(ref _replyWaitMax));
+            lock (_ledger)
+            {
+                return _replyWaits == 0 ? (0, 0, 0) : (_replyWaitSum / _replyWaits, _replyWaitMin, _replyWaitMax);
+            }
         }
     }
 
-    private void OnReplyWait(Side side, TransmittedEvent e)
+    /// <summary>Caller's stack clock. The two stacks' clocks start together and part company only when a hold stops one.</summary>
+    public FakeTimeProvider Clock => Caller.Clock;
+
+    private void Watch(Side self, Side peer)
     {
-        side.Link.SetT1FromReplyWait(e);
-        Interlocked.Increment(ref _replyWaits);
-        lock (_timeline)
+        self.Link.FrameObserved += (sent, frame) => OnFrame(self, peer, sent, frame);
+        self.Link.T1Expired += () => OnT1Expired(self, peer);
+        self.Link.BurstTransmitted += e => OnBurstTransmitted(self, e);
+    }
+
+    private static int Number(object? value) => Convert.ToInt32(value ?? 0, CultureInfo.InvariantCulture);
+
+    private void OnDecoded(Side self, ReceivedEvent e)
+    {
+        // On the receive thread inside the host's lock, before any modelled delay: the frame has been received by this station.
+        if (e.Protocol != LinkProtocol.Ax25Frame || !Ax25Frame.TryParse(e.Datagram.ToArray(), Ax25ParseOptions.Lenient, extended: true, out Ax25Frame? frame) || frame is null)
         {
+            return;
+        }
+
+        lock (_ledger)
+        {
+            self.Decoded.Add((++_ordinal, frame.FrameType, Number(frame.Ns), frame.PollFinal));
+        }
+    }
+
+    private void OnFrame(Side self, Side peer, bool sent, Ax25Frame frame)
+    {
+        Ax25FrameType type = frame.FrameType;
+        bool numbered = type is Ax25FrameType.I or Ax25FrameType.Rr or Ax25FrameType.Rnr or Ax25FrameType.Rej;
+        lock (_ledger)
+        {
+            long ordinal = ++_ordinal;
+            if (!sent)
+            {
+                if (numbered)
+                {
+                    self.Acknowledge(Number(frame.Nr));
+                }
+
+                return;
+            }
+
+            if (type == Ax25FrameType.I)
+            {
+                int ns = Number(frame.Ns);
+                if (self.Unacked.Contains(ns))
+                {
+                    self.Retransmissions++;
+                    if (peer.Decoded.Any(d => d.Type == Ax25FrameType.I && d.Ns == ns && d.Ordinal > self.TxOrdinal[ns]))
+                    {
+                        self.UnnecessaryRetransmissions++;
+                    }
+                }
+                else
+                {
+                    self.Unacked.Add(ns);
+                }
+
+                self.TxOrdinal[ns] = ordinal;
+            }
+
+            if (frame.IsCommand && frame.PollFinal)
+            {
+                self.LastCommand = (ordinal, type);
+                if (numbered)
+                {
+                    self.Polls++;
+                }
+            }
+        }
+    }
+
+    private void OnT1Expired(Side self, Side peer)
+    {
+        lock (_ledger)
+        {
+            self.T1Expiries++;
+            bool wrong;
+            if (self.Unacked.Count > 0)
+            {
+                int ns = self.Unacked[0];
+                wrong = peer.Decoded.Any(d => d.Type == Ax25FrameType.I && d.Ns == ns && d.Ordinal > self.TxOrdinal[ns]);
+            }
+            else
+            {
+                (long ordinal, Ax25FrameType type) = self.LastCommand;
+                wrong = ordinal > 0 && peer.Decoded.Any(d => d.Type == type && d.PollFinal && d.Ordinal > ordinal);
+            }
+
+            if (wrong)
+            {
+                self.WrongT1Expiries++;
+            }
+
+            self.Expiries.Add(self.Clock.GetUtcNow());
+        }
+    }
+
+    private void OnBurstTransmitted(Side self, TransmittedEvent e)
+    {
+        lock (_ledger)
+        {
+            self.Transmits.Add((self.Clock.GetUtcNow(), e.ReplyWaitUpperSeconds));
+            _replyWaits++;
             _replyWaitSum += e.ReplyWaitUpperSeconds;
             _replyWaitMin = Math.Min(_replyWaitMin, e.ReplyWaitUpperSeconds);
             _replyWaitMax = Math.Max(_replyWaitMax, e.ReplyWaitUpperSeconds);
         }
     }
-
-    private void OnT1Expired(Side self)
-    {
-        Interlocked.Increment(ref _t1Expiries);
-        if (self.Rig.BracketOpen)
-        {
-            Interlocked.Increment(ref _wrongT1Expiries);
-        }
-    }
-
-    public FakeTimeProvider Clock { get; }
 
     public Side Caller { get; }
 
@@ -162,10 +289,11 @@ internal sealed class Ax25Bench : IAsyncDisposable
         return false;
     }
 
-    /// <summary>Asked for each burst a station puts on the air: the standard deviation of white noise added to what the other station hears, 0 for none. Fixed seed; the noise only has to be there.</summary>
+    /// <summary>Asked for each burst a station puts on the air: the standard deviation of white noise added to what the other station hears, 0 for none. Overrides <c>receiverNoise</c>.</summary>
     public Func<Side, int, double>? NoiseFor { get; set; }
 
     private readonly Random _noise;
+    private readonly double _receiverNoise;
 
     public async Task StartAsync()
     {
@@ -173,7 +301,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
         await Answerer.StartAsync();
     }
 
-    /// <summary>Feeds audio and moves the stack clock until <paramref name="until"/> holds. <paramref name="until"/> is looked at only when everything is at rest.</summary>
+    /// <summary>Feeds audio and moves the stack clocks until <paramref name="until"/> holds. <paramref name="until"/> is looked at only when everything is at rest.</summary>
     public async Task PumpAsync(Func<bool> until, string because)
     {
         try
@@ -186,15 +314,64 @@ internal sealed class Ax25Bench : IAsyncDisposable
         }
     }
 
-    private bool TimersHeld()
+    /// <summary>
+    /// A call of <paramref name="bytes"/> bytes from the caller to the answerer, run to the end of the link. A collision (two radios keyed at once) ends the run where it happens: it is counted, recovery from it is not simulated
+    /// (the rig cannot model the loss of both bursts reproducibly, because which radio's audio is written first is the thread scheduler's), and the run is reported as not completed with no throughput, not as a failure of the transfer.
+    /// </summary>
+    public async Task<TransferResult> TransferAsync(int bytes)
     {
-        if (HoldTimers == TimerHoldPolicy.None)
+        using var stop = new CancellationTokenSource();
+        Task<int> answering = Answerer.Link.AnswerAsync(stop.Token);
+        long started = Caller.Rig.Host.SampleCount;
+        Task<int> calling = Caller.Link.CallAsync(Answerer.Call, bytes, null, stop.Token);
+        bool collided = false;
+        try
         {
-            return false;
+            await PumpAsync(() => calling.IsCompleted, "the transfer and the link to end");
+        }
+        catch (InvalidOperationException e) when (e.Message.Contains("two radios on one timeline", StringComparison.Ordinal))
+        {
+            collided = true;
         }
 
-        bool busy = Caller.Rig.Busy || Answerer.Rig.Busy;
-        return HoldTimers == TimerHoldPolicy.ChannelBusy ? busy : busy || Caller.Rig.BracketOpen || Answerer.Rig.BracketOpen;
+        int result = 1;
+        if (!collided && calling.IsCompleted)
+        {
+            result = await calling;
+        }
+
+        await stop.CancelAsync();
+        if (!collided)
+        {
+            await answering;
+        }
+
+        long delivered = Interlocked.Read(ref _deliveredAt);
+        bool completed = !collided && result == 0 && delivered >= 0;
+        double seconds = completed ? (delivered - started) / (double)SampleRate : 0;
+        long collisions = Collisions;
+        lock (_ledger)
+        {
+            return new TransferResult(result, completed, collisions, T1Expiries, WrongT1Expiries, Retransmissions, UnnecessaryRetransmissions, Polls, completed && seconds > 0 ? bytes / seconds : 0, seconds);
+        }
+    }
+
+    private bool Held(Side side)
+    {
+        switch (HoldTimers)
+        {
+            case TimerHoldPolicy.ChannelBusy:
+                return side.Rig.Busy;
+            case TimerHoldPolicy.Bracket:
+                if (!side.Rig.Busy && side.Rig.BracketOpen)
+                {
+                    Interlocked.Increment(ref _bracketOnlySteps);
+                }
+
+                return side.Rig.Busy || side.Rig.BracketOpen;
+            default:
+                return false;
+        }
     }
 
     private Task PumpCoreAsync(Func<bool> until, string because) =>
@@ -207,16 +384,14 @@ internal sealed class Ax25Bench : IAsyncDisposable
                     return true;
                 }
 
-                bool busy = Caller.Rig.Busy || Answerer.Rig.Busy;
-                bool bracket = Caller.Rig.BracketOpen || Answerer.Rig.BracketOpen;
-                if (bracket && !busy)
+                // Each stack's clock is held by its own station's state alone. A station's channel is busy for the whole of any burst on the air, its own or the peer's, so no stack's clock runs during airtime in either policy:
+                // the policies differ only in the window after a burst ends while its decode is still running.
+                foreach (Side side in new[] { Caller, Answerer })
                 {
-                    Interlocked.Increment(ref _bracketClearSteps);
-                }
-
-                if (!TimersHeld())
-                {
-                    Clock.Advance(TimeSpan.FromMilliseconds(BlockMilliseconds));
+                    if (!Held(side))
+                    {
+                        side.Clock.Advance(TimeSpan.FromMilliseconds(BlockMilliseconds));
+                    }
                 }
 
                 return false;
@@ -240,7 +415,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
             return;
         }
 
-        double sigma = NoiseFor?.Invoke(from, keyup) ?? 0;
+        double sigma = NoiseFor?.Invoke(from, keyup) ?? _receiverNoise;
         if (sigma > 0)
         {
             // The rig's air is clean; a path that gets worse is white noise on what is heard. Under the timeline lock, so one thread draws at a time.
@@ -263,20 +438,24 @@ internal sealed class Ax25Bench : IAsyncDisposable
     {
         private readonly List<string> _lines = [];
 
-        public Side(string call, int seed, TimeProvider clock, int decodeDelaySamples = 0, bool t1FromReplyWait = false)
+        public Side(string call, int seed, int channelSeed, DateTimeOffset epoch, int decodeDelaySamples, Func<int>? decodeDelaySource, bool t1FromReplyWait, Action<ReceivedEvent> decoded)
         {
             Call = call;
-            Rig = new StationRig(seed: seed, cold: true, decodeDelaySamples: decodeDelaySamples);
-            Log = new StampedLog(clock, line => { lock (_lines) { _lines.Add(line); } });
-            Session = new ToolSession(Rig.Host, call, null, false, true, Log, clock) { Ax25Mode = true };
+            Clock = new FakeTimeProvider(epoch);
+            Rig = new StationRig(seed: seed, cold: true, decodeDelaySamples: decodeDelaySamples, decodeDelaySource: decodeDelaySource, decoded: decoded, channelSeed: channelSeed);
+            Log = new StampedLog(Clock, line => { lock (_lines) { _lines.Add(line); } });
+            Session = new ToolSession(Rig.Host, call, null, false, true, Log, Clock) { Ax25Mode = true };
             Session.Start().Should().BeNull();
-            Link = new Ax25Link(Rig.Host, Rig.Channel, call, clock, Log) { T1FromReplyWait = t1FromReplyWait };
+            Link = new Ax25Link(Rig.Host, Rig.Channel, call, Clock, Log) { T1FromReplyWait = t1FromReplyWait };
 
             // Two sources, not one combined: each signal is awaited on its own, so none collects a continuation at every look.
             Rests = [new RestSource(() => Link.Transport.AtRest, Link.Transport.Changed), new RestSource(() => Session.AtRest, Session.Changed)];
         }
 
         public string Call { get; }
+
+        /// <summary>This station's own stack clock.</summary>
+        public FakeTimeProvider Clock { get; }
 
         public StationRig Rig { get; }
 
@@ -288,6 +467,44 @@ internal sealed class Ax25Bench : IAsyncDisposable
 
         public RestSource[] Rests { get; }
 
+        // The bench's ledger, all under its lock.
+        internal List<(long Ordinal, Ax25FrameType Type, int Ns, bool PollFinal)> Decoded { get; } = [];
+
+        internal Dictionary<int, long> TxOrdinal { get; } = [];
+
+        internal List<int> Unacked { get; } = [];
+
+        internal (long Ordinal, Ax25FrameType Type) LastCommand { get; set; }
+
+        internal long T1Expiries { get; set; }
+
+        internal long WrongT1Expiries { get; set; }
+
+        internal long Retransmissions { get; set; }
+
+        internal long UnnecessaryRetransmissions { get; set; }
+
+        internal long Polls { get; set; }
+
+        /// <summary>The stack-clock time of each T1 expiry.</summary>
+        internal List<DateTimeOffset> Expiries { get; } = [];
+
+        /// <summary>The stack-clock time each burst was reported transmitted, and the upper reply wait it came with.</summary>
+        internal List<(DateTimeOffset At, double ReplyWaitUpperSeconds)> Transmits { get; } = [];
+
+        /// <summary>An acknowledgement up to but not including <paramref name="nr"/> reached the stack.</summary>
+        internal void Acknowledge(int nr)
+        {
+            int at = Unacked.IndexOf(nr);
+            if (at > 0)
+            {
+                Unacked.RemoveRange(0, at);
+            }
+            else if (at < 0 && Unacked.Count > 0 && nr == (Unacked[^1] + 1) % 128)
+            {
+                Unacked.Clear();
+            }
+        }
         public async Task StartAsync()
         {
             await Link.StartAsync();

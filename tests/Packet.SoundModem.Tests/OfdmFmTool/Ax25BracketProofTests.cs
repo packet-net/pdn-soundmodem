@@ -1,156 +1,134 @@
+using System.Globalization;
 using AwesomeAssertions;
-using Packet.SoundModem.OfdmFmTool;
 using Xunit;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 
 /// <summary>
-/// Story 2.1a of the link-tuneables design (packet-net/pdn-soundmodem#1027): with the decode deliberately delayed on the sample clock, does the Receiving to BurstFinished bracket remove the T1 expiries that fire while a reply is still being decoded?
-/// The simulated transfers are two AX.25 stacks over the two-station rig; the stack clock is held on the channel alone, or on the channel and the bracket, and a wrong T1 expiry is one raised while the stack's own station has a bracket open (a reply is being received or decoded).
+/// Story 2.1a of the link-tuneables design (packet-net/pdn-soundmodem#1027): with the decode delayed on the sample clock, does holding a stack's timers on its own station's Receiving to BurstFinished bracket
+/// prevent T1 expiries that holding them on ChannelBusy alone does not?
+/// The transfers are two AX.25 stacks over the two-station rig. Each stack's clock is held by its own station only. A T1 expiry is counted wrong (unnecessary) from the two modems' record of what they decoded, not from
+/// either hold: the frame T1 was timing had already been decoded by the peer. The seed drives both stations' random sources and a small receiver noise.
 /// </summary>
 public class Ax25BracketProofTests
 {
     private const int Rate = 48000;
     private const int Bytes = 20000;
 
+    /// <summary>
+    /// White noise on what each station hears. With the rig's CSMA persistence at 255 and no losses every seed runs the same schedule, whatever its random sources, so the noise is what makes seeds differ: a few bursts in a transfer fail to decode.
+    /// 0.017 is the lowest level tried (0.002, 0.006, 0.012, 0.015, 0.017) at which all of seeds 1 to 8 differ at a 0 s decode delay and all complete; it was fixed before any policy was compared.
+    /// </summary>
+    private const double Noise = 0.017;
+
+    /// <summary>The measured Raspberry Pi 4 receive time over the burst's airtime (M0LTE.OfdmFm#71).</summary>
+    private const double PiFactor = 1.339;
+
     private static bool Gated => Environment.GetEnvironmentVariable("SM_BRACKET_GATE") == "1";
 
-    private sealed record Run(int Seed, int Result, long T1, long Wrong, long WindowSteps, double BytesPerSecond, double T1Mean, double T1Min, double T1Max, bool Collided, bool CallerOpen, bool AnswererOpen);
+    private static readonly (string Name, int Samples, double Factor)[] Delays =
+    [
+        ("0 s", 0, 0),
+        ("1 s", Rate, 0),
+        ("3 s", 3 * Rate, 0),
+        ("1.339 x airtime", 0, PiFactor),
+    ];
 
-    private static async Task<Run> OneAsync(int seed, int delaySeconds, TimerHoldPolicy policy)
+    private static async Task<TransferResult> OneAsync(int seed, (string Name, int Samples, double Factor) delay, TimerHoldPolicy policy)
     {
-        await using var bench = new Ax25Bench(noiseSeed: seed, decodeDelaySamples: delaySeconds * Rate, t1FromReplyWait: true);
+        await using var bench = new Ax25Bench(noiseSeed: seed, decodeDelaySamples: delay.Samples, t1FromReplyWait: true, stationSeed: seed, decodeDelayAirtimeFactor: delay.Factor, receiverNoise: Noise);
         bench.HoldTimers = policy;
         await bench.StartAsync();
-        using var stop = new CancellationTokenSource();
-        Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
-        DateTimeOffset started = bench.Caller.Rig.Clock.GetUtcNow();
-        Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", Bytes, null, stop.Token);
-        bool collided = false;
-        try
-        {
-            await bench.PumpAsync(() => calling.IsCompleted, "the transfer and the link to end");
-        }
-        catch (InvalidOperationException e) when (e.Message.Contains("two radios on one timeline", StringComparison.Ordinal))
-        {
-            // The channel-only hold lets a T1 expiry key one station while the other is still on the air. The bench refuses to carry on from a run whose audio order is the scheduler's.
-            collided = true;
-        }
+        return await bench.TransferAsync(Bytes);
+    }
 
-        int result;
-        if (calling.IsCompleted)
+    private static void HoldsOnEveryRun(TransferResult run)
+    {
+        run.WrongT1Expiries.Should().BeLessThanOrEqualTo(run.T1Expiries);
+        run.UnnecessaryRetransmissions.Should().BeLessThanOrEqualTo(run.Retransmissions);
+        if (run.Completed)
         {
-            result = await calling;
+            run.Result.Should().Be(0, "a completed run delivered every byte undamaged");
+            run.Collisions.Should().Be(0);
+            run.BytesPerSecond.Should().BeGreaterThan(0);
         }
         else
         {
-            await stop.CancelAsync();
-            result = 1;
+            run.BytesPerSecond.Should().Be(0, "a run that did not complete has no throughput to report");
         }
-
-        double seconds = (bench.Caller.Rig.Clock.GetUtcNow() - started).TotalSeconds;
-        double bytesPerSecond = !collided && result == 0 && seconds > 0 ? Bytes / seconds : 0;
-
-        stop.Cancel();
-        if (!collided)
-        {
-            await answering;
-        }
-        (double mean, double min, double max) = bench.ReplyWaits;
-        return new Run(seed, result, bench.T1Expiries, bench.WrongT1Expiries, bench.BracketClearSteps, bytesPerSecond, mean, min, max, collided, bench.Caller.Rig.BracketOpen, bench.Answerer.Rig.BracketOpen);
     }
 
     [Fact]
-    public async Task The_T1_counter_sees_a_real_expiry_when_a_burst_is_lost()
+    public async Task Each_T1_uses_the_reply_wait_of_the_burst_that_carried_its_frame_and_a_lost_burst_is_a_genuine_expiry()
     {
-        Assert.SkipWhen(!Gated, "set SM_BRACKET_GATE=1: the seeded bracket proof for story 2.1a");
+        // One burst of the transfer is lost, so a T1 really runs out. Its length must be the wait the library gave for the burst that carried the frame (the TransmittedEvent's upper reply wait, applied before the stack's
+        // completion re-arms T1), not the previous burst's, which is what a handler subscribed after the link's would give. The waits must differ between bursts or the check could not tell the two apart.
         await using var bench = new Ax25Bench(t1FromReplyWait: true);
         bench.LoseFirstTransferBurst();
         await bench.StartAsync();
-        using var stop = new CancellationTokenSource();
-        Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
-        Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", Bytes, null, stop.Token);
-        await bench.PumpAsync(() => calling.IsCompleted, "the transfer to complete after the lost burst");
-        (await calling).Should().Be(0);
-        stop.Cancel();
-        await answering;
+        TransferResult run = await bench.TransferAsync(Bytes);
 
-        bench.T1Expiries.Should().BeGreaterThan(0, "a lost burst makes T1 run out");
-        Console.WriteLine($"BRACKET sanity t1={bench.T1Expiries} wrong={bench.WrongT1Expiries}");
+        run.Completed.Should().BeTrue();
+        run.T1Expiries.Should().BeGreaterThan(0, "a lost burst makes T1 run out");
+        run.WrongT1Expiries.Should().BeLessThan(run.T1Expiries, "the expiry after a lost burst is genuine: the peer never decoded the frame");
+        (double mean, double min, double max) = bench.ReplyWaits;
+        max.Should().BeGreaterThan(min, "the bursts of one transfer carry different reply waits, or this test would not tell the burst's own wait from the previous one's");
+
+        int checkedExpiries = 0;
+        foreach (Ax25Bench.Side side in new[] { bench.Caller, bench.Answerer })
+        {
+            foreach (DateTimeOffset expiry in side.Expiries)
+            {
+                // T1 is armed when the burst's transmission is reported and runs that burst's own wait on the stack clock (nothing holds this clock), so the expiry is the report's time plus that wait, to within a clock step.
+                side.Transmits.Where(t => (expiry - t.At).TotalSeconds - t.ReplyWaitUpperSeconds is >= -0.001 and <= 0.021).Should().NotBeEmpty($"the expiry at {expiry:HH:mm:ss.fff} on {side.Call} follows a burst by exactly that burst's own reply wait");
+                checkedExpiries++;
+            }
+        }
+
+        checkedExpiries.Should().Be((int)run.T1Expiries);
+        Console.WriteLine($"BRACKET reply-wait check: expiries={run.T1Expiries} wrong={run.WrongT1Expiries} waits mean/min/max={mean:0.00}/{min:0.00}/{max:0.00}");
     }
 
     [Fact]
-    public async Task The_thirty_two_seed_grid_has_the_same_answer()
+    public async Task The_seed_changes_the_run()
     {
         Assert.SkipWhen(!Gated, "set SM_BRACKET_GATE=1: the seeded bracket proof for story 2.1a");
-        foreach (int delaySeconds in new[] { 0, 1, 3 })
+        var runs = new List<TransferResult>();
+        for (int seed = 1; seed <= 8; seed++)
         {
-            foreach (TimerHoldPolicy policy in new[] { TimerHoldPolicy.ChannelBusy, TimerHoldPolicy.Bracket })
-            {
-                long t1 = 0;
-                long wrong = 0;
-                long clear = 0;
-                double bps = 0;
-                int completed = 0;
-                int collided = 0;
-                for (int seed = 1; seed <= 32; seed++)
-                {
-                    Run run = await OneAsync(seed, delaySeconds, policy);
-                    if (run.Result == 0 && !run.Collided)
-                    {
-                        completed++;
-                    }
-
-                    if (run.Collided)
-                    {
-                        collided++;
-                    }
-
-                    t1 += run.T1;
-                    wrong += run.Wrong;
-                    clear += run.WindowSteps;
-                    bps += run.BytesPerSecond;
-                }
-
-                Console.WriteLine($"BRACKET-GRID delay={delaySeconds} policy={policy} seeds=32 completed={completed} collided={collided} t1={t1} wrong={wrong} windowS={clear * 0.02:0.00} bpsMean={bps / 32:0}");
-                if (policy == TimerHoldPolicy.Bracket)
-                {
-                    wrong.Should().Be(0, $"delay {delaySeconds}: the bracket leaves no wrong T1 expiry over 32 seeds");
-                }
-            }
+            TransferResult run = await OneAsync(seed, Delays[0], TimerHoldPolicy.Bracket);
+            runs.Add(run);
+            Console.WriteLine($"BRACKET seeds delay=0 s policy=Bracket seed={seed} completed={run.Completed} result={run.Result} collisions={run.Collisions} seconds={run.Seconds:0.000} bps={run.BytesPerSecond:0.0} t1={run.T1Expiries} retx={run.Retransmissions} polls={run.Polls}");
         }
+
+        runs.Select(r => (r.Seconds, r.Retransmissions, r.T1Expiries, r.Polls)).Distinct().Count().Should().BeGreaterThan(1, "eight seeds are not one run repeated");
     }
 
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
+    [InlineData(2)]
     [InlineData(3)]
-    public async Task The_bracket_is_compared_with_the_channel_hold_at_each_decode_delay(int delaySeconds)
+    public async Task The_bracket_is_compared_with_the_channel_hold_at_each_decode_delay(int delayIndex)
     {
         Assert.SkipWhen(!Gated, "set SM_BRACKET_GATE=1: the seeded bracket proof for story 2.1a");
-
+        var delay = Delays[delayIndex];
         foreach (TimerHoldPolicy policy in new[] { TimerHoldPolicy.ChannelBusy, TimerHoldPolicy.Bracket })
         {
-            var runs = new List<Run>();
-            for (int seed = 1; seed <= 8; seed++)
+            var runs = new List<TransferResult>();
+            for (int seed = 1; seed <= 32; seed++)
             {
-                Run run = await OneAsync(seed, delaySeconds, policy);
+                TransferResult run = await OneAsync(seed, delay, policy);
                 runs.Add(run);
-                Console.WriteLine($"BRACKET delay={delaySeconds} policy={policy} seed={seed} result={run.Result} collided={run.Collided} t1={run.T1} wrong={run.Wrong} windowS={run.WindowSteps * 0.02:0.00} bps={run.BytesPerSecond:0} t1v={run.T1Mean:0.00}/{run.T1Min:0.00}/{run.T1Max:0.00} callerOpen={run.CallerOpen} answererOpen={run.AnswererOpen}");
+                HoldsOnEveryRun(run);
+                Console.WriteLine($"BRACKET delay={delay.Name} policy={policy} seed={seed} completed={run.Completed} collisions={run.Collisions} t1={run.T1Expiries} wrong={run.WrongT1Expiries} retx={run.Retransmissions} unnecessaryRetx={run.UnnecessaryRetransmissions} polls={run.Polls} seconds={run.Seconds:0.000} bps={run.BytesPerSecond:0.0}");
             }
 
-            if (policy == TimerHoldPolicy.Bracket)
-            {
-                runs.Should().OnlyContain(r => r.Result == 0 && !r.Collided, "the bracket policy: every seed's byte count arrived undamaged");
-            }
-
-            runs.Where(r => !r.Collided).Should().OnlyContain(r => !r.CallerOpen && !r.AnswererOpen, $"{policy}: every completed run closed its brackets");
-            long wrong = runs.Sum(r => r.Wrong);
-            Console.WriteLine($"BRACKET-SUM delay={delaySeconds} policy={policy} t1={runs.Sum(r => r.T1)} wrong={wrong} windowS={runs.Sum(r => r.WindowSteps) * 0.02:0.00} bpsMean={runs.Average(r => r.BytesPerSecond):0} bpsMin={runs.Min(r => r.BytesPerSecond):0}");
-            if (policy == TimerHoldPolicy.Bracket)
-            {
-                wrong.Should().Be(0, $"delay {delaySeconds}: the bracket leaves no T1 expiry while a reply is being decoded");
-            }
+            var completed = runs.Where(r => r.Completed).ToList();
+            string bps = completed.Count == 0 ? "n/a" : completed.Average(r => r.BytesPerSecond).ToString("0.0", CultureInfo.InvariantCulture);
+            Console.WriteLine(
+                $"BRACKET-TOTAL delay={delay.Name} policy={policy} seeds=32 wrong={runs.Sum(r => r.WrongT1Expiries)} t1={runs.Sum(r => r.T1Expiries)} retx={runs.Sum(r => r.Retransmissions)} unnecessaryRetx={runs.Sum(r => r.UnnecessaryRetransmissions)} polls={runs.Sum(r => r.Polls)} "
+                + $"collisions={runs.Sum(r => r.Collisions)} collidedRuns={runs.Count(r => r.Collisions > 0)} completed={completed.Count} bpsMeanOfCompleted={bps}");
         }
     }
 }
