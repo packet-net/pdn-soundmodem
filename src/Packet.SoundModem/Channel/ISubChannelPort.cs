@@ -28,4 +28,11 @@ public interface ISubChannelPort
     /// when it was refused or dropped; the channel announces the frame accordingly.</summary>
     Task Transmit(byte[] frame);
 
+    /// <summary>
+    /// The UI frame a host should be sent when its frame could not go on air because the modem has
+    /// no callsign yet: a made-up frame addressed back to the frame's sender, saying what to do. Null
+    /// (the default) when this port has nothing to say, or when the frame does not name a sender.
+    /// </summary>
+    byte[]? UnidentifiedAdvisory(byte[] frame) => null;
+
 }

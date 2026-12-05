@@ -310,7 +310,11 @@ public sealed class KissTcpServer : IAsyncDisposable
                 // the channel announces every rejection on TransmitRejected (including a frame
                 // for a sub-channel with no modem), and this keeps the same fault from
                 // resurfacing later as an UnobservedTaskException.
-                Observe(_channel.EnqueueTransmit(TransmitSubChannel(frame.Port, frame.Payload), frame.Payload));
+                {
+                    int port = TransmitSubChannel(frame.Port, frame.Payload);
+                    Observe(origin, port, frame.Payload, _channel.EnqueueTransmit(port, frame.Payload));
+                }
+
                 break;
 
             case KissCommand.AckModeData when frame.Payload.Length >= 2:
@@ -345,25 +349,45 @@ public sealed class KissTcpServer : IAsyncDisposable
                         {
                             // No ack for a frame that never went out; the DROPPED line came
                             // from TransmitRejected. Reading the fault here keeps it from
-                            // surfacing as an UnobservedTaskException.
+                            // surfacing as an UnobservedTaskException. A frame refused for a
+                            // missing callsign also gets the advisory frame.
                             _ = t.Exception;
+                            Advisory(origin, port, frame.Payload[2..], t);
                         }
                     },
                     TaskScheduler.Default);
                 break;
             }
 
+            // A modem-driven port owns the channel access itself, so the KISS parameters that
+            // describe it are ignored there rather than changing a value the port never reads.
             case KissCommand.TxDelay when frame.Payload.Length >= 1:
-                _channel.Csma.TxDelayMilliseconds = frame.Payload[0] * 10;
+                if (!ModemDriven(TransmitSubChannel(frame.Port, [])))
+                {
+                    _channel.Csma.TxDelayMilliseconds = frame.Payload[0] * 10;
+                }
+
                 break;
             case KissCommand.Persistence when frame.Payload.Length >= 1:
-                _channel.Csma.Persistence = frame.Payload[0];
+                if (!ModemDriven(TransmitSubChannel(frame.Port, [])))
+                {
+                    _channel.Csma.Persistence = frame.Payload[0];
+                }
+
                 break;
             case KissCommand.SlotTime when frame.Payload.Length >= 1:
-                _channel.Csma.SlotTimeMilliseconds = frame.Payload[0] * 10;
+                if (!ModemDriven(TransmitSubChannel(frame.Port, [])))
+                {
+                    _channel.Csma.SlotTimeMilliseconds = frame.Payload[0] * 10;
+                }
+
                 break;
             case KissCommand.TxTail when frame.Payload.Length >= 1:
-                _channel.Csma.TxTailMilliseconds = frame.Payload[0] * 10;
+                if (!ModemDriven(TransmitSubChannel(frame.Port, [])))
+                {
+                    _channel.Csma.TxTailMilliseconds = frame.Payload[0] * 10;
+                }
+
                 break;
 
             case KissCommand.SetHardware when frame.Payload.Length >= 1 && _refusing is string refusing:
@@ -413,6 +437,10 @@ public sealed class KissTcpServer : IAsyncDisposable
         }
     }
 
+    /// <summary>True when the sub-channel is served by a port that decides its own channel access.</summary>
+    private bool ModemDriven(int subChannel) =>
+        _channel.Ports.TryGetValue(subChannel, out ISubChannelPort? port) && port.ModemDriven;
+
     /// <summary>
     /// Where a client's frame is transmitted. A dedicated server ignores the client's nibble
     /// entirely - the whole point is to serve a host that can only ever send 0 - and a polyglot
@@ -423,12 +451,42 @@ public sealed class KissTcpServer : IAsyncDisposable
 
     /// <summary>Reads a fire-and-forget transmission's fault so it cannot surface as an
     /// UnobservedTaskException. The rejection itself is the channel's to announce.</summary>
-    private static void Observe(Task task) =>
+    private void Observe(ClientSession origin, int port, byte[] frame, Task task) =>
         _ = task.ContinueWith(
-            static t => _ = t.Exception,
+            t =>
+            {
+                _ = t.Exception;
+                Advisory(origin, port, frame, t);
+            },
             CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
+
+    /// <summary>
+    /// A frame a host sent could not go out because the modem has no callsign: say so in the
+    /// frame the port makes up, at most once a minute per client, in place of an ACKMODE answer.
+    /// </summary>
+    private void Advisory(ClientSession origin, int port, byte[] frame, Task task)
+    {
+        if (task.Exception?.GetBaseException() is not NoIdentityException
+            || _channel.Ports.GetValueOrDefault(port) is not { } modemPort
+            || modemPort.UnidentifiedAdvisory(frame) is not { } reply)
+        {
+            return;
+        }
+
+        long now = _time.GetTimestamp();
+        long last = Volatile.Read(ref origin.LastAdvisoryAt);
+        if (last != 0 && _time.GetElapsedTime(last, now) < TimeSpan.FromMinutes(1))
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref origin.LastAdvisoryAt, now);
+
+        int nibble = SpeaksNibbleZero ? 0 : port;
+        Send(origin, KissCodec.Encode(new KissFrame(nibble, KissCommand.Data, reply)));
+    }
 
     /// <summary>
     /// The nibble a frame is published under, or null to withhold it from this server's
@@ -567,6 +625,9 @@ public sealed class KissTcpServer : IAsyncDisposable
         /// <summary>Why the server dropped this session, when it did (the read loop's
         /// teardown exception would otherwise bury it).</summary>
         public string? Fault { get; set; }
+
+        /// <summary>When the "no callsign" advisory last went to this client, on the server's clock; 0 for never.</summary>
+        public long LastAdvisoryAt;
     }
 
     /// <summary>
