@@ -69,9 +69,14 @@ public class TransmitRecordTests
             + "which Program.cs turns into a journal line and frameLog.RecordTransmitted with the burst's bytes"),
 
         new("src/Packet.SoundModem/Modems/OfdmFmStation/OfdmFmStationHost.cs",
-            "source: this",
-            "the adaptive OFDM-FM station host: raises Transmitted for each datagram, ModemSent for each burst of the station's own and MorseIdentSent for the Morse that follows "
-            + "its identification burst in the same key-up, once each has left the device; recording them is the hosting program's, and the daemon does not host the station yet (#920)"),
+            "txDelay => RenderMorse",
+            "the adaptive station's Morse ident: raised as MorseIdentSent once it has left the device. The daemon hosts the station now (#920) and "
+            + "journals the Morse in OfdmFmStationService; it is not a frame, so it is not a frame-log row"),
+
+        new("src/Packet.SoundModem/Modems/OfdmFmStation/OfdmFmStationHost.cs",
+            "_ => request.Render",
+            "the adaptive station's datagrams: Transmitted for each once its burst has left the device, which OfdmFmFramePort turns into the channel's "
+            + "FrameTransmitted and so the frame log's tx row and ACKMODE's answer"),
 
         new("src/Packet.SoundModem.Daemon/IdentTransmission.cs",
             "source: owed",
