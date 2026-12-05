@@ -30,6 +30,7 @@ internal sealed class Ax25Link : IAsyncDisposable
     private Ax25Listener? _listener;
     private Action<Ax25Session, DataLinkSignal>? _onSignal;
     private volatile bool _closing;
+    private long _t1Expiries;
 
     /// <param name="host">The station host, already given its identity.</param>
     /// <param name="channel">The channel the host listens on.</param>
@@ -43,6 +44,9 @@ internal sealed class Ax25Link : IAsyncDisposable
         _callText = call;
         _call = Callsign.Parse(call);
         _host = host;
+
+        // Before the port's own handler, so that the retry time of a burst is set before the report of that burst can complete the send the stack is awaiting, and a T1 armed on that completion reads it.
+        host.Transmitted += OnTransmitted;
         _port = OfdmFmFramePort.Attach(channel, 0, host);
         Transport = new OfdmFmAx25Transport(_port, host, channel, 0, time);
         Transport.Refused += reason =>
@@ -220,6 +224,7 @@ internal sealed class Ax25Link : IAsyncDisposable
                     if (measurement.GotAllBytes && !askedStats)
                     {
                         askedStats = true;
+                        AllBytesDelivered?.Invoke();
                         Send("STATS\r");
                     }
 
@@ -413,8 +418,11 @@ internal sealed class Ax25Link : IAsyncDisposable
         LinkView view = state is { } s ? new LinkView(s.Located, s.RateBitsPerSecond, s.RecommendedRateBitsPerSecond) : new LinkView(false, null, null);
         Tuning tuning = LinkTuner.Compute(view);
         session.Context.K = tuning.K;
-        session.Context.T1V = tuning.T1V;
-        session.Context.Srt = tuning.T1V / 2;
+        if (!T1FromReplyWait)
+        {
+            session.Context.T1V = tuning.T1V;
+            session.Context.Srt = tuning.T1V / 2;
+        }
         if (!_applied.TryGetValue(key, out Tuning before) || before != tuning)
         {
             _applied[key] = tuning;
@@ -424,6 +432,47 @@ internal sealed class Ax25Link : IAsyncDisposable
 
     /// <summary>The stack's counts of the I frames it sent to a peer and how many were repeats.</summary>
     internal (long Sent, long Repeated) CountsFor(string peer) => _counters.TryGetValue(peer, out RepeatCounter? counter) ? counter.Counts : (0, 0);
+
+    /// <summary>T1 expiries this link's sessions have seen, for the bracket proof.</summary>
+    internal long T1Expiries => Interlocked.Read(ref _t1Expiries);
+
+    /// <summary>For the bracket proof: do not let LinkTuner set T1V; the bench sets it from each TransmittedEvent's upper reply wait.</summary>
+    internal bool T1FromReplyWait { get; set; }
+
+    /// <summary>Raised for each burst the station reports transmitted, after the retry time has been set from it. For the bracket proof.</summary>
+    internal event Action<TransmittedEvent>? BurstTransmitted;
+
+    /// <summary>Raised once, on the stack's thread, when the last byte of a measured transfer has been handed to the application. For the bracket proof.</summary>
+    internal event Action? AllBytesDelivered;
+
+    /// <summary>Raised for each frame the stack sends (true) or receives (false), with the parsed frame. For the bracket proof.</summary>
+    internal event Action<bool, Ax25Frame>? FrameObserved;
+
+    private void OnTransmitted(TransmittedEvent e)
+    {
+        if (T1FromReplyWait)
+        {
+            SetT1FromReplyWait(e);
+        }
+
+        BurstTransmitted?.Invoke(e);
+    }
+
+    /// <summary>For the bracket proof: gives the session to the peer the retry time the library says this burst's reply should take.</summary>
+    internal void SetT1FromReplyWait(TransmittedEvent e)
+    {
+        if (e.Address.IsEveryone || !_linked.TryGetValue(e.Address.Key, out Ax25Session? session))
+        {
+            return;
+        }
+
+        TimeSpan t1 = TimeSpan.FromSeconds(e.ReplyWaitUpperSeconds);
+        session.Context.T1V = t1;
+        session.Context.Srt = t1 / 2;
+    }
+
+    /// <summary>Raised on the stack's thread for each T1 expiry, before the stack acts on it. For the bracket proof.</summary>
+    internal event Action? T1Expired;
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
@@ -435,17 +484,30 @@ internal sealed class Ax25Link : IAsyncDisposable
         }
 
         _host.LinkState -= OnLinkState;
+        _host.Transmitted -= OnTransmitted;
         await Transport.DisposeAsync().ConfigureAwait(false);
         _port.Dispose();
     }
 
-    private void Configure(Ax25Session session) => session.DataLinkSignalEmitted += (_, signal) => _onSignal?.Invoke(session, signal);
+    private void Configure(Ax25Session session)
+    {
+        session.DataLinkSignalEmitted += (_, signal) => _onSignal?.Invoke(session, signal);
+        session.TransitionFired += (_, _) =>
+        {
+            if (session.CurrentTrigger is T1Expiry)
+            {
+                Interlocked.Increment(ref _t1Expiries);
+                T1Expired?.Invoke();
+            }
+        };
+    }
 
     /// <summary>For a test or a detail trace: every frame the stack sends or receives, in a few words.</summary>
     internal Action<string>? FrameTrace { get; set; }
 
     private void OnFrameTraced(object? sender, Ax25FrameEventArgs e)
     {
+        FrameObserved?.Invoke(e.Direction == FrameDirection.Transmitted, e.Frame);
         FrameTrace?.Invoke($"{(e.Direction == FrameDirection.Transmitted ? "tx" : "rx")} {e.Frame.FrameType} {e.Frame.Source.Callsign}>{e.Frame.Destination.Callsign} ns={e.Frame.Ns} nr={e.Frame.Nr} pf={e.Frame.PollFinal} cmd={e.Frame.IsCommand} info={e.Frame.Info.Length}");
         if (e.Direction == FrameDirection.Transmitted && e.Frame.FrameType == Ax25FrameType.I)
         {

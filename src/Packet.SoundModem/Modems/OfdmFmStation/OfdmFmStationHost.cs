@@ -89,6 +89,18 @@ public sealed class OfdmFmStationHostOptions
     /// <summary>A test's hook, called on a worker thread when a job is waiting and before it runs it, so that a test can hold a job in flight.</summary>
     internal Action? BeforeJob { get; init; }
 
+    /// <summary>
+    /// A test's hook: how many of the station's samples to delay the hand-up of a burst's datagrams and its <see cref="OfdmFmStationHost.BurstFinished"/>, modelling a host whose decode is slower than the
+    /// station's own clock. The header's <see cref="OfdmFmStationHost.Receiving"/> is not delayed. Zero (the default) is no delay.
+    /// </summary>
+    internal int DecodeDelaySamples { get; init; }
+
+    /// <summary>A test's hook: asked for the delay, in samples, of each burst's hand-up when it is raised, so that the delay can follow the burst's airtime. When set it replaces <see cref="DecodeDelaySamples"/>.</summary>
+    internal Func<int>? DecodeDelaySource { get; init; }
+
+    /// <summary>A test's hook: called with each datagram as soon as the station has decoded it, before any modelled decode delay. Called inside the host's lock: return promptly and do not call the host.</summary>
+    internal Action<ReceivedEvent>? Decoded { get; init; }
+
     /// <summary>A test's hook: wraps what the host gives the station's clock, so that a test can see every push, skip and transmit start and end the station was told.</summary>
     internal Func<IStationClockInput, IStationClockInput>? ClockInputWrapper { get; init; }
 
@@ -156,6 +168,10 @@ public sealed class OfdmFmStationHost : IDisposable
     private readonly SemaphoreSlim _work = new(0);
     private readonly Thread[] _workers;
     private readonly Action? _beforeJob;
+    private readonly int _decodeDelaySamples;
+    private readonly Func<int>? _decodeDelaySource;
+    private readonly Action<ReceivedEvent>? _decoded;
+    private readonly Queue<DelayedEvent> _delayed = new();
     private readonly Action<bool?>? _afterExternalBusy;
     private readonly IChannelBusySource? _radio;
     private readonly ConcurrentQueue<Signal> _inbox = new();
@@ -247,6 +263,9 @@ public sealed class OfdmFmStationHost : IDisposable
         _burstGain = (float)Math.Pow(10, options.BurstLevelDb / 20);
         _channel = channel;
         _beforeJob = options.BeforeJob;
+        _decodeDelaySamples = options.DecodeDelaySamples;
+        _decodeDelaySource = options.DecodeDelaySource;
+        _decoded = options.Decoded;
         _afterExternalBusy = options.AfterExternalBusy;
         _signalScheduler = options.SignalScheduler ?? TaskScheduler.Default;
         _time = options.TimeProvider ?? TimeProvider.System;
@@ -271,7 +290,9 @@ public sealed class OfdmFmStationHost : IDisposable
         _station.ModemSent += OnModemSent;
 
         // Raised inside the lock, on the receive thread. The flag stops the rest of a call that was disposing the host from inside a handler.
-        _station.Received += e => { if (!_disposed) { Received?.Invoke(e); } };
+        _station.Received += OnReceived;
+        _station.Receiving += e => { if (!_disposed) { Receiving?.Invoke(e); } };
+        _station.BurstFinished += OnBurstFinished;
         _station.LinkState += e => { if (!_disposed) { LinkState?.Invoke(e); } };
         _station.PathReport += e => { if (!_disposed) { PathReport?.Invoke(e); } };
         _station.Identified += e => { if (!_disposed) { Identified?.Invoke(e); } };
@@ -323,6 +344,18 @@ public sealed class OfdmFmStationHost : IDisposable
 
     /// <summary>A datagram arrived. Raised on the receive thread inside the host's lock: return promptly and do not call the host. The datagram's memory is valid only during the call.</summary>
     public event Action<ReceivedEvent>? Received;
+
+    /// <summary>
+    /// The header of a burst from another station has been read, with the sender as a link address (empty when none is known) and the end of its audio on the station's clock. Same rules as <see cref="Received"/>.
+    /// Every one is closed by exactly one <see cref="BurstFinished"/>.
+    /// </summary>
+    public event Action<ReceivingEvent>? Receiving;
+
+    /// <summary>
+    /// Everything a burst carried has been handed up, or it can carry nothing (failed, dropped or lost). Same rules as <see cref="Received"/>. With the test hook <c>DecodeDelaySamples</c> set, this is delayed with the
+    /// datagrams, so the bracket outlasts the modelled decode.
+    /// </summary>
+    public event Action<BurstFinishedEvent>? BurstFinished;
 
     /// <summary>The state of the link to a station changed. Same rules as <see cref="Received"/>.</summary>
     public event Action<LinkStateEvent>? LinkState;
@@ -738,6 +771,7 @@ public sealed class OfdmFmStationHost : IDisposable
             PollCarrier();
             _book.Heard(samples);
             HandOver();
+            ReleaseDelayed();
         }
     }
 
@@ -753,6 +787,7 @@ public sealed class OfdmFmStationHost : IDisposable
             ApplyInbox();
             _book.Keyed(count);
             HandOver();
+            ReleaseDelayed();
         }
     }
 
@@ -1004,6 +1039,60 @@ public sealed class OfdmFmStationHost : IDisposable
     }
 
     private void OnReceiveAudioLost() => Interlocked.Increment(ref _audioLost);
+
+    private void OnReceived(ReceivedEvent e)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _decoded?.Invoke(e);
+        int delay = _decodeDelaySource?.Invoke() ?? _decodeDelaySamples;
+        if (delay <= 0)
+        {
+            Received?.Invoke(e);
+            return;
+        }
+
+        _delayed.Enqueue(new DelayedEvent(_station.SampleCount + delay, e with { Datagram = e.Datagram.ToArray() }, null));
+    }
+
+    private void OnBurstFinished(BurstFinishedEvent e)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        int delay = _decodeDelaySource?.Invoke() ?? _decodeDelaySamples;
+        if (delay <= 0)
+        {
+            BurstFinished?.Invoke(e);
+            return;
+        }
+
+        _delayed.Enqueue(new DelayedEvent(_station.SampleCount + delay, null, e));
+    }
+
+    /// <summary>Raises the datagrams and closes whose modelled decode has finished, in the order they were queued.</summary>
+    private void ReleaseDelayed()
+    {
+        while (_delayed.Count > 0 && _delayed.Peek().Due <= _station.SampleCount)
+        {
+            DelayedEvent e = _delayed.Dequeue();
+            if (e.Received is { } received)
+            {
+                Received?.Invoke(received);
+            }
+            else if (e.Finished is { } finished)
+            {
+                BurstFinished?.Invoke(finished);
+            }
+        }
+    }
+
+    private readonly record struct DelayedEvent(long Due, ReceivedEvent? Received, BurstFinishedEvent? Finished);
 
     private void RunWorker()
     {
