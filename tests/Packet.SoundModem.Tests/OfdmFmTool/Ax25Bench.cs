@@ -26,21 +26,90 @@ namespace Packet.SoundModem.Tests.OfdmFmTool;
 /// </list>
 /// <para>The stack's own dial polls in real time (<c>ConnectAsync</c>), but only to return the session and to raise an event nobody here uses; it changes nothing in the link, and the call is followed through the link's signals instead.</para>
 /// </remarks>
+internal enum TimerHoldPolicy
+{
+    /// <summary>The stack clock always advances.</summary>
+    None,
+
+    /// <summary>The stack clock stops while the channel is busy: the PH-BUSY timer hold on carrier sense alone.</summary>
+    ChannelBusy,
+
+    /// <summary>The stack clock stops while the channel is busy or a burst from the peer is still being decoded (Receiving to BurstFinished).</summary>
+    Bracket,
+}
+
 internal sealed class Ax25Bench : IAsyncDisposable
 {
     private const int BlockMilliseconds = 20;
     private readonly Lock _timeline = new();
+    private long _t1Expiries;
+    private long _wrongT1Expiries;
+    private long _bracketClearSteps;
+    private long _replyWaits;
+    private double _replyWaitSum;
+    private double _replyWaitMin = double.PositiveInfinity;
+    private double _replyWaitMax;
 
-    public Ax25Bench(int noiseSeed = 5)
+    public Ax25Bench(int noiseSeed = 5, int decodeDelaySamples = 0, bool t1FromReplyWait = false)
     {
         _noise = new Random(noiseSeed);
         Clock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
-        Caller = new Side("G4ABC-1", 11, Clock);
-        Answerer = new Side("M0XYZ-1", 12, Clock);
+        Caller = new Side("G4ABC-1", 11, Clock, decodeDelaySamples, t1FromReplyWait);
+        Answerer = new Side("M0XYZ-1", 12, Clock, decodeDelaySamples, t1FromReplyWait);
         Caller.Rig.Air.Timeline = _timeline;
         Answerer.Rig.Air.Timeline = _timeline;
         Caller.Rig.Air.Radiated = chunk => Hear(Caller, Answerer, chunk);
         Answerer.Rig.Air.Radiated = chunk => Hear(Answerer, Caller, chunk);
+        Caller.Link.T1Expired += () => OnT1Expired(Caller);
+        Answerer.Link.T1Expired += () => OnT1Expired(Answerer);
+        if (t1FromReplyWait)
+        {
+            Caller.Rig.Host.Transmitted += e => OnReplyWait(Caller, e);
+            Answerer.Rig.Host.Transmitted += e => OnReplyWait(Answerer, e);
+        }
+    }
+
+    /// <summary>How the stack clock is held against the channel and the bracket. Set before <see cref="StartAsync"/>.</summary>
+    public TimerHoldPolicy HoldTimers { get; set; }
+
+    /// <summary>T1 expiries seen by both stacks.</summary>
+    public long T1Expiries => Interlocked.Read(ref _t1Expiries);
+
+    /// <summary>T1 expiries seen while the stack's own station had an open bracket, so a reply from the peer was being received or decoded: the wrong ones the bracket is meant to remove.</summary>
+    public long WrongT1Expiries => Interlocked.Read(ref _wrongT1Expiries);
+
+    /// <summary>Pump steps of <see cref="BlockMilliseconds"/> spent with a bracket open and the channel clear: the decode window the bracket policy holds the stack clock through and the channel policy does not.</summary>
+    public long BracketClearSteps => Interlocked.Read(ref _bracketClearSteps);
+
+    /// <summary>The mean, smallest and largest upper reply wait the library gave for a transmitted burst, seconds; zero until one has been sent.</summary>
+    public (double Mean, double Min, double Max) ReplyWaits
+    {
+        get
+        {
+            long count = Interlocked.Read(ref _replyWaits);
+            return count == 0 ? (0, 0, 0) : (Volatile.Read(ref _replyWaitSum) / count, Volatile.Read(ref _replyWaitMin), Volatile.Read(ref _replyWaitMax));
+        }
+    }
+
+    private void OnReplyWait(Side side, TransmittedEvent e)
+    {
+        side.Link.SetT1FromReplyWait(e);
+        Interlocked.Increment(ref _replyWaits);
+        lock (_timeline)
+        {
+            _replyWaitSum += e.ReplyWaitUpperSeconds;
+            _replyWaitMin = Math.Min(_replyWaitMin, e.ReplyWaitUpperSeconds);
+            _replyWaitMax = Math.Max(_replyWaitMax, e.ReplyWaitUpperSeconds);
+        }
+    }
+
+    private void OnT1Expired(Side self)
+    {
+        Interlocked.Increment(ref _t1Expiries);
+        if (self.Rig.BracketOpen)
+        {
+            Interlocked.Increment(ref _wrongT1Expiries);
+        }
     }
 
     public FakeTimeProvider Clock { get; }
@@ -117,6 +186,17 @@ internal sealed class Ax25Bench : IAsyncDisposable
         }
     }
 
+    private bool TimersHeld()
+    {
+        if (HoldTimers == TimerHoldPolicy.None)
+        {
+            return false;
+        }
+
+        bool busy = Caller.Rig.Busy || Answerer.Rig.Busy;
+        return HoldTimers == TimerHoldPolicy.ChannelBusy ? busy : busy || Caller.Rig.BracketOpen || Answerer.Rig.BracketOpen;
+    }
+
     private Task PumpCoreAsync(Func<bool> until, string because) =>
         StationRig.PumpAsync(
             [.. Caller.Rests, .. Answerer.Rests],
@@ -127,7 +207,18 @@ internal sealed class Ax25Bench : IAsyncDisposable
                     return true;
                 }
 
-                Clock.Advance(TimeSpan.FromMilliseconds(BlockMilliseconds));
+                bool busy = Caller.Rig.Busy || Answerer.Rig.Busy;
+                bool bracket = Caller.Rig.BracketOpen || Answerer.Rig.BracketOpen;
+                if (bracket && !busy)
+                {
+                    Interlocked.Increment(ref _bracketClearSteps);
+                }
+
+                if (!TimersHeld())
+                {
+                    Clock.Advance(TimeSpan.FromMilliseconds(BlockMilliseconds));
+                }
+
                 return false;
             },
             because,
@@ -172,14 +263,14 @@ internal sealed class Ax25Bench : IAsyncDisposable
     {
         private readonly List<string> _lines = [];
 
-        public Side(string call, int seed, TimeProvider clock)
+        public Side(string call, int seed, TimeProvider clock, int decodeDelaySamples = 0, bool t1FromReplyWait = false)
         {
             Call = call;
-            Rig = new StationRig(seed: seed, cold: true);
+            Rig = new StationRig(seed: seed, cold: true, decodeDelaySamples: decodeDelaySamples);
             Log = new StampedLog(clock, line => { lock (_lines) { _lines.Add(line); } });
             Session = new ToolSession(Rig.Host, call, null, false, true, Log, clock) { Ax25Mode = true };
             Session.Start().Should().BeNull();
-            Link = new Ax25Link(Rig.Host, Rig.Channel, call, clock, Log);
+            Link = new Ax25Link(Rig.Host, Rig.Channel, call, clock, Log) { T1FromReplyWait = t1FromReplyWait };
 
             // Two sources, not one combined: each signal is awaited on its own, so none collects a continuation at every look.
             Rests = [new RestSource(() => Link.Transport.AtRest, Link.Transport.Changed), new RestSource(() => Session.AtRest, Session.Changed)];

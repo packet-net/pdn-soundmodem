@@ -30,6 +30,7 @@ internal sealed class Ax25Link : IAsyncDisposable
     private Ax25Listener? _listener;
     private Action<Ax25Session, DataLinkSignal>? _onSignal;
     private volatile bool _closing;
+    private long _t1Expiries;
 
     /// <param name="host">The station host, already given its identity.</param>
     /// <param name="channel">The channel the host listens on.</param>
@@ -413,8 +414,11 @@ internal sealed class Ax25Link : IAsyncDisposable
         LinkView view = state is { } s ? new LinkView(s.Located, s.RateBitsPerSecond, s.RecommendedRateBitsPerSecond) : new LinkView(false, null, null);
         Tuning tuning = LinkTuner.Compute(view);
         session.Context.K = tuning.K;
-        session.Context.T1V = tuning.T1V;
-        session.Context.Srt = tuning.T1V / 2;
+        if (!T1FromReplyWait)
+        {
+            session.Context.T1V = tuning.T1V;
+            session.Context.Srt = tuning.T1V / 2;
+        }
         if (!_applied.TryGetValue(key, out Tuning before) || before != tuning)
         {
             _applied[key] = tuning;
@@ -424,6 +428,28 @@ internal sealed class Ax25Link : IAsyncDisposable
 
     /// <summary>The stack's counts of the I frames it sent to a peer and how many were repeats.</summary>
     internal (long Sent, long Repeated) CountsFor(string peer) => _counters.TryGetValue(peer, out RepeatCounter? counter) ? counter.Counts : (0, 0);
+
+    /// <summary>T1 expiries this link's sessions have seen, for the bracket proof.</summary>
+    internal long T1Expiries => Interlocked.Read(ref _t1Expiries);
+
+    /// <summary>For the bracket proof: do not let LinkTuner set T1V; the bench sets it from each TransmittedEvent's upper reply wait.</summary>
+    internal bool T1FromReplyWait { get; set; }
+
+    /// <summary>For the bracket proof: gives the session to the peer the retry time the library says this burst's reply should take.</summary>
+    internal void SetT1FromReplyWait(TransmittedEvent e)
+    {
+        if (e.Address.IsEveryone || !_linked.TryGetValue(e.Address.Key, out Ax25Session? session))
+        {
+            return;
+        }
+
+        TimeSpan t1 = TimeSpan.FromSeconds(e.ReplyWaitUpperSeconds);
+        session.Context.T1V = t1;
+        session.Context.Srt = t1 / 2;
+    }
+
+    /// <summary>Raised on the stack's thread for each T1 expiry, before the stack acts on it. For the bracket proof.</summary>
+    internal event Action? T1Expired;
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
@@ -439,7 +465,18 @@ internal sealed class Ax25Link : IAsyncDisposable
         _port.Dispose();
     }
 
-    private void Configure(Ax25Session session) => session.DataLinkSignalEmitted += (_, signal) => _onSignal?.Invoke(session, signal);
+    private void Configure(Ax25Session session)
+    {
+        session.DataLinkSignalEmitted += (_, signal) => _onSignal?.Invoke(session, signal);
+        session.TransitionFired += (_, _) =>
+        {
+            if (session.CurrentTrigger is T1Expiry)
+            {
+                Interlocked.Increment(ref _t1Expiries);
+                T1Expired?.Invoke();
+            }
+        };
+    }
 
     /// <summary>For a test or a detail trace: every frame the stack sends or receives, in a few words.</summary>
     internal Action<string>? FrameTrace { get; set; }
