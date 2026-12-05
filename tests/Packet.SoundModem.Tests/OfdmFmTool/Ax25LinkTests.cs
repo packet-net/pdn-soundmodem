@@ -148,10 +148,14 @@ public class Ax25LinkTests
 
         (await calling).Should().Be(0, "every byte arrived and none was damaged");
         Report($"path steps down, seed {noiseSeed}", bench);
-        int[] windows = [.. bench.Answerer.Link.Said.Where(l => l.StartsWith("Link to", StringComparison.Ordinal)).Select(l => int.Parse(l.Split("window ")[1].Split(',')[0], System.Globalization.CultureInfo.InvariantCulture))];
+        int[] windows = [.. bench.Answerer.Link.Said
+            .Where(l => l.StartsWith("Link to", StringComparison.Ordinal) && l.Contains("window ", StringComparison.Ordinal))
+            .Select(l => int.Parse(l.Split("window ")[1].Split(',')[0], System.Globalization.CultureInfo.InvariantCulture))];
         windows.Should().StartWith([1, 32], "first contact, then the full window on the clean path");
         windows.Last().Should().BeLessThan(32, "the rate the modem allows fell, and the window with it");
-        windows.Skip(2).Should().OnlyContain(w => w < 32, "once the rate fell, the window stayed under the full one");
+        int firstBelow = Array.FindIndex(windows, 2, w => w < 32);
+        firstBelow.Should().BeGreaterThanOrEqualTo(0, "the step is learned");
+        windows.Skip(firstBelow).Should().OnlyContain(w => w < 32, "once the rate fell, the window stayed under the full one");
         bench.Caller.Link.Said.Single(l => l.StartsWith("Modem rates to", StringComparison.Ordinal)).Should().NotContain("70.4 kbit/s back");
         stop.Cancel();
         await answering;

@@ -31,12 +31,12 @@ internal sealed class Ax25Bench : IAsyncDisposable
     private const int BlockMilliseconds = 20;
     private readonly Lock _timeline = new();
 
-    public Ax25Bench(int noiseSeed = 5)
+    public Ax25Bench(int noiseSeed = 5, int callerSeed = 11, int answererSeed = 12)
     {
         _noise = new Random(noiseSeed);
         Clock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
-        Caller = new Side("G4ABC-1", 11, Clock);
-        Answerer = new Side("M0XYZ-1", 12, Clock);
+        Caller = new Side("G4ABC-1", callerSeed, Clock);
+        Answerer = new Side("M0XYZ-1", answererSeed, Clock);
         Caller.Rig.Air.Timeline = _timeline;
         Answerer.Rig.Air.Timeline = _timeline;
         Caller.Rig.Air.Radiated = chunk => Hear(Caller, Answerer, chunk);
