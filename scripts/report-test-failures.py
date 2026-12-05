@@ -10,6 +10,7 @@ caller already knows the tests failed and keeps its own exit code.
 import argparse
 import html
 import os
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -33,6 +34,15 @@ def log_tail(log, n=40):
     return [l for l in text.splitlines() if l.strip()][-n:]
 
 
+def annotation_escape(text):
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def fence_for(text):
+    longest = max((len(r) for r in re.findall(r"`+", text)), default=0)
+    return "`" * max(3, longest + 1)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("root", nargs="?", default="tests")
@@ -40,27 +50,38 @@ def main():
     args = ap.parse_args()
 
     out, md, annotations, total = [], [], 0, 0
-    for trx in sorted(Path(args.root).rglob("TestResults/*.trx")):
-        for name, message, stack in failures(trx):
-            total += 1
-            top = stack[: args.stack_lines]
-            indented = message.replace("\n", "\n  ")
-            out.append(f"FAILED {name}\n  {indented}\n" + "".join(f"    {l}\n" for l in top))
-            md.append(f"<details><summary><code>{html.escape(name)}</code></summary>\n\n```\n{message}\n\n" + "\n".join(top) + "\n```\n</details>\n")
-            if annotations < MAX_ANNOTATIONS:
-                annotations += 1
-                first = message.splitlines()[0][:300]
-                print(f"::error title=Test failed::{name}: {first}".replace("\r", ""))
+    # One TestResults folder per test assembly. An assembly with no readable TRX (crash, hang,
+    # kill, truncated file) gets its platform log tail instead, whatever the others did.
+    for folder in sorted({p.parent for p in Path(args.root).rglob("TestResults/*") if p.suffix in (".trx", ".log")}):
+        parsed = False
+        for trx in sorted(folder.glob("*.trx")):
+            try:
+                found = list(failures(trx))
+            except ET.ParseError as e:
+                print(f"::warning::{trx.name} is unreadable ({e})")
+                continue
+            parsed = True
+            for name, message, stack in found:
+                total += 1
+                top = stack[: args.stack_lines]
+                indented = message.replace("\n", "\n  ")
+                out.append(f"FAILED {name}\n  {indented}\n" + "".join(f"    {l}\n" for l in top))
+                body = message + "\n\n" + "\n".join(top)
+                fence = fence_for(body)
+                md.append(f"<details><summary><code>{html.escape(name)}</code></summary>\n\n{fence}\n{body}\n{fence}\n</details>\n")
+                if annotations < MAX_ANNOTATIONS:
+                    annotations += 1
+                    first = (message.splitlines() or [""])[0][:300]
+                    print(f"::error title=Test failed::{annotation_escape(name + ': ' + first)}")
+        if not parsed:
+            for log in sorted(folder.glob("*.log")):
+                print(f"No usable TRX for {log.name} (the test host may have crashed). Log tail:")
+                print(f"::group::{log.name}")
+                print("\n".join(log_tail(log)))
+                print("::endgroup::")
     if total:
         print(f"\n{total} failed test(s):\n")
         print("\n".join(out))
-    else:
-        # A crash, hang or kill leaves no TRX. The platform's own log is then all there is.
-        print("No failed tests in the TRX reports (the test host may have crashed). Log tails:")
-        for log in sorted(Path(args.root).rglob("TestResults/*.log")):
-            print(f"::group::{log.name}")
-            print("\n".join(log_tail(log)))
-            print("::endgroup::")
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary and total:
