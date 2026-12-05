@@ -274,8 +274,12 @@ public sealed class S5066StationTests(ITestOutputHelper output) : IDisposable
         return path;
     }
 
+    // Every port the daemon listens on is one only this process can be given. The shared KISS
+    // port otherwise stays at its default 8105, and a daemon from another test process on the
+    // same box holding it kills this one at start-up with "Address already in use".
     private static string StationJson(string extra) =>
         "{ \"device\": \"flex:mock\", " + extra
+        + $" \"kissPort\": {FreePorts.Next()},"
         + $" \"waterfall\": {{ \"port\": {FreePorts.Next()} }},"
         + $" \"modems\": [ {{ \"mode\": \"afsk1200\", \"port\": {FreePorts.Next()} }} ] }}";
 
