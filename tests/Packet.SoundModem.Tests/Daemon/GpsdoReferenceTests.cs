@@ -252,7 +252,7 @@ public sealed class GpsdoReferenceTests : IDisposable
     }
 
     [Fact]
-    public async Task A_Tick_Skips_Rather_Than_Waits_While_A_Publication_Is_Stuck()
+    public void A_Tick_Skips_Rather_Than_Waits_While_A_Publication_Is_Stuck()
     {
         // A journal write or page update that hangs must not have a tick a second queue up
         // behind it for ever; the tick returns at once and the next one tries again.
@@ -262,18 +262,32 @@ public sealed class GpsdoReferenceTests : IDisposable
         reference.Changed += _ =>
         {
             inside.Set();
-            release.Wait(TimeSpan.FromSeconds(30));
+            release.Wait();
         };
 
-        Task stuck = Task.Run(() => reference.Receive("gpsdo/state", State("LOCKED", true), retained: false));
-        inside.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue();
+        // Threads of their own, not the pool: on a busy build machine a pool task can sit
+        // unstarted for seconds, which is how this test used to fail (#860).
+        var stuck = new Thread(() => reference.Receive("gpsdo/state", State("LOCKED", true), retained: false))
+        {
+            IsBackground = true,
+        };
+        stuck.Start();
+        try
+        {
+            inside.Wait(Eventually.HangGuard).Should().BeTrue("the publication to reach the subscriber");
 
-        Task<bool> tick = Task.Run(reference.Tick);
-        await Eventually.SignalAsync(tick, "the tick to return rather than block");
-        (await tick).Should().BeFalse("it skipped");
+            bool ran = true;
+            var tick = new Thread(() => ran = reference.Tick()) { IsBackground = true };
+            tick.Start();
+            tick.Join(Eventually.HangGuard).Should().BeTrue("the tick to return rather than block");
+            ran.Should().BeFalse("it skipped");
+        }
+        finally
+        {
+            release.Set();
+        }
 
-        release.Set();
-        await Eventually.SignalAsync(stuck, "stuck to complete");
+        stuck.Join(Eventually.HangGuard).Should().BeTrue("the stuck publication to complete");
         reference.Tick().Should().BeTrue("once the lock is free the tick runs");
     }
 
