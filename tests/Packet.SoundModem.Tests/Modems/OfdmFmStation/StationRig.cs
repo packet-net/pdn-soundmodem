@@ -177,7 +177,7 @@ internal sealed class StationRig : IAsyncDisposable
         Action<bool?>? afterExternalBusy = null, Func<IStationClockInput, IStationClockInput>? clockInput = null, OfdmFmStationHostOptions? morse = null,
         TaskScheduler? signalScheduler = null, bool cold = false, TimeSpan? identifiedAgo = null, TimeSpan? startAt = null, DateTimeOffset? identifiedAt = null,
         double burstLevelDb = 0, double? occupiedBandwidthKhz = null, TimeSpan? identificationInterval = null, TimeSpan? morseInterval = null, TimeSpan? morseAgo = null,
-        double? maxKeyUpSeconds = null)
+        double? maxKeyUpSeconds = null, int decodeDelaySamples = 0)
     {
         Clock = new VirtualAir.Clock();
         if (startAt is { } later)
@@ -189,7 +189,7 @@ internal sealed class StationRig : IAsyncDisposable
         Channel.Csma.Persistence = 255;
         Channel.Csma.TxDelayMilliseconds = txDelayMilliseconds;
         Channel.Csma.TxTailMilliseconds = txTailMilliseconds;
-        Host = new OfdmFmStationHost(Channel, new Random(seed), new OfdmFmStationHostOptions { RunJobsInline = true, SubChannel = subChannel, LeadInMilliseconds = leadInMilliseconds, AfterExternalBusy = afterExternalBusy, ClockInputWrapper = clockInput, MorseToneHz = morse?.MorseToneHz ?? 1500, MorseWordsPerMinute = morse?.MorseWordsPerMinute ?? 20, MorseAmplitude = morse?.MorseAmplitude ?? 0.8, BurstLevelDb = burstLevelDb, SignalScheduler = signalScheduler, TimeProvider = Clock, LastIdentification = identifiedAt ?? (identifiedAgo is { } ago ? Clock.GetUtcNow() - ago : cold ? null : Clock.GetUtcNow()), OccupiedBandwidthKhz = occupiedBandwidthKhz, IdentificationInterval = identificationInterval ?? OfdmFmStationHostOptions.DefaultIdentificationInterval, MorseIdentificationInterval = morseInterval ?? OfdmFmStationHostOptions.DefaultMorseIdentificationInterval, LastMorseIdentification = morseAgo is { } m ? Clock.GetUtcNow() - m : null, MaxKeyUpSecondsOverride = maxKeyUpSeconds });
+        Host = new OfdmFmStationHost(Channel, new Random(seed), new OfdmFmStationHostOptions { RunJobsInline = true, SubChannel = subChannel, LeadInMilliseconds = leadInMilliseconds, AfterExternalBusy = afterExternalBusy, ClockInputWrapper = clockInput, MorseToneHz = morse?.MorseToneHz ?? 1500, MorseWordsPerMinute = morse?.MorseWordsPerMinute ?? 20, MorseAmplitude = morse?.MorseAmplitude ?? 0.8, BurstLevelDb = burstLevelDb, SignalScheduler = signalScheduler, TimeProvider = Clock, LastIdentification = identifiedAt ?? (identifiedAgo is { } ago ? Clock.GetUtcNow() - ago : cold ? null : Clock.GetUtcNow()), OccupiedBandwidthKhz = occupiedBandwidthKhz, IdentificationInterval = identificationInterval ?? OfdmFmStationHostOptions.DefaultIdentificationInterval, MorseIdentificationInterval = morseInterval ?? OfdmFmStationHostOptions.DefaultMorseIdentificationInterval, LastMorseIdentification = morseAgo is { } m ? Clock.GetUtcNow() - m : null, MaxKeyUpSecondsOverride = maxKeyUpSeconds, DecodeDelaySamples = decodeDelaySamples });
         Air = new StationAir(Channel, Clock, () => Host.SampleCount) { BlockAtKey = blockAtKey };
         Channel.KeyupEnded += KeyupEnded;
         Channel.TransmitRejected += (_, _, _) => KeyupEnded();
@@ -224,6 +224,23 @@ internal sealed class StationRig : IAsyncDisposable
             lock (_gate)
             {
                 _received.Add((e.Datagram.ToArray(), e.FromKey, e.Addressing));
+            }
+        };
+        Host.ChannelBusy += e => Volatile.Write(ref _busy, e.Busy ? 1 : 0);
+        Host.Receiving += e =>
+        {
+            Interlocked.Increment(ref _openBrackets);
+            lock (_gate)
+            {
+                _receiving.Add(e);
+            }
+        };
+        Host.BurstFinished += e =>
+        {
+            Interlocked.Decrement(ref _openBrackets);
+            lock (_gate)
+            {
+                _finished.Add(e);
             }
         };
         Host.ModemSent += e =>
@@ -261,6 +278,10 @@ internal sealed class StationRig : IAsyncDisposable
     private readonly List<long> _withdrawn = [];
     private readonly List<TransmittedEvent> _transmitted = [];
     private readonly List<(byte[] Datagram, uint FromKey, Addressing Addressing)> _received = [];
+    private readonly List<ReceivingEvent> _receiving = [];
+    private readonly List<BurstFinishedEvent> _finished = [];
+    private int _openBrackets;
+    private int _busy;
     private readonly List<string> _notices = [];
     private readonly List<ModemSentEvent> _modemSent = [];
     private readonly List<IdentifiedEvent> _identified = [];
@@ -296,6 +317,18 @@ internal sealed class StationRig : IAsyncDisposable
     public TransmittedEvent[] Transmitted { get { lock (_gate) { return [.. _transmitted]; } } }
 
     public (byte[] Datagram, uint FromKey, Addressing Addressing)[] Received { get { lock (_gate) { return [.. _received]; } } }
+
+    /// <summary>True while a burst from another station has been read and not yet finished (or its modelled decode not yet handed up).</summary>
+    public bool BracketOpen => Volatile.Read(ref _openBrackets) > 0;
+
+    /// <summary>The station's channel-busy state, as the host last raised it.</summary>
+    public bool Busy => Volatile.Read(ref _busy) != 0;
+
+    /// <summary>The headers read, in order.</summary>
+    public ReceivingEvent[] Receiving { get { lock (_gate) { return [.. _receiving]; } } }
+
+    /// <summary>The brackets closed, in order.</summary>
+    public BurstFinishedEvent[] BurstFinished { get { lock (_gate) { return [.. _finished]; } } }
 
     public ModemSentEvent[] ModemSent { get { lock (_gate) { return [.. _modemSent]; } } }
 
