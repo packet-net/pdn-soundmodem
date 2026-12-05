@@ -45,6 +45,7 @@ internal sealed class StationAir(SoundModemChannel channel, VirtualAir.Clock clo
     private int _failAttempt;
     private volatile bool _keyed;
     private volatile bool _overlapped;
+    private volatile bool _collided;
     private int _overlaps;
     private long _keyedSamples;
     private long _lastKeyupSamples;
@@ -74,6 +75,18 @@ internal sealed class StationAir(SoundModemChannel channel, VirtualAir.Clock clo
     /// each channel hears is the thread scheduler's choice and the run cannot be reproduced. <see cref="StationRig.PumpAsync(Func{bool}, string, StationRig[])"/> fails on it rather than carry on.
     /// </summary>
     public bool Overlapped => _overlapped;
+
+    /// <summary>
+    /// True: a key-up that starts while another radio is keyed is counted in <see cref="Overlaps"/> and does not set <see cref="Overlapped"/>, so a pump does not fail on it. Whoever sets it models what the overlap does
+    /// (<see cref="Collided"/> is theirs to set from <see cref="OnKeyed"/>).
+    /// </summary>
+    public bool AllowOverlap { get; set; }
+
+    /// <summary>Set by whoever models collisions, from <see cref="OnKeyed"/>: the burst now being sent overlapped another and is lost to every receiver. Cleared at each key-up.</summary>
+    public bool Collided { get => _collided; set => _collided = value; }
+
+    /// <summary>Called on the transmitter's thread once the PTT is down, after the overlap with another radio has been noted and <see cref="OnKey"/> has run.</summary>
+    public Action? OnKeyed { get; set; }
 
     /// <summary>How many times this radio keyed while another on its timeline was keyed: the collisions it caused.</summary>
     public int Overlaps => Volatile.Read(ref _overlaps);
@@ -122,14 +135,16 @@ internal sealed class StationAir(SoundModemChannel channel, VirtualAir.Clock clo
         _startCount = count();
         _audio = [];
         Volatile.Write(ref _keyedSamples, 0);
+        _collided = false;
         _keyed = true;
         if (Interlocked.Increment(ref KeyedOn.GetValue(Timeline, _ => new()).Value) > 1)
         {
-            _overlapped = true;
+            _overlapped |= !AllowOverlap;
             Interlocked.Increment(ref _overlaps);
         }
 
         OnKey?.Invoke();
+        OnKeyed?.Invoke();
         if (BlockAtKey)
         {
             channel.ProcessReceive(Silence);

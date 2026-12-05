@@ -23,6 +23,19 @@ internal enum TimerHoldPolicy
     Bracket,
 }
 
+/// <summary>What two radios keyed at once do on the bench.</summary>
+internal enum CollisionModel
+{
+    /// <summary>The run is ended where it happens: which radio's audio is written first is the thread scheduler's, so the run cannot be reproduced. Each overlap is counted.</summary>
+    Strict,
+
+    /// <summary>
+    /// Both bursts are lost. Each station is given the other's carrier (busy from the other's key-down to its key-up, so the station holds its transmissions while it is up), and a radio that is keyed hears nothing. A key-up that overlaps another is marked, and
+    /// everything it radiates from then on reaches the other station as silence, so neither burst decodes; the run carries on and the stacks recover by retrying.
+    /// </summary>
+    Lose,
+}
+
 /// <summary>What one transfer measured. The counts are the bench's own, taken independently of the policy that held the clocks.</summary>
 /// <param name="Completed">Every byte arrived, undamaged, and no collision ended the run.</param>
 /// <param name="Collisions">Overlapping key-ups seen. A run that saw one is ended there: the collision is counted and recovery from it is not simulated.</param>
@@ -71,8 +84,9 @@ internal sealed class Ax25Bench : IAsyncDisposable
     /// <param name="t1FromReplyWait">T1 is set from each burst's upper reply wait, not the tuner.</param>
     /// <param name="stationSeed">When given, seeds both stations' random sources (the host's and the channel's, a different pair for each station) and nothing else is fixed.</param>
     /// <param name="decodeDelayAirtimeFactor">When above zero, each burst's hand-up is delayed by this many times that burst's airtime, in place of <paramref name="decodeDelaySamples"/>.</param>
+    /// <param name="sharedCarrier">Under <see cref="CollisionModel.Lose"/>: give each station the other's carrier. Off, the stations cannot hear each other key and collide whenever both queue at once.</param>
     /// <param name="receiverNoise">The standard deviation of white noise added to everything a station hears, 0 for none.</param>
-    public Ax25Bench(int noiseSeed = 5, int decodeDelaySamples = 0, bool t1FromReplyWait = false, int? stationSeed = null, double decodeDelayAirtimeFactor = 0, double receiverNoise = 0)
+    public Ax25Bench(int noiseSeed = 5, int decodeDelaySamples = 0, bool t1FromReplyWait = false, int? stationSeed = null, double decodeDelayAirtimeFactor = 0, double receiverNoise = 0, CollisionModel collisions = CollisionModel.Strict, bool sharedCarrier = true)
     {
         _noise = new Random(noiseSeed);
         _receiverNoise = receiverNoise;
@@ -80,6 +94,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
         Func<int>? callerDelay = decodeDelayAirtimeFactor > 0 ? () => (int)Math.Round(decodeDelayAirtimeFactor * Answerer!.Rig.Air.KeyedSamples) : null;
         Func<int>? answererDelay = decodeDelayAirtimeFactor > 0 ? () => (int)Math.Round(decodeDelayAirtimeFactor * Caller!.Rig.Air.KeyedSamples) : null;
         (int callerHost, int callerChannel, int answererHost, int answererChannel) = stationSeed is { } n ? (1000 + 2 * n, 3000 + 2 * n, 1001 + 2 * n, 3001 + 2 * n) : (11, 3, 12, 3);
+        _collisions = collisions;
         Caller = new Side("G4ABC-1", callerHost, callerChannel, epoch, decodeDelaySamples, callerDelay, t1FromReplyWait, e => OnDecoded(Caller!, e));
         Answerer = new Side("M0XYZ-1", answererHost, answererChannel, epoch, decodeDelaySamples, answererDelay, t1FromReplyWait, e => OnDecoded(Answerer!, e));
         Caller.Rig.Air.Timeline = _timeline;
@@ -88,7 +103,41 @@ internal sealed class Ax25Bench : IAsyncDisposable
         Answerer.Rig.Air.Radiated = chunk => Hear(Answerer, Caller, chunk);
         Watch(Caller, Answerer);
         Watch(Answerer, Caller);
+        if (collisions == CollisionModel.Lose)
+        {
+            Caller.Rig.Air.AllowOverlap = true;
+            Answerer.Rig.Air.AllowOverlap = true;
+            Caller.Rig.Air.OnKeyed = () => NoteKeyed(Caller, Answerer);
+            Answerer.Rig.Air.OnKeyed = () => NoteKeyed(Answerer, Caller);
+
+            if (sharedCarrier)
+            {
+                // The carrier indication each station is given of the other: busy from the other's key-down to its key-up.
+                Caller.Rig.Air.OnKeyed += () => Answerer.Rig.Host.IndicateCarrierForTests(true);
+                Answerer.Rig.Air.OnKeyed += () => Caller.Rig.Host.IndicateCarrierForTests(true);
+                Caller.Rig.Air.OnUnkey = () => Answerer.Rig.Host.IndicateCarrierForTests(false);
+                Answerer.Rig.Air.OnUnkey = () => Caller.Rig.Host.IndicateCarrierForTests(false);
+            }
+        }
         Caller.Link.AllBytesDelivered += () => Interlocked.CompareExchange(ref _deliveredAt, Caller.Rig.Host.SampleCount, -1);
+    }
+
+    private readonly CollisionModel _collisions;
+    private long _heardChunks;
+    private long _silencedChunks;
+    private long _deafChunks;
+
+    /// <summary>Chunks of audio a station heard whole, heard as silence because the burst that carried them overlapped another, and did not hear because it was keyed itself. Under <see cref="CollisionModel.Lose"/>.</summary>
+    public (long Heard, long Silenced, long Deaf) ChunkFates => (Interlocked.Read(ref _heardChunks), Interlocked.Read(ref _silencedChunks), Interlocked.Read(ref _deafChunks));
+
+    private static void NoteKeyed(Side self, Side other)
+    {
+        // Either thread, whichever keyed second, sees the other keyed and marks both; marking twice is harmless.
+        if (other.Rig.Air.Keyed)
+        {
+            self.Rig.Air.Collided = true;
+            other.Rig.Air.Collided = true;
+        }
     }
 
     /// <summary>How each station's stack clock is held against the channel and the bracket. Set before <see cref="StartAsync"/>.</summary>
@@ -413,6 +462,25 @@ internal sealed class Ax25Bench : IAsyncDisposable
         {
             to.Rig.Channel.ProcessReceive(new float[chunk.Length]);
             return;
+        }
+
+        if (_collisions == CollisionModel.Lose)
+        {
+            if (to.Rig.Air.Keyed)
+            {
+                // A keyed radio hears nothing; its channel is fed only its own keyed audio.
+                Interlocked.Increment(ref _deafChunks);
+                return;
+            }
+
+            if (from.Rig.Air.Collided)
+            {
+                Interlocked.Increment(ref _silencedChunks);
+                to.Rig.Channel.ProcessReceive(new float[chunk.Length]);
+                return;
+            }
+
+            Interlocked.Increment(ref _heardChunks);
         }
 
         double sigma = NoiseFor?.Invoke(from, keyup) ?? _receiverNoise;
