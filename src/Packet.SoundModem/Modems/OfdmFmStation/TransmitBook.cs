@@ -109,6 +109,22 @@ internal sealed class TransmitBook(IStationClockInput station)
     }
 
     /// <summary>
+    /// The outstanding request, when the count has reached its earliest sample and it has not been handed over, without taking it. For a host that must
+    /// decide whether it may go (the duty limit) before it commits to handing it over.
+    /// </summary>
+    public bool DueNow(out long id)
+    {
+        if (_pendingId is { } pending && !_pendingHandedOver && SampleCount >= _pendingEarliest)
+        {
+            id = pending;
+            return true;
+        }
+
+        id = 0;
+        return false;
+    }
+
+    /// <summary>
     /// The outstanding request, once the count has reached its earliest sample and it has not been handed over: true once for each request.
     /// </summary>
     public bool TakeDue(out long id)

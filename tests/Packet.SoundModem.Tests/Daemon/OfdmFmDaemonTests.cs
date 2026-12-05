@@ -457,4 +457,27 @@ public class OfdmFmDaemonTests : IDisposable
                 ["txtail"] = 1,
             });
     }
+
+    [Fact]
+    public async Task A_Burst_Over_The_Key_Up_Bound_Is_Refused_And_Not_Keyed()
+    {
+        await using var a = new StationRig(seed: 11, maxKeyUpSeconds: 0.2);
+        var notices = new ConcurrentQueue<string>();
+        a.Host.Notice += notices.Enqueue;
+        a.Host.SetIdentity("G4ABC").Should().Be(M0LTE.OfdmFm.IdentityResult.Accepted);
+        a.StartTransmitter();
+        byte[] payload = new byte[200];
+        new Random(5).NextBytes(payload);
+
+        a.Host.Send(payload, LinkAddress.Everyone, LinkAddress.FromAscii("G4ABC-1"), LinkProtocol.NoLayer3, new HostTag(1))
+            .Should().Be(M0LTE.OfdmFm.SendResult.Accepted);
+        await StationRig.PumpAsync(
+            () => notices.Any(n => n.Contains("key-up bound", StringComparison.Ordinal)),
+            "the key-up bound to refuse the burst", a);
+
+        a.Transmitted.Should().BeEmpty("the burst is refused back to the station, not parked");
+        a.Air.Keyups.Should().BeEmpty("nothing was keyed");
+        notices.Should().ContainSingle(n => n.Contains("duty limit", StringComparison.Ordinal));
+    }
+
 }
