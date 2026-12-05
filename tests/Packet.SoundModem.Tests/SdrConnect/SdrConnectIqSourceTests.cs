@@ -40,7 +40,7 @@ public sealed class SdrConnectIqSourceTests : IDisposable
         _owned.Add(source);
         Task opening = source.OpenAsync(TestContext.Current.CancellationToken);
         FakeSdrConnect fake = await host.NextAsync();
-        await opening;
+        await Eventually.SignalAsync(opening, "the open to finish");
         return (source, fake);
     }
 
@@ -113,9 +113,16 @@ public sealed class SdrConnectIqSourceTests : IDisposable
         // While a set is under way SDRconnect answers a get with the value it is leaving (#701
         // measured half a second for a rate). Taken at the open, an old LO 75 kHz away puts the
         // channel where the IQ input refuses it, or a long way from the dial.
+        //
+        // On a fake clock, so the client's one-second watchdog cannot settle the LO while the
+        // report is on its way. On the real clock a loaded CI machine starved the receive loop
+        // of a pool thread for the two-second answer timeout, the watchdog took the old LO as
+        // what the radio does, and the open then said "did not take" (the failure in #860).
         using var host = new FakeSdrConnectHost(f => f.LandAfterGets["device_center_frequency"] = 1);
+        var clock = new FakeTimeProvider();
 
-        (SdrConnectIqSource source, FakeSdrConnect fake) = await OpenAsync(host, Options());
+        (SdrConnectIqSource source, FakeSdrConnect fake) = await OpenAsync(
+            host, Options() with { TimeProvider = clock });
 
         source.CentreFrequencyHz.Should().Be(Centre, "the open waits for the LO it asked for to be reported");
         fake.Value("device_center_frequency").Should().Be("7075000");
