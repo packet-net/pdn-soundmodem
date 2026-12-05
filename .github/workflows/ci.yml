@@ -150,34 +150,25 @@ jobs:
       - name: Test
         if: steps.scope.outputs.full == 'true'
         timeout-minutes: 30
-        run: dotnet test --configuration Release --no-build -- --filter-not-trait "Category=Aspiration" --filter-not-trait "Category=Quarantine"
-
-      # A red build that does not name the test is a reproduce-and-guess cycle every time. The
-      # MTP runner prints only "Failed: 1" and writes the names to a log on the runner, which is
-      # not this machine and is not uploaded - so surface it here. The file is UTF-16, which is
-      # why plain grep finds nothing in it, and it records only failures and skips.
-      - name: Name the failures
-        if: failure()
         run: |
-          found=0
-          while IFS= read -r f; do
-            found=1
-            echo "::group::$(basename "$f")"
-            # Failures first and in full: the log lists every skip too, and on this suite that
-            # is ~190 lines of them - enough to fill a head -200 on its own and push the actual
-            # failures off the end, which is exactly what happened and cost a reproduce-and-guess
-            # cycle. The tail is kept after them for context.
-            log="$(iconv -f UTF-16LE -t UTF-8 "$f" 2>/dev/null || cat "$f")"
-            # MTP writes ANSI colour codes into the log; the per-test "failed <name>" lines
-            # start with an escape sequence, so an unstripped ^failed grep names nothing -
-            # measured on the v0.26.0 release run, which failed a test and could not say which.
-            log="$(sed 's/\x1b\[[0-9;]*m//g' <<<"$log")"
-            grep -A 6 -E "^failed |^\s+failed " <<<"$log" | head -120 || true
-            echo "--- tail ---"
-            grep -vE "^\s*$" <<<"$log" | tail -40
-            echo "::endgroup::"
-          done < <(find tests -path '*/TestResults/*.log' -newermt '-30 minutes' 2>/dev/null)
-          [ "$found" = 1 ] || echo "::warning::no TestResults log found to report"
+          # Old results out first, so the report below only ever sees this run's.
+          find tests -type d -name TestResults -prune -exec rm -rf {} +
+          rc=0
+          dotnet test --configuration Release --no-build -- --filter-not-trait "Category=Aspiration" --filter-not-trait "Category=Quarantine" --report-xunit-trx || rc=$?
+          # The runner prints only "Failed: N" and keeps the detail in a log on this machine, so
+          # name the failures here, in the step that failed.
+          [ "$rc" = 0 ] || python3 scripts/report-test-failures.py tests
+          exit "$rc"
+
+      - name: Upload the test results
+        if: failure() && steps.scope.outputs.full == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: tests/**/TestResults/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Aspiration scoreboard (non-blocking - red here is a to-do, not a break)
         if: steps.scope.outputs.full == 'true'
         continue-on-error: true
