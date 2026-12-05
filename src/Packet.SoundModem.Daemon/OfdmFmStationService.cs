@@ -131,6 +131,14 @@ internal sealed class OfdmFmStationService : IDisposable
             _journal.Write($"ofdm-fm: {Name(e.Address)} heard a burst from us and could not decode it");
 
         _port = OfdmFmFramePort.Attach(channel, _subChannel, _host);
+        _port.IgnoredKissSettingNoted += (setting, count) =>
+        {
+            if (count == 1)
+            {
+                _journal.Write($"ofdm-fm: {setting} ignored, set by the modem");
+                PublishPeers();
+            }
+        };
         _port.HardwareIdentityRead += (callsign, result) =>
         {
             if (result == IdentityResult.Accepted && !string.Equals(_callsign, callsign, StringComparison.Ordinal))
@@ -220,6 +228,9 @@ internal sealed class OfdmFmStationService : IDisposable
 
     /// <summary>The callsign the station transmits as, or null when no host has given one.</summary>
     internal string? Callsign => _callsign;
+
+    /// <summary>KISS settings a host sent that the station ignores, and how many times each.</summary>
+    internal IReadOnlyDictionary<string, int> IgnoredKissSettings => _port.IgnoredKissSettings;
 
     /// <summary>
     /// Gives the station the callsign a host supplied. Returns the station's verdict: accepted,
@@ -314,7 +325,7 @@ internal sealed class OfdmFmStationService : IDisposable
             peers = [.. _peers.Values.OrderBy(p => p.Address, StringComparer.OrdinalIgnoreCase)];
         }
 
-        _page.SetOfdmState(_subChannel, _callsign, peers);
+        _page.SetOfdmState(_subChannel, _callsign, peers, _port.IgnoredKissSettings);
     }
 
     /// <summary>

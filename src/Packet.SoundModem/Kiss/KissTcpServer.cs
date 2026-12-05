@@ -362,28 +362,44 @@ public sealed class KissTcpServer : IAsyncDisposable
             // A modem-driven port owns the channel access itself, so the KISS parameters that
             // describe it are ignored there rather than changing a value the port never reads.
             case KissCommand.TxDelay when frame.Payload.Length >= 1:
-                if (!ModemDriven(TransmitSubChannel(frame.Port, [])))
+                if (ModemDrivenPort(TransmitSubChannel(frame.Port, [])) is { } txDelayPort)
+                {
+                    txDelayPort.NoteIgnoredKissSetting("txdelay");
+                }
+                else
                 {
                     _channel.Csma.TxDelayMilliseconds = frame.Payload[0] * 10;
                 }
 
                 break;
             case KissCommand.Persistence when frame.Payload.Length >= 1:
-                if (!ModemDriven(TransmitSubChannel(frame.Port, [])))
+                if (ModemDrivenPort(TransmitSubChannel(frame.Port, [])) is { } persistencePort)
+                {
+                    persistencePort.NoteIgnoredKissSetting("persistence");
+                }
+                else
                 {
                     _channel.Csma.Persistence = frame.Payload[0];
                 }
 
                 break;
             case KissCommand.SlotTime when frame.Payload.Length >= 1:
-                if (!ModemDriven(TransmitSubChannel(frame.Port, [])))
+                if (ModemDrivenPort(TransmitSubChannel(frame.Port, [])) is { } slotPort)
+                {
+                    slotPort.NoteIgnoredKissSetting("slottime");
+                }
+                else
                 {
                     _channel.Csma.SlotTimeMilliseconds = frame.Payload[0] * 10;
                 }
 
                 break;
             case KissCommand.TxTail when frame.Payload.Length >= 1:
-                if (!ModemDriven(TransmitSubChannel(frame.Port, [])))
+                if (ModemDrivenPort(TransmitSubChannel(frame.Port, [])) is { } tailPort)
+                {
+                    tailPort.NoteIgnoredKissSetting("txtail");
+                }
+                else
                 {
                     _channel.Csma.TxTailMilliseconds = frame.Payload[0] * 10;
                 }
@@ -437,9 +453,9 @@ public sealed class KissTcpServer : IAsyncDisposable
         }
     }
 
-    /// <summary>True when the sub-channel is served by a port that decides its own channel access.</summary>
-    private bool ModemDriven(int subChannel) =>
-        _channel.Ports.TryGetValue(subChannel, out ISubChannelPort? port) && port.ModemDriven;
+    /// <summary>The port on the sub-channel when it decides its own channel access; null otherwise.</summary>
+    private ISubChannelPort? ModemDrivenPort(int subChannel) =>
+        _channel.Ports.TryGetValue(subChannel, out ISubChannelPort? port) && port.ModemDriven ? port : null;
 
     /// <summary>
     /// Where a client's frame is transmitted. A dedicated server ignores the client's nibble

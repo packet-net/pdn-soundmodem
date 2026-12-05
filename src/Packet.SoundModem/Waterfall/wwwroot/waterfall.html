@@ -237,6 +237,7 @@
   #ofdm .peer { white-space: nowrap; }
   #ofdm .peer b { color: var(--ink); font-weight: 500; }
   #ofdm .peer span { color: var(--muted); margin-left: 7px; }
+  #ofdm .peer.ignored { color: var(--amber); }
   #ofdm .none-yet { color: var(--muted); }
 
   main { flex: 1; display: flex; min-height: 0; }
@@ -1653,6 +1654,10 @@ function renderOfdm() {
     calls.push(s.callsign
       ? `<span class="call">${esc(s.callsign)}</span>`
       : `<span class="call none">listening, no callsign</span>`);
+    for (const [name, count] of Object.entries(s.ignored || {})) {
+      rows.push(`<span class="peer ignored">${esc(name)} ignored, set by the modem` +
+        `<span>${count} sent</span></span>`);
+    }
     if (!s.peers.length) {
       rows.push(`<span class="none-yet">No neighbours yet.</span>`);
       continue;

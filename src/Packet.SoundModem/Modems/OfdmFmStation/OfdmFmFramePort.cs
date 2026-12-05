@@ -41,6 +41,7 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
     private readonly Action<ReceivedEvent> _onReceived;
     private readonly Action<TransmittedEvent> _onTransmitted;
     private readonly Action<DroppedEvent> _onDropped;
+    private readonly Dictionary<string, int> _ignoredKiss = new(StringComparer.Ordinal);
     private long _nextTag;
     private long _nonAx25;
     private long _lostOnReceive;
@@ -93,6 +94,38 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
 
     /// <summary>Received frames that a listener on the channel threw on.</summary>
     public long DeliveryFaults => Interlocked.Read(ref _deliveryFaults);
+
+    /// <summary>
+    /// KISS settings this port ignored, by KISS's own name, and how many times each was sent
+    /// since the program started. The station decides all of them itself.
+    /// </summary>
+    public IReadOnlyDictionary<string, int> IgnoredKissSettings
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return new Dictionary<string, int>(_ignoredKiss, StringComparer.Ordinal);
+            }
+        }
+    }
+
+    /// <summary>Raised every time a setting is ignored, on the thread that sent it, with the running count: the journal warns on the first and the page keeps the count current.</summary>
+    public event Action<string, int>? IgnoredKissSettingNoted;
+
+    /// <inheritdoc />
+    public void NoteIgnoredKissSetting(string setting)
+    {
+        int now;
+        lock (_gate)
+        {
+            _ignoredKiss.TryGetValue(setting, out int count);
+            now = count + 1;
+            _ignoredKiss[setting] = now;
+        }
+
+        IgnoredKissSettingNoted?.Invoke(setting, now);
+    }
 
     /// <summary>
     /// A reserved identity frame (<see cref="Ax25Header.IdentityDestination"/>) was consumed and

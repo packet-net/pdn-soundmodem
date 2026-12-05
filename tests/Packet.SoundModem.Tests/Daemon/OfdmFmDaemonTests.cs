@@ -392,4 +392,69 @@ public class OfdmFmDaemonTests : IDisposable
         client.Frames.Count(f => f.Command == KissCommand.Data).Should().Be(
             1, "the advisory is sent at most once a minute to a client");
     }
+
+    [Fact]
+    public async Task An_Ignored_Kiss_Setting_Is_Warned_Once_And_Counted()
+    {
+        var channel = new SoundModemChannel(48000);
+        var lines = new ConcurrentQueue<string>();
+        var journal = new StationJournal("", lines.Enqueue, _ => { });
+        var config = new ModemConfig { SubChannel = 0, Mode = "ofdm-fm" };
+        using var service = new OfdmFmStationService(
+            channel, config, journal, page: null, options: new() { RunJobsInline = true });
+        await using var server = new KissTcpServer(channel, port: 0, subChannel: 0);
+        server.Start();
+
+        foreach (int count in new[] { 34, 33, 33 })
+        {
+            using KissTestClient client = await KissTestClient.ConnectAsync(server);
+            for (int i = 0; i < count; i++)
+            {
+                await client.SendAsync(new KissFrame(0, KissCommand.TxDelay, [20]));
+            }
+
+            await client.FenceAsync();
+        }
+
+        lines.Where(l => l.Contains("txdelay ignored", StringComparison.Ordinal))
+            .Should().ContainSingle("the warning is once per setting per port per start");
+        service.IgnoredKissSettings["txdelay"].Should().Be(100, "every one is counted");
+    }
+
+    [Fact]
+    public async Task On_The_Shared_Port_All_Four_Ignored_Commands_Are_Counted_And_Change_Nothing()
+    {
+        var channel = new SoundModemChannel(48000);
+        var lines = new ConcurrentQueue<string>();
+        var journal = new StationJournal("", lines.Enqueue, _ => { });
+        var config = new ModemConfig { SubChannel = 0, Mode = "ofdm-fm" };
+        using var service = new OfdmFmStationService(
+            channel, config, journal, page: null, options: new() { RunJobsInline = true });
+        await using var server = new KissTcpServer(channel, port: 0);
+        server.Start();
+        using KissTestClient client = await KissTestClient.ConnectAsync(server);
+        int txDelay = channel.Csma.TxDelayMilliseconds;
+        int persistence = channel.Csma.Persistence;
+        int slot = channel.Csma.SlotTimeMilliseconds;
+        int tail = channel.Csma.TxTailMilliseconds;
+
+        await client.SendAsync(new KissFrame(0, KissCommand.TxDelay, [20]));
+        await client.SendAsync(new KissFrame(0, KissCommand.Persistence, [40]));
+        await client.SendAsync(new KissFrame(0, KissCommand.SlotTime, [10]));
+        await client.SendAsync(new KissFrame(0, KissCommand.TxTail, [5]));
+        await client.FenceAsync();
+
+        channel.Csma.TxDelayMilliseconds.Should().Be(txDelay);
+        channel.Csma.Persistence.Should().Be(persistence);
+        channel.Csma.SlotTimeMilliseconds.Should().Be(slot);
+        channel.Csma.TxTailMilliseconds.Should().Be(tail);
+        service.IgnoredKissSettings.Should().BeEquivalentTo(
+            new Dictionary<string, int>
+            {
+                ["txdelay"] = 1,
+                ["persistence"] = 1,
+                ["slottime"] = 1,
+                ["txtail"] = 1,
+            });
+    }
 }
