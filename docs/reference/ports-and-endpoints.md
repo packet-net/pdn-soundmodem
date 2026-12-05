@@ -68,7 +68,7 @@ A host that stops reading is dropped once more than 1 MiB of frames is queued fo
 | `3` | SLOTTIME | host to modem | one byte, times 10 ms; applied at once |
 | `4` | TXTAIL | host to modem | one byte, times 10 ms; applied at once |
 | `5` | full duplex | host to modem | accepted, changes nothing; the channel is half duplex |
-| `6` | SETHW | both | modem-specific; acts on `ms110d-*` modems, see [SETHW on ms110d](#sethw-on-ms110d) |
+| `6` | SETHW | both | modem-specific: the waveform on `ms110d-*`, the callsign on `ofdm-fm`, see [SETHW on ms110d](#sethw-on-ms110d) |
 | `7` | RX quality | modem to host | one JSON frame after each data frame, only with `--quality-frames` |
 | `12` | ACKMODE data | both | data with a two-byte id that comes back once the frame has been transmitted, see [ACKMODE](#ackmode) |
 | any other | | | ignored |
@@ -76,6 +76,8 @@ A host that stops reading is dropped once more than 1 MiB of frames is queued fo
 A known command with too short a payload is ignored the same way: TXDELAY, P, SLOTTIME, TXTAIL or SETHW with no byte, ACKMODE with fewer than two.
 
 TXDELAY, P, SLOTTIME and TXTAIL set the channel's CSMA parameters, which every modem in the process shares, so a value sent by any host on any port applies to all of them. The values live in memory: a restart returns to the configured `txDelay` and the channel's defaults.
+
+On an `ofdm-fm` port the station decides its own channel access, so TXDELAY, P, SLOTTIME and TXTAIL are ignored there rather than changing the channel.
 
 ### SETHW on ms110d
 
@@ -87,6 +89,8 @@ On a port whose modem is `ms110d-*`, a SETHW frame switches the transmit wavefor
 | `1` (optional) | interleaver: `0` short, `1` long; absent keeps the current one |
 
 An applied SETHW is echoed back to the sending host as a SETHW frame with the same payload, under the port's own sub-channel (0 on a per-modem or polyglot port). On a polyglot port SETHW acts on its `default` modem. A refused one is journalled and nothing is sent back, because KISS has no error channel. The setting is not written anywhere; a restart returns to the configured `mode`. On any other mode's port SETHW is journalled as ignored. An empty SETHW is ignored silently.
+
+On an `ofdm-fm` port SETHW is how a KISS host gives the station its callsign, as ASCII text in the payload: `M0LTE`, or `M0LTE-1` if it transmits as an SSID. The same callsign again is accepted and a different one refused, as the host interface requires. A station with no callsign listens and never transmits. A host that cannot send SETHW may send a UI frame to `PDNID` with the callsign as its information field instead; the frame is consumed and never transmitted. Until a host gives a callsign, a frame it sends gets one UI frame back, at most once a minute per client: `no transmitter callsign: send SETHW or a UI frame to PDNID`.
 
 ```
 modem 3: SETHW -> ms110d-wn2, short interleaver

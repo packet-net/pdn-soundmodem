@@ -31,6 +31,7 @@ internal sealed class OfdmFmStationService : IDisposable
     private readonly TimeProvider _time;
     private readonly Lock _peersGate = new();
     private readonly Dictionary<string, OfdmPeerState> _peers = [];
+    private volatile string? _callsign;
     private bool _disposed;
 
     /// <summary>
@@ -52,40 +53,52 @@ internal sealed class OfdmFmStationService : IDisposable
         TimeProvider? time = null,
         OfdmFmStationHostOptions? options = null,
         string? identificationNotePath = null)
+        : this(
+            channel, config, journal, page, time, identificationNotePath,
+            BuildHost(channel, config, journal, time, options, identificationNotePath),
+            WorkerCountFor(options))
+    {
+    }
+
+    /// <summary>
+    /// Wraps a host the caller already built, as the test rig does. The caller owns the channel
+    /// and the transmitter; this attaches the frame port and the reporting.
+    /// </summary>
+    internal OfdmFmStationService(
+        SoundModemChannel channel,
+        ModemConfig config,
+        StationJournal journal,
+        WaterfallWebServer? page,
+        OfdmFmStationHost host,
+        TimeProvider? time = null,
+        string? identificationNotePath = null)
+        : this(channel, config, journal, page, time, identificationNotePath, host, workers: null)
+    {
+    }
+
+    private OfdmFmStationService(
+        SoundModemChannel channel,
+        ModemConfig config,
+        StationJournal journal,
+        WaterfallWebServer? page,
+        TimeProvider? time,
+        string? identificationNotePath,
+        OfdmFmStationHost host,
+        int? workers)
     {
         ArgumentNullException.ThrowIfNull(channel);
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(journal);
+        ArgumentNullException.ThrowIfNull(host);
 
         _subChannel = config.SubChannel;
         _journal = journal;
         _page = page;
         _time = time ?? TimeProvider.System;
+        _host = host;
         IdentificationNote? note = identificationNotePath is null
             ? null
             : new IdentificationNote(identificationNotePath, _time, _journal.WriteError);
-
-        options ??= new OfdmFmStationHostOptions();
-        int workers = options.RunJobsInline
-            ? 0
-            : options.WorkerCount > 0 ? options.WorkerCount : Math.Clamp(Environment.ProcessorCount - 1, 2, 3);
-        _host = new OfdmFmStationHost(channel, new Random(), new OfdmFmStationHostOptions
-        {
-            RunJobsInline = options.RunJobsInline,
-            WorkerCount = options.WorkerCount,
-            SubChannel = _subChannel,
-            LeadInMilliseconds = options.LeadInMilliseconds,
-            MorseToneHz = options.MorseToneHz,
-            MorseWordsPerMinute = options.MorseWordsPerMinute,
-            MorseAmplitude = options.MorseAmplitude,
-            BurstLevelDb = options.BurstLevelDb,
-            LastIdentification = note?.Read() ?? options.LastIdentification,
-            LastMorseIdentification = note?.ReadMorse() ?? options.LastMorseIdentification,
-            IdentificationInterval = options.IdentificationInterval,
-            MorseIdentificationInterval = options.MorseIdentificationInterval,
-            TimeProvider = time ?? options.TimeProvider,
-            OccupiedBandwidthKhz = config.OccupiedBandwidthKhz,
-        });
 
         _host.Notice += line => _journal.Write($"ofdm-fm: {line}");
         _host.Identified += e => _journal.Write($"ofdm-fm: heard {e.Callsign} identify");
@@ -118,15 +131,42 @@ internal sealed class OfdmFmStationService : IDisposable
             _journal.Write($"ofdm-fm: {Name(e.Address)} heard a burst from us and could not decode it");
 
         _port = OfdmFmFramePort.Attach(channel, _subChannel, _host);
+        _port.HardwareIdentityRead += (callsign, result) =>
+        {
+            if (result == IdentityResult.Accepted && !string.Equals(_callsign, callsign, StringComparison.Ordinal))
+            {
+                _callsign = callsign;
+                PublishPeers();
+            }
+        };
+        _port.IdentityFrameRead += (callsign, result) =>
+        {
+            if (result == IdentityResult.Accepted && !string.Equals(_callsign, callsign, StringComparison.Ordinal))
+            {
+                _callsign = callsign;
+                _journal.Write($"ofdm-fm: transmitting as {callsign}");
+                PublishPeers();
+            }
+            else if (result != IdentityResult.Accepted)
+            {
+                _journal.Write(result == IdentityResult.Invalid
+                    ? $"ofdm-fm: refused callsign \"{callsign}\" from a KISS frame; use 1 to 16 of A-Z, 0-9, / and -"
+                    : $"ofdm-fm: refused callsign \"{callsign}\" from a KISS frame; this station already transmits as {_callsign}");
+            }
+        };
 
         string band = config.OccupiedBandwidthKhz is double cap
             ? $"{cap.ToString("0.#", CultureInfo.InvariantCulture)} kHz cap"
             : "no bandwidth cap";
-        _journal.Write(workers > 0
-            ? $"ofdm-fm: modem {_subChannel}, {workers} decode threads, {band}"
-            : $"ofdm-fm: modem {_subChannel}, decoding inline, {band}");
+        _journal.Write(workers switch
+        {
+            > 0 => $"ofdm-fm: modem {_subChannel}, {workers} decode threads, {band}",
+            0 => $"ofdm-fm: modem {_subChannel}, decoding inline, {band}",
+            _ => $"ofdm-fm: modem {_subChannel}, {band}",
+        });
         _journal.Write(
             "ofdm-fm: no callsign yet, listening only; a host must give one before anything transmits");
+
         if (channel.ReceiveOnlyReason is { } receiveOnly)
         {
             _journal.Write($"ofdm-fm: this station receives only ({receiveOnly}); it will not transmit");
@@ -135,8 +175,79 @@ internal sealed class OfdmFmStationService : IDisposable
         PublishPeers();
     }
 
-    /// <summary>The station host, for tests.</summary>
+    private static int? WorkerCountFor(OfdmFmStationHostOptions? options)
+    {
+        options ??= new OfdmFmStationHostOptions();
+        return options.RunJobsInline
+            ? 0
+            : options.WorkerCount > 0 ? options.WorkerCount : Math.Clamp(Environment.ProcessorCount - 1, 2, 3);
+    }
+
+    private static OfdmFmStationHost BuildHost(
+        SoundModemChannel channel,
+        ModemConfig config,
+        StationJournal journal,
+        TimeProvider? time,
+        OfdmFmStationHostOptions? options,
+        string? identificationNotePath)
+    {
+        options ??= new OfdmFmStationHostOptions();
+        TimeProvider clock = time ?? options.TimeProvider ?? TimeProvider.System;
+        IdentificationNote? note = identificationNotePath is null
+            ? null
+            : new IdentificationNote(identificationNotePath, clock, journal.WriteError);
+        return new OfdmFmStationHost(channel, new Random(), new OfdmFmStationHostOptions
+        {
+            RunJobsInline = options.RunJobsInline,
+            WorkerCount = options.WorkerCount,
+            SubChannel = config.SubChannel,
+            LeadInMilliseconds = options.LeadInMilliseconds,
+            MorseToneHz = options.MorseToneHz,
+            MorseWordsPerMinute = options.MorseWordsPerMinute,
+            MorseAmplitude = options.MorseAmplitude,
+            BurstLevelDb = options.BurstLevelDb,
+            LastIdentification = note?.Read() ?? options.LastIdentification,
+            LastMorseIdentification = note?.ReadMorse() ?? options.LastMorseIdentification,
+            IdentificationInterval = options.IdentificationInterval,
+            MorseIdentificationInterval = options.MorseIdentificationInterval,
+            TimeProvider = time ?? options.TimeProvider,
+            OccupiedBandwidthKhz = config.OccupiedBandwidthKhz,
+        });
+    }
+
+    /// <summary>The station host, for the identity a host gives it and for tests.</summary>
     internal OfdmFmStationHost Host => _host;
+
+    /// <summary>The callsign the station transmits as, or null when no host has given one.</summary>
+    internal string? Callsign => _callsign;
+
+    /// <summary>
+    /// Gives the station the callsign a host supplied. Returns the station's verdict: accepted,
+    /// invalid, or different from the one already set.
+    /// </summary>
+    internal IdentityResult SetIdentity(string callsign)
+    {
+        IdentityResult result = _host.SetIdentity(callsign);
+        switch (result)
+        {
+            case IdentityResult.Accepted when !string.Equals(_callsign, callsign, StringComparison.Ordinal):
+                _callsign = callsign;
+                _journal.Write($"ofdm-fm: transmitting as {callsign}");
+                break;
+            case IdentityResult.Accepted:
+                break;
+            case IdentityResult.Invalid:
+                _journal.Write($"ofdm-fm: refused callsign \"{callsign}\"; use 1 to 16 of A-Z, 0-9, / and -");
+                break;
+            case IdentityResult.Different:
+                _journal.Write(
+                    $"ofdm-fm: refused callsign \"{callsign}\"; this station already transmits as {_callsign}");
+                break;
+        }
+
+        PublishPeers();
+        return result;
+    }
 
     private void OnLinkState(LinkStateEvent e)
     {
@@ -203,7 +314,7 @@ internal sealed class OfdmFmStationService : IDisposable
             peers = [.. _peers.Values.OrderBy(p => p.Address, StringComparer.OrdinalIgnoreCase)];
         }
 
-        _page.SetOfdmState(_subChannel, null, peers);
+        _page.SetOfdmState(_subChannel, _callsign, peers);
     }
 
     /// <summary>

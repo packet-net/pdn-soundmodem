@@ -1,8 +1,13 @@
 using AwesomeAssertions;
+using M0LTE.OfdmFm;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Daemon;
+using Packet.SoundModem.Kiss;
 using Packet.SoundModem.Modems.OfdmFmStation;
+using Packet.SoundModem.Tests.Kiss;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
+using System.Collections.Concurrent;
+using Packet.SoundModem.Waterfall;
 
 namespace Packet.SoundModem.Tests.Daemon;
 
@@ -162,5 +167,229 @@ public class OfdmFmDaemonTests : IDisposable
             "a station configured from flags alone has no file to name");
         OfdmFmStationService.NotePath("/etc/pdn/soundmodem.json", "alsa", _ => null).Should().BeNull(
             "with no state directory and no home there is nowhere to keep it");
+    }
+    [Fact]
+    public void A_Host_Callsign_Is_Accepted_And_The_Station_Will_Then_Transmit()
+    {
+        var channel = new SoundModemChannel(48000);
+        var journal = new StationJournal("", _ => { }, _ => { });
+        var config = new ModemConfig { SubChannel = 0, Mode = "ofdm-fm" };
+        using var service = new OfdmFmStationService(
+            channel, config, journal, page: null, options: new() { RunJobsInline = true });
+
+        service.SetIdentity("M0LTE").Should().Be(M0LTE.OfdmFm.IdentityResult.Accepted);
+        service.Callsign.Should().Be("M0LTE");
+
+        OfdmFmFramePort.Plan(FramePortFrames.Rr("M0LTE", "G4ABC"))
+            .Should().NotBeNull("the frame port is the station's transmitter and reads a normal AX.25 frame");
+    }
+
+    [Fact]
+    public async Task Sethw_Gives_The_Station_Its_Callsign_And_Is_Echoed()
+    {
+        var channel = new SoundModemChannel(48000);
+        var journal = new StationJournal("", _ => { }, _ => { });
+        var config = new ModemConfig { SubChannel = 0, Mode = "ofdm-fm" };
+        using var service = new OfdmFmStationService(
+            channel, config, journal, page: null, options: new() { RunJobsInline = true });
+        await using var server = new KissTcpServer(channel, port: 0, subChannel: 0);
+        server.Start();
+        using KissTestClient client = await KissTestClient.ConnectAsync(server);
+
+        await client.SendAsync(new KissFrame(0, KissCommand.SetHardware,
+            System.Text.Encoding.ASCII.GetBytes("M0LTE")));
+
+        await client.ReadUntilAsync(
+            frames => frames.Any(f => f.Command == KissCommand.SetHardware), "the SETHW echo");
+        service.Callsign.Should().Be("M0LTE");
+    }
+
+    [Fact]
+    public async Task A_Reserved_Ui_Frame_Gives_The_Callsign_And_Is_Not_Transmitted()
+    {
+        var channel = new SoundModemChannel(48000);
+        var journal = new StationJournal("", _ => { }, _ => { });
+        var config = new ModemConfig { SubChannel = 0, Mode = "ofdm-fm" };
+        using var service = new OfdmFmStationService(
+            channel, config, journal, page: null, options: new() { RunJobsInline = true });
+        byte[] frame = Ax25UiFrame.Build(
+            "G4ABC", "PDNID", System.Text.Encoding.ASCII.GetBytes("M0LTE"));
+
+        Func<Task> send = () => channel.EnqueueTransmit(0, frame);
+
+        await send.Should().ThrowAsync<FrameConsumedException>(
+            "the identity frame is taken for the port and never announced");
+        service.Callsign.Should().Be("M0LTE");
+        service.Host.Snapshot().Should().BeEmpty("the identity frame never goes on air");
+    }
+
+    [Fact]
+    public async Task Kiss_Timing_Parameters_On_The_Modem_Driven_Port_Change_Nothing()
+    {
+        var channel = new SoundModemChannel(48000);
+        var journal = new StationJournal("", _ => { }, _ => { });
+        var config = new ModemConfig { SubChannel = 0, Mode = "ofdm-fm" };
+        using var service = new OfdmFmStationService(
+            channel, config, journal, page: null, options: new() { RunJobsInline = true });
+        await using var server = new KissTcpServer(channel, port: 0, subChannel: 0);
+        server.Start();
+        using KissTestClient client = await KissTestClient.ConnectAsync(server);
+        int txDelay = channel.Csma.TxDelayMilliseconds;
+        int persistence = channel.Csma.Persistence;
+        int slot = channel.Csma.SlotTimeMilliseconds;
+
+        await client.SendAsync(new KissFrame(0, KissCommand.TxDelay, [20]));
+        await client.SendAsync(new KissFrame(0, KissCommand.Persistence, [40]));
+        await client.SendAsync(new KissFrame(0, KissCommand.SlotTime, [10]));
+        await client.FenceAsync();
+
+        channel.Csma.TxDelayMilliseconds.Should().Be(txDelay);
+        channel.Csma.Persistence.Should().Be(persistence);
+        channel.Csma.SlotTimeMilliseconds.Should().Be(slot);
+    }
+
+    [Fact]
+    public async Task A_Frame_Goes_Through_The_Daemon_Port_Between_Two_Stations_On_A_Fake_Clock()
+    {
+        await using var a = new StationRig(seed: 11);
+        await using var b = new StationRig(seed: 12);
+        var timeline = new Lock();
+        a.Air.Timeline = timeline;
+        b.Air.Timeline = timeline;
+        a.Air.Radiated = chunk => b.Channel.ProcessReceive(chunk);
+        b.Air.Radiated = chunk => a.Channel.ProcessReceive(chunk);
+        a.Host.SetIdentity("G4ABC").Should().Be(M0LTE.OfdmFm.IdentityResult.Accepted);
+        b.Host.SetIdentity("M0XYZ").Should().Be(M0LTE.OfdmFm.IdentityResult.Accepted);
+        using var portA = OfdmFmFramePort.Attach(a.Channel, 0, a.Host);
+        using var portB = OfdmFmFramePort.Attach(b.Channel, 0, b.Host);
+        var heard = new ConcurrentQueue<byte[]>();
+        b.Channel.FrameReceived += (_, frame) => heard.Enqueue(frame);
+        a.StartTransmitter();
+        b.StartTransmitter();
+
+        byte[] frame = Ax25UiFrame.Build(
+            "G4ABC", "IDENT", System.Text.Encoding.ASCII.GetBytes("hello from the daemon port"));
+        Task sent = a.Channel.EnqueueTransmit(0, frame);
+        await StationRig.PumpAsync(
+            () => sent.IsCompleted && heard.Count >= 1, "the frame to reach the other station", a, b);
+
+        sent.IsFaulted.Should().BeFalse($"the port refused it: {sent.Exception?.GetBaseException().Message}");
+        sent.IsCompletedSuccessfully.Should().BeTrue("the port completes when the burst has gone");
+        heard.Should().ContainSingle().Which.Should().Equal(frame);
+    }
+
+    [Fact]
+    public async Task Two_Daemon_Stations_Exchange_A_Kiss_Frame_With_Ackmode_And_Identities()
+    {
+        await using var a = new StationRig(seed: 11);
+        await using var b = new StationRig(seed: 12);
+        var timeline = new Lock();
+        a.Air.Timeline = timeline;
+        b.Air.Timeline = timeline;
+        a.Air.Radiated = chunk => b.Channel.ProcessReceive(chunk);
+        b.Air.Radiated = chunk => a.Channel.ProcessReceive(chunk);
+        var journal = new StationJournal("", _ => { }, _ => { });
+        using var serviceA = new OfdmFmStationService(
+            a.Channel, new ModemConfig { SubChannel = 0, Mode = "ofdm-fm" }, journal, null, a.Host);
+        using var serviceB = new OfdmFmStationService(
+            b.Channel, new ModemConfig { SubChannel = 0, Mode = "ofdm-fm" }, journal, null, b.Host);
+        a.StartTransmitter();
+        b.StartTransmitter();
+        await using var aServer = new KissTcpServer(a.Channel, port: 0, subChannel: 0);
+        await using var bServer = new KissTcpServer(b.Channel, port: 0, subChannel: 0);
+        aServer.Start();
+        bServer.Start();
+        using KissTestClient aClient = await KissTestClient.ConnectAsync(aServer);
+        using KissTestClient bClient = await KissTestClient.ConnectAsync(bServer);
+
+        // A gets its callsign from SETHW.
+        await aClient.SendAsync(new KissFrame(0, KissCommand.SetHardware,
+            System.Text.Encoding.ASCII.GetBytes("G4ABC")));
+        await aClient.ReadUntilAsync(
+            frames => frames.Any(f => f.Command == KissCommand.SetHardware), "A's SETHW echo");
+        serviceA.Callsign.Should().Be("G4ABC");
+
+        // A different callsign is refused, and the refusal names the one in use.
+        var refused = new TaskCompletionSource<KissHardwareEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        aServer.HardwareCommand += e => refused.TrySetResult(e);
+        await aClient.SendAsync(new KissFrame(0, KissCommand.SetHardware,
+            System.Text.Encoding.ASCII.GetBytes("G9XYZ")));
+        KissHardwareEvent verdict = await refused.Task.Within("A's refused SETHW");
+        verdict.Applied.Should().BeFalse();
+        verdict.Description.Should().Contain("G4ABC");
+        serviceA.Callsign.Should().Be("G4ABC");
+
+        // B gets its callsign from the reserved identity frame, which never goes on air.
+        byte[] identity = Ax25UiFrame.Build(
+            "M0XYZ", "PDNID", System.Text.Encoding.ASCII.GetBytes("M0XYZ"));
+        await bClient.SendAsync(new KissFrame(0, KissCommand.Data, identity));
+        await bClient.FenceAsync();
+        serviceB.Callsign.Should().Be("M0XYZ");
+
+        // TXTAIL is ignored on the port.
+        int tail = a.Channel.Csma.TxTailMilliseconds;
+        await aClient.SendAsync(new KissFrame(0, KissCommand.TxTail, [10]));
+        await aClient.FenceAsync();
+        a.Channel.Csma.TxTailMilliseconds.Should().Be(tail);
+
+        // A frame goes in at A and comes out at B, and A's ACKMODE id comes back after the burst.
+        byte[] payload = new byte[40];
+        new Random(7).NextBytes(payload);
+        byte[] frame = Ax25UiFrame.Build("G4ABC", "IDENT", payload);
+        byte[] id = [0x12, 0x34];
+        var heard = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var acked = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // On a task of its own: PumpAsync can feed a long stretch of audio before its first real
+        // await, and run inline it would hold the test here until the give-up.
+        Task pump = Task.Run(() => StationRig.PumpAsync(
+            () => heard.Task.IsCompleted && acked.Task.IsCompleted,
+            "the frame to reach B and its ACKMODE answer to return", a, b));
+        Task readAtB = Task.Run(async () =>
+        {
+            await bClient.ReadUntilAsync(
+                frames => frames.Any(f => f.Command == KissCommand.Data), "B's data frame");
+            heard.TrySetResult(bClient.Frames.Last(f => f.Command == KissCommand.Data).Payload);
+        });
+        Task readAck = Task.Run(async () =>
+        {
+            await aClient.ReadUntilAsync(
+                frames => frames.Any(f => f.Command == KissCommand.AckModeData
+                    && f.Payload.Length >= 2 && f.Payload[0] == id[0] && f.Payload[1] == id[1]),
+                "A's ACKMODE answer");
+            acked.TrySetResult(aClient.Frames.Last(f => f.Command == KissCommand.AckModeData).Payload);
+        });
+
+        await aClient.SendAsync(new KissFrame(0, KissCommand.AckModeData, [.. id, .. frame]));
+        await Task.WhenAll(pump, readAtB, readAck);
+
+        (await heard.Task).Should().Equal(frame);
+        (await acked.Task).Should().Equal(id);
+    }
+
+    [Fact]
+    public async Task A_Host_With_No_Callsign_Is_Told_So_Once_A_Minute()
+    {
+        var channel = new SoundModemChannel(48000);
+        var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var journal = new StationJournal("", lines.Enqueue, _ => { });
+        var config = new ModemConfig { SubChannel = 0, Mode = "ofdm-fm" };
+        using var service = new OfdmFmStationService(
+            channel, config, journal, page: null, options: new() { RunJobsInline = true });
+        await using var server = new KissTcpServer(channel, port: 0, subChannel: 0);
+        server.Start();
+        using KissTestClient client = await KissTestClient.ConnectAsync(server);
+        byte[] frame = Ax25UiFrame.Build("G4ABC", "IDENT", [1, 2, 3]);
+
+        await client.SendAsync(new KissFrame(0, KissCommand.Data, frame));
+        await client.ReadUntilAsync(
+            frames => frames.Any(f => f.Command == KissCommand.Data), "the no-callsign advisory");
+        System.Text.Encoding.ASCII.GetString(
+                client.Frames.Last(f => f.Command == KissCommand.Data).Payload)
+            .Should().Contain("no transmitter callsign");
+
+        await client.SendAsync(new KissFrame(0, KissCommand.Data, frame));
+        await client.FenceAsync();
+        client.Frames.Count(f => f.Command == KissCommand.Data).Should().Be(
+            1, "the advisory is sent at most once a minute to a client");
     }
 }

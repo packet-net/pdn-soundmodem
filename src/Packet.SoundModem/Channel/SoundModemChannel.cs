@@ -1006,6 +1006,12 @@ public sealed class SoundModemChannel
         {
             await port.Transmit(frame).ConfigureAwait(false);
         }
+        catch (FrameConsumedException)
+        {
+            // The port took the frame for itself and nothing went on air: no announcement and
+            // no rejection, so it reaches neither the frame log nor ACKMODE.
+            throw;
+        }
         catch (Exception ex)
         {
             TransmitRejected?.Invoke(subChannel, frame, ex);

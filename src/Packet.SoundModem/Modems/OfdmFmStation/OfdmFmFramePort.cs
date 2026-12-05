@@ -3,6 +3,7 @@ using ThreadingChannel = System.Threading.Channels.Channel;
 using M0LTE.OfdmFm;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Kiss;
+using Packet.SoundModem.Waterfall;
 
 namespace Packet.SoundModem.Modems.OfdmFmStation;
 
@@ -19,7 +20,7 @@ namespace Packet.SoundModem.Modems.OfdmFmStation;
 /// a received frame; they never call the host. Received frames are handed to <see cref="SoundModemChannel.DeliverReceived"/> from a thread of this port's own, one at a time in arrival order, because the channel's
 /// listeners (the in-process transport, a KISS server) may answer at once by sending, which calls the host, and the host refuses calls from inside its own events.</para>
 /// </remarks>
-public sealed class OfdmFmFramePort : ISubChannelPort, IDisposable
+public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, IDisposable
 {
     /// <summary>The mode's name, as shown wherever a modem's would be.</summary>
     public const string ModeName = "ofdm-fm";
@@ -93,6 +94,21 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IDisposable
     /// <summary>Received frames that a listener on the channel threw on.</summary>
     public long DeliveryFaults => Interlocked.Read(ref _deliveryFaults);
 
+    /// <summary>
+    /// A reserved identity frame (<see cref="Ax25Header.IdentityDestination"/>) was consumed and
+    /// its callsign offered to the station; this says what the station made of it. Raised on the
+    /// thread that handed the frame in. SETHW does not raise it: the KISS server reports SETHW
+    /// through its own hardware-command event.
+    /// </summary>
+    public event Action<string, IdentityResult>? IdentityFrameRead;
+
+    /// <summary>
+    /// SETHW was taken as a callsign and offered to the station; this says what it made of it.
+    /// Raised on the KISS server's thread. The server journals the outcome itself; this is for a
+    /// host that keeps the callsign for its page.
+    /// </summary>
+    public event Action<string, IdentityResult>? HardwareIdentityRead;
+
     /// <summary>How many frames accepted as ordinary, an acknowledgement held to the order of its station's frames among them, have not yet been reported transmitted or dropped.</summary>
     internal int OrdinaryWaiting
     {
@@ -133,6 +149,19 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IDisposable
     public Task Transmit(byte[] frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
+
+        // The reserved identity frame is for this station only and never goes on air. It must not
+        // be announced as transmitted, written down or answered by ACKMODE, and a refused callsign
+        // faults the frame.
+        if (Ax25Header.TryReadIdentityFrame(frame, out string callsign))
+        {
+            IdentityResult verdict = _host.SetIdentity(callsign);
+            IdentityFrameRead?.Invoke(callsign, verdict);
+            return Task.FromException(new FrameConsumedException(verdict == IdentityResult.Accepted
+                ? "identity frame consumed, nothing transmitted"
+                : "identity frame refused, nothing transmitted"));
+        }
+
         if (Plan(frame) is not { } plan)
         {
             return Task.FromException(new InvalidOperationException("frame addresses unreadable, not sent"));
@@ -180,10 +209,58 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IDisposable
         if (result != SendResult.Accepted)
         {
             Forget(tag);
+            if (result == SendResult.NoIdentity)
+            {
+                return Task.FromException(new NoIdentityException(Refusal(result, plan.To)));
+            }
+
             return Task.FromException(new InvalidOperationException(Refusal(result, plan.To)));
         }
 
         return done.Task;
+    }
+
+    /// <summary>
+    /// SETHW as the identity form: the payload is the callsign in ASCII. Applied (the KISS server
+    /// echoes it) when the station accepts it; refused with the reason otherwise. The same
+    /// callsign again is accepted, and a different one is refused.
+    /// </summary>
+    public bool TrySetHardware(ReadOnlySpan<byte> payload, out string outcome)
+    {
+        string callsign = System.Text.Encoding.ASCII.GetString(payload).Trim('\0', ' ');
+        if (callsign.Length == 0)
+        {
+            outcome = "SETHW is empty: send the callsign as ASCII text";
+            return false;
+        }
+
+        IdentityResult result = _host.SetIdentity(callsign);
+        HardwareIdentityRead?.Invoke(callsign, result);
+        outcome = result switch
+        {
+            IdentityResult.Accepted => $"transmitting as {callsign}",
+            IdentityResult.Invalid => $"refused {callsign}: a callsign is 1 to 16 of A-Z, 0-9, / and -",
+            _ => $"refused {callsign}: this station already transmits as {_host.StationForTests.Callsign}",
+        };
+        return result == IdentityResult.Accepted;
+    }
+
+    /// <summary>
+    /// The UI frame to tell a host that its frame could not go out because no host has given the
+    /// station a callsign: addressed back to the frame's own sender, from PDNID, with one line of
+    /// instructions. Null when the sender cannot be read.
+    /// </summary>
+    public byte[]? UnidentifiedAdvisory(byte[] frame)
+    {
+        ArgumentNullException.ThrowIfNull(frame);
+        if (_host.StationForTests.Callsign is not null || Ax25Header.HeardStation(frame) is not { } sender)
+        {
+            return null;
+        }
+
+        byte[] text = System.Text.Encoding.ASCII.GetBytes(
+            "no transmitter callsign: send SETHW or a UI frame to " + Ax25Header.IdentityDestination);
+        return Ax25UiFrame.Build(Ax25Header.IdentityDestination, sender, text);
     }
 
     private string Refusal(SendResult result, LinkAddress to) => result switch

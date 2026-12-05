@@ -79,6 +79,32 @@ internal static class Ax25Header
     /// <summary>An address as text: upper case <c>CALL-SSID</c>, SSID 0 written bare.</summary>
     internal static string Station(Ax25Address address) => address.Callsign.ToString();
 
+    /// <summary>
+    /// The reserved destination a KISS host may use instead of SETHW to give the adaptive station
+    /// its callsign: <c>PDNID</c>. The frame is a UI frame with no digipeaters, and its
+    /// information field is the callsign as ASCII text. It is consumed and never transmitted.
+    /// </summary>
+    internal const string IdentityDestination = "PDNID";
+
+    /// <summary>
+    /// True when <paramref name="frame"/> is the reserved identity UI frame, with its information
+    /// field as ASCII text in <paramref name="callsign"/>. False for anything else, including a
+    /// frame that does not parse.
+    /// </summary>
+    internal static bool TryReadIdentityFrame(ReadOnlySpan<byte> frame, out string callsign)
+    {
+        callsign = "";
+        if (Parse(frame) is not { IsUi: true } parsed
+            || parsed.Digipeaters.Count != 0
+            || Station(parsed.Destination) != IdentityDestination)
+        {
+            return false;
+        }
+
+        callsign = System.Text.Encoding.ASCII.GetString(parsed.Info.Span).Trim('\0', ' ');
+        return true;
+    }
+
     private static Ax25Frame? Parse(ReadOnlySpan<byte> frame) =>
         Ax25Frame.TryParse(frame, Options, out Ax25Frame? parsed) ? parsed : null;
 }
