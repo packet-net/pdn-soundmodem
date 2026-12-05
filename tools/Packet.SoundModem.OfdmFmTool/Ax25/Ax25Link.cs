@@ -140,6 +140,7 @@ internal sealed class Ax25Link : IAsyncDisposable
                     break;
                 case DataLinkDisconnectIndication or DataLinkDisconnectConfirm:
                     Say($"Disconnected from {peer}");
+                    ForgetBurst(session);
                     if (behaviours.TryRemove(session, out _))
                     {
                         ended.TrySetResult();
@@ -252,6 +253,7 @@ internal sealed class Ax25Link : IAsyncDisposable
                     break;
                 case DataLinkDisconnectIndication or DataLinkDisconnectConfirm:
                     Say($"Disconnected from {to}");
+                    ForgetBurst(session);
                     closed.TrySetResult(null);
                     break;
                 case DataLinkErrorIndication error:
@@ -389,6 +391,16 @@ internal sealed class Ax25Link : IAsyncDisposable
     }
 
     private void Remember(Ax25Session session) => _linked[LinkAddress.FromAscii(session.Context.Remote.ToString()).Key] = session;
+
+    /// <summary>The link has gone: its last burst's timer must not be kept for a later session with the same peer.</summary>
+    private void ForgetBurst(Ax25Session session)
+    {
+        uint key = LinkAddress.FromAscii(session.Context.Remote.ToString()).Key;
+        lock (_timerGate)
+        {
+            _perBurst.Remove(key);
+        }
+    }
 
     private void OnLinkState(LinkStateEvent state)
     {
