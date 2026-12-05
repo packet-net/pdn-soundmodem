@@ -515,6 +515,7 @@ if (DeviceKinds.Of(device).OwnsTheRadio(device))
 }
 
 ModemConfig? ardopModem = modems.FirstOrDefault(m => DaemonConfig.IsArdop(m.Mode));
+ModemConfig? ofdmFmModem = modems.FirstOrDefault(m => DaemonConfig.IsOfdmFm(m.Mode));
 if (ardopModem is not null && ardopPort is not null)
 {
     Console.Error.WriteLine(
@@ -1424,6 +1425,16 @@ if (surveyConfig is not null)
         surveyBands.Add(new ModemBand(ardop.SubChannel, "ardop", centre - half, centre + half, centre));
     }
 
+    // The adaptive OFDM-FM station is a port rather than an IModem, so it is not enumerable
+    // either: its band runs from DC to its cap or the widest payload band, as the waterfall
+    // draws it. Left out, every burst it could not read would be reported as a signal nobody was
+    // listening to.
+    foreach (ModemConfig ofdm in modems.Where(m => DaemonConfig.IsOfdmFm(m.Mode)))
+    {
+        double width = StationFactory.OfdmFmWidthHz(ofdm);
+        surveyBands.Add(new ModemBand(ofdm.SubChannel, "ofdm-fm", 0, width, width / 2));
+    }
+
     // And the id-beacon ghosts, for exactly the same reason and by exactly the same oversight.
     // A ghost is a receive tap too, so it is not in channel.Modems and cannot be probed - and a
     // NinoTNC ident landing on its frequency was being reported as a signal nobody was listening
@@ -1980,6 +1991,20 @@ void WatchClients(KissTcpServer server)
         ? $"modem {e.SubChannel}: SETHW -> {e.Description}"
         : $"modem {e.SubChannel}: SETHW ignored - {e.Description}");
 }
+
+// The adaptive OFDM-FM station: its own channel access, its own frame port. Built here, after
+// the channel and the page it reports to, and before KISS so a host that attaches at once finds
+// the sub-channel occupied. It transmits nothing until a host gives it a callsign.
+OfdmFmStationService? ofdmFmStation = null;
+if (benchTxTest is null && ofdmFmModem is not null)
+{
+    ofdmFmStation = new OfdmFmStationService(
+        channel, ofdmFmModem, stationJournal, waterfallServer,
+        identificationNotePath: OfdmFmStationService.NotePath(
+            configPath, device, Environment.GetEnvironmentVariable));
+}
+
+using var ofdmFmStationLifetime = shutdown.Track("OFDM-FM station", ofdmFmStation);
 
 // KISS serves the packet modems, so it starts whenever there are any - ARDOP sharing the
 // channel is no longer a reason to withhold it. (It was, when an ARDOP channel carried nothing
@@ -3043,7 +3068,7 @@ using var station = new Station(
         Journal = stationJournal,
         DeviceKind = deadFeedDevice,
         DeadFeed = deadFeedConfig,
-        BlockMilliseconds = ardopModem is null ? 100 : 20,
+        BlockMilliseconds = ardopModem is null && ofdmFmModem is null ? 100 : 20,
         SessionLive = webReceiverSessionLive,
 
         // Built above: the page's clip pill on every station with a meter, and the frame's own

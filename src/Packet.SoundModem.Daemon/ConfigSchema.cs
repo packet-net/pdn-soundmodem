@@ -223,7 +223,7 @@ internal static class ConfigSchema
         if (bare == typeof(string) && string.Equals(name, "mode", StringComparison.OrdinalIgnoreCase)
             && owner == typeof(ModemConfig))
         {
-            return [.. ModemCatalog.KnownModes.Append("ardop").Select(n => (JsonNode)n)];
+            return [.. ModemCatalog.KnownModes.Append("ardop").Append("ofdm-fm").Select(n => (JsonNode)n)];
         }
 
         if (bare == typeof(string) && string.Equals(name, "sideband", StringComparison.OrdinalIgnoreCase))

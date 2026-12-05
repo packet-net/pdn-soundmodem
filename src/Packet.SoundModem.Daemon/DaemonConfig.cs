@@ -106,6 +106,21 @@ public sealed class ModemConfig
     public double? Bandwidth { get; set; }
 
     /// <summary>
+    /// <c>ofdm-fm</c> only: the occupied bandwidth the station's signal may not exceed, kHz: the
+    /// ITU 99 percent power bandwidth, not a channel spacing. Omit (the default) for no cap.
+    /// </summary>
+    /// <remarks>
+    /// <para>On 12.5 kHz channel spacing an emission is normally 11 kHz wide (11K0) and on 25 kHz
+    /// spacing 16 kHz (16K0), so an operator on 12.5 kHz sets 11, not 12.5. The station holds every
+    /// burst to the limit the cap leaves its band and announces the limits to neighbours, which then
+    /// recommend only formats it will use.</para>
+    /// <para>This is the mode's one setting, the same one <c>pdn-ofdm --occupied-bandwidth-khz</c>
+    /// gives the tool. It is refused on every other mode: they have their own width in the
+    /// catalogue.</para>
+    /// </remarks>
+    public double? OccupiedBandwidthKhz { get; set; }
+
+    /// <summary>
     /// Watch this ARDOP modem's own slot and tell the TNC when somebody else is using it
     /// (<c>BUSY TRUE</c>/<c>BUSY FALSE</c>, and <c>ConRejBusy</c> under <c>BUSYBLOCK</c>).
     /// <b>Off by default</b>, and meaningful only on an <c>ardop</c> entry.
@@ -1958,6 +1973,8 @@ public sealed class DaemonConfig
                 + "delete the \"ardop\" section.");
         }
 
+        ValidateOfdmFm(config);
+
         // "bandwidth" on an ardop entry is the TNC's ARQBW as well as the planner's reservation,
         // and ARDOP has exactly four widths to negotiate. Any other number used to be taken
         // quietly: the plan reserved a width no session could ever occupy, and there was nothing
@@ -2090,6 +2107,105 @@ public sealed class DaemonConfig
         ValidateKissFrames(config);
         config.Warnings = CollectWarnings(config);
         return config;
+    }
+
+    /// <summary>
+    /// The adaptive OFDM-FM station's entry: the one mode that is a whole station on its own, with
+    /// its own channel access, and runs alone on its radio.
+    /// </summary>
+    private static void ValidateOfdmFm(DaemonConfig config)
+    {
+        List<ModemConfig> ofdm = [.. config.Modems.Where(m => IsOfdmFm(m.Mode))];
+        if (ofdm.Count > 1)
+        {
+            throw new InvalidDataException(
+                "two modems have \"mode\": \"ofdm-fm\": only one per channel; remove one.");
+        }
+
+        foreach (ModemConfig other in config.Modems.Where(m => m.OccupiedBandwidthKhz is not null && !IsOfdmFm(m.Mode)))
+        {
+            throw new InvalidDataException(
+                $"modem {other.SubChannel} is \"mode\": \"{other.Mode}\" with \"occupiedBandwidthKhz\": "
+                + "only an \"ofdm-fm\" entry takes one; remove it.");
+        }
+
+        if (ofdm.Count == 0)
+        {
+            return;
+        }
+
+        ModemConfig station = ofdm[0];
+        if (config.Modems.Count > 1)
+        {
+            throw new InvalidDataException(
+                "\"ofdm-fm\" runs alone on its radio; remove the other modems or run a second daemon.");
+        }
+
+        if (config.Ardop is not null || config.S5066 is not null || config.Paging is not null)
+        {
+            throw new InvalidDataException(
+                "\"ofdm-fm\" runs alone on its radio; remove the \""
+                + (config.Ardop is not null ? "ardop" : config.S5066 is not null ? "s5066" : "paging")
+                + "\" section, or run it in a daemon of its own.");
+        }
+
+        if (config.PolyglotPort is not null || config.Polyglot is { Count: > 0 })
+        {
+            throw new InvalidDataException(
+                "\"ofdm-fm\" runs alone on its radio; remove the \"polyglot\" section (and \"polyglotPort\"), "
+                + "or run it in a daemon of its own.");
+        }
+
+        if (station.OccupiedBandwidthKhz is double cap
+            && (!double.IsFinite(cap) || cap < M0LTE.OfdmFm.Station.MinimumOccupiedBandwidthKhz))
+        {
+            throw new InvalidDataException(
+                $"modem {station.SubChannel} has \"occupiedBandwidthKhz\": "
+                + cap.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)
+                + $": the narrowest OFDM-FM burst occupies "
+                + $"{M0LTE.OfdmFm.Station.MinimumOccupiedBandwidthKhz.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} kHz, "
+                + "so raise it, or remove it for no cap.");
+        }
+
+        if (station.Frequency is not null || station.RfFrequency is not null)
+        {
+            throw new InvalidDataException(
+                $"modem {station.SubChannel}: mode 'ofdm-fm' occupies the audio band from DC upwards "
+                + "and has no centre frequency to move - drop the frequency override");
+        }
+
+        if (station.Bandwidth is not null)
+        {
+            throw new InvalidDataException(
+                $"modem {station.SubChannel}: \"bandwidth\" does not apply to ofdm-fm; use "
+                + "\"occupiedBandwidthKhz\" for its emission limit.");
+        }
+
+        foreach ((string key, bool set) in (ReadOnlySpan<(string, bool)>)
+            [
+                ("acceptPlainIl2p", station.AcceptPlainIl2p),
+                ("offsetPairs", station.OffsetPairs is not null),
+                ("offsetStepHz", station.OffsetStepHz is not null),
+                ("maxBurstSeconds", station.MaxBurstSeconds is not null),
+                ("burstGatherSeconds", station.BurstGatherSeconds is not null),
+                ("txAmplitude", station.TxAmplitude is not null),
+                ("busyDetect", station.BusyDetect),
+                ("transmitOnlyUnderLease", station.TransmitOnlyUnderLease),
+            ])
+        {
+            if (set)
+            {
+                throw new InvalidDataException(
+                    $"modem {station.SubChannel}: \"{key}\" does not apply to ofdm-fm; remove it.");
+            }
+        }
+
+        if (station.Identify is not null)
+        {
+            throw new InvalidDataException(
+                $"modem {station.SubChannel}: \"identify\" does not apply to ofdm-fm. The station "
+                + "identifies by itself, and its callsign comes only from a host: drop the section.");
+        }
     }
 
     /// <summary>
@@ -2492,6 +2608,13 @@ public sealed class DaemonConfig
             throw new InvalidDataException(
                 "\"monitor\".\"modems\" is empty: give it the band plan to watch, e.g. "
                 + "[{\"subChannel\": 0, \"mode\": \"afsk300-il2pc\", \"rfFrequency\": 7050300}].");
+        }
+
+        if (monitor.Modems.FirstOrDefault(m => IsOfdmFm(m.Mode)) is { } ofdmMonitor)
+        {
+            throw new InvalidDataException(
+                $"monitor modem {ofdmMonitor.SubChannel}: \"ofdm-fm\" cannot be watched in a monitor; "
+                + "it is a station with its own channel access. Remove it.");
         }
 
         if (config.Waterfall is null)
@@ -3037,6 +3160,10 @@ public sealed class DaemonConfig
     /// <summary>True for the mode name that is an ARDOP virtual TNC rather than a packet modem.</summary>
     internal static bool IsArdop(string? mode) =>
         string.Equals(mode, "ardop", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True for the mode name that is the adaptive OFDM-FM station rather than a packet modem.</summary>
+    internal static bool IsOfdmFm(string? mode) =>
+        string.Equals(mode, "ofdm-fm", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// A <c>gpsdo</c> section names a broker and a topic prefix the display could actually be

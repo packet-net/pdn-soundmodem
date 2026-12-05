@@ -61,6 +61,14 @@ internal static class TransmitFilterPlan
     private static bool TryMeasure(ModemConfig modem, int dspRate, out Band band)
     {
         band = default;
+        if (DaemonConfig.IsOfdmFm(modem.Mode))
+        {
+            // A baseband station: its band starts at DC and reaches as far as its cap or the
+            // adaptive waveform's widest payload band.
+            band = new Band(modem.SubChannel, modem.Mode, 0, StationFactory.OfdmFmWidthHz(modem));
+            return true;
+        }
+
         if (DaemonConfig.IsArdop(modem.Mode))
         {
             // Nothing to modulate a probe frame through - the engine is a whole TNC and its

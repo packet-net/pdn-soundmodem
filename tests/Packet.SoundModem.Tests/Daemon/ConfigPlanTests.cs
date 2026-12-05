@@ -37,11 +37,12 @@ public partial class ConfigPageTests
     [Fact]
     public void No_Label_Is_Kept_For_A_Mode_That_Is_Gone()
     {
-        HashSet<string> known = [.. ModemCatalog.KnownModes, "ardop"];
+        HashSet<string> known = [.. ModemCatalog.KnownModes, "ardop", "ofdm-fm"];
 
         ModeLabels.Table.Keys.Where(m => !known.Contains(m)).Should().BeEmpty(
             "a label for a mode the catalogue no longer has");
         ModeLabels.For("ardop").Should().NotBeNull("ARDOP is not a catalogue mode but is in the picker");
+        ModeLabels.For("ofdm-fm").Should().NotBeNull("the adaptive station is not a catalogue mode but is in the picker");
     }
 
     [Fact]
