@@ -23,6 +23,8 @@ internal sealed class Ax25Link : IAsyncDisposable
     private readonly ConcurrentDictionary<uint, LinkStateEvent> _latest = new();
     private readonly ConcurrentDictionary<uint, Ax25Session> _linked = new();
     private readonly ConcurrentDictionary<uint, Tuning> _applied = new();
+    private readonly Dictionary<uint, TimeSpan> _perBurst = [];
+    private readonly Lock _timerGate = new();
     private readonly StampedLog _log;
     private readonly Callsign _call;
     private readonly string _callText;
@@ -34,8 +36,6 @@ internal sealed class Ax25Link : IAsyncDisposable
     private volatile bool _closing;
     private long _t1Expiries;
     private long _polls;
-    private readonly Dictionary<uint, TimeSpan> _perBurst = [];
-    private readonly Lock _timerGate = new();
 
     /// <summary>For a test comparing a proposed tuning with this one; null uses <see cref="LinkTuner"/>.</summary>
     internal Func<LinkStateEvent?, Tuning>? TuningOverride { get; set; }
