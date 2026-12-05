@@ -2,8 +2,10 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using Packet.Ax25;
+using Packet.Ax25.Sdl;
 using Packet.Ax25.Session;
 using M0LTE.OfdmFm;
+using SdlAx25Event = Packet.Ax25.Sdl.Ax25Event;
 using Packet.Core;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems.OfdmFmStation;
@@ -21,6 +23,8 @@ internal sealed class Ax25Link : IAsyncDisposable
     private readonly ConcurrentDictionary<uint, LinkStateEvent> _latest = new();
     private readonly ConcurrentDictionary<uint, Ax25Session> _linked = new();
     private readonly ConcurrentDictionary<uint, Tuning> _applied = new();
+    private readonly Dictionary<uint, TimeSpan> _perBurst = [];
+    private readonly Lock _timerGate = new();
     private readonly StampedLog _log;
     private readonly Callsign _call;
     private readonly string _callText;
@@ -31,6 +35,16 @@ internal sealed class Ax25Link : IAsyncDisposable
     private Action<Ax25Session, DataLinkSignal>? _onSignal;
     private volatile bool _closing;
     private long _t1Expiries;
+    private long _polls;
+
+    /// <summary>For a test comparing a proposed tuning with this one; null uses <see cref="LinkTuner"/>.</summary>
+    internal Func<LinkStateEvent?, Tuning>? TuningOverride { get; set; }
+
+    /// <summary>How many T1 expiries the stack has reported on either session.</summary>
+    internal long TimerExpiries => Interlocked.Read(ref _t1Expiries);
+
+    /// <summary>How many polls the stack has transmitted, on either session.</summary>
+    internal long Polls => Interlocked.Read(ref _polls);
 
     /// <param name="host">The station host, already given its identity.</param>
     /// <param name="channel">The channel the host listens on.</param>
@@ -126,6 +140,7 @@ internal sealed class Ax25Link : IAsyncDisposable
                     break;
                 case DataLinkDisconnectIndication or DataLinkDisconnectConfirm:
                     Say($"Disconnected from {peer}");
+                    ForgetBurst(session);
                     if (behaviours.TryRemove(session, out _))
                     {
                         ended.TrySetResult();
@@ -238,6 +253,7 @@ internal sealed class Ax25Link : IAsyncDisposable
                     break;
                 case DataLinkDisconnectIndication or DataLinkDisconnectConfirm:
                     Say($"Disconnected from {to}");
+                    ForgetBurst(session);
                     closed.TrySetResult(null);
                     break;
                 case DataLinkErrorIndication error:
@@ -376,6 +392,16 @@ internal sealed class Ax25Link : IAsyncDisposable
 
     private void Remember(Ax25Session session) => _linked[LinkAddress.FromAscii(session.Context.Remote.ToString()).Key] = session;
 
+    /// <summary>The link has gone: its last burst's timer must not be kept for a later session with the same peer.</summary>
+    private void ForgetBurst(Ax25Session session)
+    {
+        uint key = LinkAddress.FromAscii(session.Context.Remote.ToString()).Key;
+        lock (_timerGate)
+        {
+            _perBurst.Remove(key);
+        }
+    }
+
     private void OnLinkState(LinkStateEvent state)
     {
         // Raised inside the host's lock: no call back into the host, only the event's own figures.
@@ -383,6 +409,39 @@ internal sealed class Ax25Link : IAsyncDisposable
         if (_linked.TryGetValue(state.Address.Key, out Ax25Session? session))
         {
             Apply(session, state.Address.Key, state);
+        }
+    }
+
+    /// <summary>The burst that just went: its own upper reply wait is the one the stack's timer should wait for, not the full-burst figure in the link state.</summary>
+    private void SetT1FromBurst(TransmittedEvent e)
+    {
+        if (TuningOverride is not null)
+        {
+            return;
+        }
+
+        if (!_linked.TryGetValue(e.Address.Key, out Ax25Session? session))
+        {
+            return;
+        }
+
+        // The first-contact timer stands until the link is located and both rates are known.
+        if (!_latest.TryGetValue(e.Address.Key, out LinkStateEvent known)
+            || !known.Located
+            || known.RateBitsPerSecond is not > 0
+            || known.RecommendedRateBitsPerSecond is not { } backRate
+            || backRate <= 0
+            || known.ReplyWaitUpperSeconds is not > 0)
+        {
+            return;
+        }
+
+        TimeSpan t1 = LinkTuner.Timer(e.ReplyWaitUpperSeconds, backRate);
+        lock (_timerGate)
+        {
+            _perBurst[e.Address.Key] = t1;
+            session.Context.T1V = t1;
+            session.Context.Srt = t1 / 2;
         }
     }
 
@@ -415,18 +474,30 @@ internal sealed class Ax25Link : IAsyncDisposable
 
     private void Apply(Ax25Session session, uint key, LinkStateEvent? state)
     {
-        LinkView view = state is { } s ? new LinkView(s.Located, s.RateBitsPerSecond, s.RecommendedRateBitsPerSecond) : new LinkView(false, null, null);
-        Tuning tuning = LinkTuner.Compute(view);
-        session.Context.K = tuning.K;
-        if (!T1FromReplyWait)
+        Tuning tuning = TuningOverride?.Invoke(state)
+            ?? (state is { } known ? LinkTuner.Compute(known) : LinkTuner.Compute(new LinkView(false, null, null, 0, null)));
+        TimeSpan timer = tuning.T1V;
+        lock (_timerGate)
         {
-            session.Context.T1V = tuning.T1V;
-            session.Context.Srt = tuning.T1V / 2;
+            // A link-state update must not shorten the timer for a burst that has just gone; the next burst's figure replaces it.
+            if (!T1FromReplyWait && TuningOverride is null && _perBurst.TryGetValue(key, out TimeSpan perBurst) && perBurst > timer)
+            {
+                timer = perBurst;
+            }
+
+            session.Context.K = tuning.K;
+            if (!T1FromReplyWait)
+            {
+                session.Context.T1V = timer;
+                session.Context.Srt = timer / 2;
+            }
         }
-        if (!_applied.TryGetValue(key, out Tuning before) || before != tuning)
+
+        var effective = new Tuning(tuning.K, timer);
+        if (!_applied.TryGetValue(key, out Tuning before) || before != effective)
         {
-            _applied[key] = tuning;
-            Say($"Link to {session.Context.Remote}: window {tuning.K}, acknowledgement timer {tuning.T1V.TotalSeconds.ToString("0", CultureInfo.InvariantCulture)} s");
+            _applied[key] = effective;
+            Say($"Link to {session.Context.Remote}: window {effective.K}, acknowledgement timer {effective.T1V.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s");
         }
     }
 
@@ -453,6 +524,10 @@ internal sealed class Ax25Link : IAsyncDisposable
         if (T1FromReplyWait)
         {
             SetT1FromReplyWait(e);
+        }
+        else
+        {
+            SetT1FromBurst(e);
         }
 
         BurstTransmitted?.Invoke(e);
@@ -508,6 +583,11 @@ internal sealed class Ax25Link : IAsyncDisposable
     private void OnFrameTraced(object? sender, Ax25FrameEventArgs e)
     {
         FrameObserved?.Invoke(e.Direction == FrameDirection.Transmitted, e.Frame);
+        if (e.Direction == FrameDirection.Transmitted && e.Frame.IsCommand && e.Frame.PollFinal)
+        {
+            Interlocked.Increment(ref _polls);
+        }
+
         FrameTrace?.Invoke($"{(e.Direction == FrameDirection.Transmitted ? "tx" : "rx")} {e.Frame.FrameType} {e.Frame.Source.Callsign}>{e.Frame.Destination.Callsign} ns={e.Frame.Ns} nr={e.Frame.Nr} pf={e.Frame.PollFinal} cmd={e.Frame.IsCommand} info={e.Frame.Info.Length}");
         if (e.Direction == FrameDirection.Transmitted && e.Frame.FrameType == Ax25FrameType.I)
         {

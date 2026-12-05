@@ -1,0 +1,211 @@
+using AwesomeAssertions;
+using M0LTE.OfdmFm;
+using Packet.SoundModem.Modems.OfdmFmStation;
+using Packet.SoundModem.Tests.Modems.OfdmFmStation;
+
+namespace Packet.SoundModem.Tests.OfdmFmTool;
+
+/// <summary>
+/// The tool's simulated AX.25 transfers with the tuner using the modem's burst room and reply wait against the arithmetic it replaced. The seed drives the station's own randomness through the bench's
+/// station seed; every seed is reported. The one-way transfer uses the bench's own ledger for T1 expiries, wrong expiries, retransmissions and polls; the two-way transfer has both ends sending I frames
+/// while the answerer sends 20000 bytes and the caller sends long lines.
+/// </summary>
+[Collection(nameof(LinkTunerTransferTests))]
+public class LinkTunerTransferTests
+{
+    private const int Bytes = 20000;
+
+    [Fact]
+    public async Task A_clean_transfer_on_eight_seeds_never_expires_before_a_reply_and_is_no_slower()
+    {
+        for (int seed = 1; seed <= 8; seed++)
+        {
+            TransferResult before = await RunAsync(seed, legacy: true, impaired: false, Bytes);
+            TransferResult after = await RunAsync(seed, legacy: false, impaired: false, Bytes);
+            Report($"clean seed {seed}", before, after);
+
+            after.Completed.Should().BeTrue($"clean seed {seed}: every byte arrived");
+            after.BytesPerSecond.Should().BeGreaterThanOrEqualTo(before.BytesPerSecond, $"clean seed {seed} delivers at least what the old guess did");
+            after.WrongT1Expiries.Should().Be(0, $"clean seed {seed}: no timer expires while the reply is already there");
+            after.T1Expiries.Should().Be(0, $"clean seed {seed}: no timer expires before the reply it waits for");
+            after.Retransmissions.Should().Be(0, $"clean seed {seed}: nothing is sent twice");
+            after.Collisions.Should().Be(0, $"clean seed {seed}: no two radios key together");
+        }
+    }
+
+    [Fact]
+    public async Task A_path_that_steps_down_over_the_32_seed_grid_has_no_more_wrong_or_total_expiries_and_keeps_the_total_within_one_percent()
+    {
+        var results = new List<(int Seed, TransferResult Before, TransferResult After)>();
+        for (int seed = 1; seed <= 32; seed++)
+        {
+            TransferResult before = await RunAsync(seed, legacy: true, impaired: true, 5000);
+            TransferResult after = await RunAsync(seed, legacy: false, impaired: true, 5000);
+            results.Add((seed, before, after));
+            Report($"stepped seed {seed}", before, after);
+        }
+
+        double beforeTotal = results.Sum(r => r.Before.BytesPerSecond);
+        double afterTotal = results.Sum(r => r.After.BytesPerSecond);
+        Console.WriteLine($"stepped total: before {beforeTotal:0.00} B/s, after {afterTotal:0.00} B/s, collisions before {results.Sum(r => r.Before.Collisions)} after {results.Sum(r => r.After.Collisions)}");
+        foreach ((int seed, TransferResult before, TransferResult after) in results)
+        {
+            after.Completed.Should().BeTrue($"stepped seed {seed}: every byte arrived");
+            after.Collisions.Should().BeLessThanOrEqualTo(before.Collisions, $"stepped seed {seed} collides no more than the old guess");
+            after.WrongT1Expiries.Should().BeLessThanOrEqualTo(before.WrongT1Expiries, $"stepped seed {seed} has no more wrong T1 expiries than the old guess");
+            after.T1Expiries.Should().BeLessThanOrEqualTo(before.T1Expiries, $"stepped seed {seed} expires no more than the old guess");
+            after.Retransmissions.Should().BeLessThanOrEqualTo(before.Retransmissions, $"stepped seed {seed} sends no more frames twice than the old guess");
+            after.Polls.Should().BeLessThanOrEqualTo(before.Polls, $"stepped seed {seed} polls no more than the old guess");
+        }
+
+        afterTotal.Should().BeGreaterThanOrEqualTo(beforeTotal * 0.99, "the 32-seed delivered total is within 1 percent of the old guess");
+    }
+
+    [Fact]
+    public async Task A_two_way_transfer_on_eight_seeds_is_no_slower_each_way_and_has_no_more_wrong_expiries_than_the_old_guess()
+    {
+        for (int seed = 1; seed <= 8; seed++)
+        {
+            TwoWay before = await RunTwoWayAsync(seed, legacy: true);
+            TwoWay after = await RunTwoWayAsync(seed, legacy: false);
+            Console.WriteLine(
+                $"two-way seed {seed}: before caller {before.CallerBytesPerSecond:0.00} B/s, {before.CallerT1Expiries} T1 ({before.CallerWrongExpiries} wrong), {before.CallerRetransmissions} repeats, {before.CallerPolls} polls; "
+                + $"answerer {before.AnswererBytesPerSecond:0.00} B/s, {before.AnswererT1Expiries} T1 ({before.AnswererWrongExpiries} wrong), {before.AnswererRetransmissions} repeats, {before.AnswererPolls} polls, {before.Collisions} collisions, completed {before.Completed}; "
+                + $"after caller {after.CallerBytesPerSecond:0.00} B/s, {after.CallerT1Expiries} T1 ({after.CallerWrongExpiries} wrong), {after.CallerRetransmissions} repeats, {after.CallerPolls} polls; "
+                + $"answerer {after.AnswererBytesPerSecond:0.00} B/s, {after.AnswererT1Expiries} T1 ({after.AnswererWrongExpiries} wrong), {after.AnswererRetransmissions} repeats, {after.AnswererPolls} polls, {after.Collisions} collisions, completed {after.Completed}");
+
+            after.Completed.Should().BeTrue($"two-way seed {seed}: both directions delivered");
+            after.Collisions.Should().Be(0, $"two-way seed {seed}: the two ends take turns");
+            after.CallerBytesPerSecond.Should().BeGreaterThanOrEqualTo(before.CallerBytesPerSecond, $"two-way seed {seed}: the caller's way delivers at least what the old guess did");
+            after.AnswererBytesPerSecond.Should().BeGreaterThanOrEqualTo(before.AnswererBytesPerSecond, $"two-way seed {seed}: the answerer's way delivers at least what the old guess did");
+            after.CallerT1Expiries.Should().BeLessThanOrEqualTo(before.CallerT1Expiries, $"two-way seed {seed}: the caller has no more T1 expiries");
+            after.AnswererT1Expiries.Should().BeLessThanOrEqualTo(before.AnswererT1Expiries, $"two-way seed {seed}: the answerer has no more T1 expiries");
+            after.CallerWrongExpiries.Should().BeLessThanOrEqualTo(before.CallerWrongExpiries, $"two-way seed {seed}: the caller has no more wrong T1 expiries");
+            after.AnswererWrongExpiries.Should().BeLessThanOrEqualTo(before.AnswererWrongExpiries, $"two-way seed {seed}: the answerer has no more wrong T1 expiries");
+            after.CallerRetransmissions.Should().BeLessThanOrEqualTo(before.CallerRetransmissions, $"two-way seed {seed}: the caller repeats no more");
+            after.AnswererRetransmissions.Should().BeLessThanOrEqualTo(before.AnswererRetransmissions, $"two-way seed {seed}: the answerer repeats no more");
+        }
+    }
+
+    private static async Task<TransferResult> RunAsync(int seed, bool legacy, bool impaired, int bytes)
+    {
+        await using var bench = new Ax25Bench(noiseSeed: seed, stationSeed: seed);
+        await bench.StartAsync();
+        if (impaired)
+        {
+            bench.NoiseFor = (side, keyup) => ReferenceEquals(side, bench.Answerer) && keyup >= 4 ? 0.1 : 0;
+        }
+
+        if (legacy)
+        {
+            bench.Caller.Link.TuningOverride = OldGuess;
+            bench.Answerer.Link.TuningOverride = OldGuess;
+        }
+
+        return await bench.TransferAsync(bytes);
+    }
+
+    private static void Report(string what, TransferResult before, TransferResult after) =>
+        Console.WriteLine(
+            $"{what}: before {before.BytesPerSecond:0.00} B/s, {before.T1Expiries} T1 ({before.WrongT1Expiries} wrong), {before.Retransmissions} repeats, {before.Polls} polls, {before.Collisions} collisions, completed {before.Completed}; "
+            + $"after {after.BytesPerSecond:0.00} B/s, {after.T1Expiries} T1 ({after.WrongT1Expiries} wrong), {after.Retransmissions} repeats, {after.Polls} polls, {after.Collisions} collisions, completed {after.Completed}");
+
+    private static async Task<TwoWay> RunTwoWayAsync(int seed, bool legacy)
+    {
+        await using var bench = new Ax25Bench(noiseSeed: seed, stationSeed: seed);
+        await bench.StartAsync();
+        if (legacy)
+        {
+            bench.Caller.Link.TuningOverride = OldGuess;
+            bench.Answerer.Link.TuningOverride = OldGuess;
+        }
+
+        using var stop = new CancellationTokenSource();
+        Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
+        var typed = new ScriptedReader();
+        Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", null, typed, stop.Token);
+        await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("pdn-ofdm M0XYZ-1"), "the banner");
+
+        // The answerer sends 20000 bytes; the caller sends a long line after every 25 pattern lines, so both ends have I frames on the air and each end's RRs ride behind the other's data.
+        DateTimeOffset start = bench.Caller.Clock.GetUtcNow();
+        typed.Say("SEND 20000");
+        string[] lines = [.. Enumerable.Range(0, 10).Select(i => $"line {i:00} " + new string((char)('a' + i), 191))];
+        bool collided = false;
+        try
+        {
+            for (int i = 0; i < lines.Length; i++)
+            {
+                await bench.PumpAsync(() => bench.Caller.Link.Said.Count(IsPatternLine) >= 25 * (i + 1), $"pattern {i}");
+                typed.Say(lines[i]);
+                await bench.PumpAsync(() => bench.Caller.Link.Said.Contains(lines[i]), $"echo {i}");
+            }
+
+            await bench.PumpAsync(() => bench.Caller.Link.Said.Count(IsPatternLine) >= 250, "all the pattern");
+        }
+        catch (InvalidOperationException e) when (e.Message.Contains("two radios on one timeline", StringComparison.Ordinal))
+        {
+            collided = true;
+        }
+
+        DateTimeOffset end = bench.Caller.Clock.GetUtcNow();
+        double elapsed = Math.Max(0.001, (end - start).TotalSeconds);
+        int echoed = collided ? 0 : lines.Count(bench.Caller.Link.Said.Contains);
+        int callerBytes = lines.Take(echoed).Sum(line => line.Length + 1);
+        int answererBytes = collided ? 0 : 20000 + callerBytes;
+        var result = new TwoWay(
+            !collided && echoed == lines.Length && bench.Caller.Link.Said.Count(IsPatternLine) == 250,
+            callerBytes / elapsed, bench.Caller.T1Expiries, bench.Caller.WrongT1Expiries, bench.Caller.Retransmissions, bench.Caller.Polls,
+            answererBytes / elapsed, bench.Answerer.T1Expiries, bench.Answerer.WrongT1Expiries, bench.Answerer.Retransmissions, bench.Answerer.Polls,
+            bench.Collisions);
+
+        if (collided)
+        {
+            stop.Cancel();
+            return result;
+        }
+
+        typed.Say("BYE");
+        await bench.PumpAsync(
+            () => bench.Caller.Link.Said.Any(line => line.StartsWith("Disconnected from", StringComparison.Ordinal))
+                && bench.Answerer.Link.Said.Any(line => line.StartsWith("Disconnected from", StringComparison.Ordinal)),
+            "both ends to see the link end");
+        (await calling).Should().Be(0, "the call ends cleanly");
+        stop.Cancel();
+        await answering;
+        return result;
+    }
+
+    private static bool IsPatternLine(string line) => line.Length == 79 && line.All(c => c is >= '!' and <= '~');
+
+    /// <summary>The arithmetic the tuner replaced: a guessed 2.5 s ceiling, 0.35 s overhead, T2, a 2 s channel wait, a 20-byte acknowledgement, 0.5 s decode and a 1.5 margin.</summary>
+    private static Tuning OldGuess(LinkStateEvent? state)
+    {
+        if (state is not { Located: true } known
+            || known.RateBitsPerSecond is not { } outRate
+            || known.RecommendedRateBitsPerSecond is not { } backRate
+            || outRate <= 0
+            || backRate <= 0)
+        {
+            return new Tuning(1, LinkTuner.FirstContactT1);
+        }
+
+        const int frameBytes = 282;
+        double burstBytes = outRate * (2.5 - 0.35) / 8;
+        int k = Math.Clamp((int)(burstBytes / frameBytes), 1, LinkTuner.MostFrames);
+        TimeSpan peerBurst = TimeSpan.FromSeconds(Math.Max(2.5, (frameBytes * 8 / backRate) + 0.35));
+        TimeSpan acknowledgement = TimeSpan.FromSeconds((20 * 8 / backRate) + 0.35);
+        TimeSpan answer = TimeSpan.FromSeconds(1) + TimeSpan.FromSeconds(2) + peerBurst + acknowledgement + TimeSpan.FromSeconds(0.5);
+        TimeSpan t1 = TimeSpan.FromSeconds(Math.Ceiling(answer.TotalSeconds * 1.5));
+        return new Tuning(k, t1 < TimeSpan.FromSeconds(6) ? TimeSpan.FromSeconds(6) : t1);
+    }
+
+    private readonly record struct TwoWay(
+        bool Completed,
+        double CallerBytesPerSecond, long CallerT1Expiries, long CallerWrongExpiries, long CallerRetransmissions, long CallerPolls,
+        double AnswererBytesPerSecond, long AnswererT1Expiries, long AnswererWrongExpiries, long AnswererRetransmissions, long AnswererPolls,
+        long Collisions);
+}
+
+/// <summary>The transfer bench runs alone: minutes of sample-clock audio and the real threads the two stations use starve the timing-sensitive station tests beside it.</summary>
+[CollectionDefinition(nameof(LinkTunerTransferTests), DisableParallelization = true)]
+public sealed class LinkTunerTransferCollection;
