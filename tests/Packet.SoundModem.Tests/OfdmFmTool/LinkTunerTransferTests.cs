@@ -9,6 +9,7 @@ namespace Packet.SoundModem.Tests.OfdmFmTool;
 /// The tool's simulated AX.25 transfers on eight fixed seeds, with the tuner using the modem's burst room and reply wait against the arithmetic it replaced. The seeds are the same on both sides of
 /// each comparison and none is chosen: every seed is reported. The clean run is the test that no timer expires before a reply; the stepped run is the test that a worse path costs nothing.
 /// </summary>
+[Collection(nameof(LinkTunerTransferTests))]
 public class LinkTunerTransferTests
 {
     private const int Bytes = 20000;
@@ -99,3 +100,7 @@ public class LinkTunerTransferTests
 
     private readonly record struct Result(double KbitPerSecond, long Expiries, long Repeated);
 }
+
+/// <summary>The transfer bench runs alone: minutes of sample-clock audio and the real threads the two stations use starve the timing-sensitive station tests beside it.</summary>
+[CollectionDefinition(nameof(LinkTunerTransferTests), DisableParallelization = true)]
+public sealed class LinkTunerTransferCollection;
