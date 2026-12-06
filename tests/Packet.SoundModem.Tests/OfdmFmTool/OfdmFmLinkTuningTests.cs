@@ -1,0 +1,158 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using AwesomeAssertions;
+using M0LTE.OfdmFm;
+using Packet.Ax25;
+using Packet.Ax25.Session;
+using Packet.Ax25.Transport;
+using Packet.Core;
+using Packet.SoundModem.Modems.OfdmFmStation;
+using Packet.SoundModem.Tests.Modems.OfdmFmStation;
+using OfdmStation = M0LTE.OfdmFm.Station;
+
+namespace Packet.SoundModem.Tests.OfdmFmTool;
+
+/// <summary>
+/// The per-link tuning extracted from the tool: a link is identified by its local and remote address, so two sessions to one peer from different local calls keep their own window, timer and applied line,
+/// and the methods a handler may use answer from the tuning's own state rather than calling the host.
+/// </summary>
+public class OfdmFmLinkTuningTests
+{
+    private static readonly LinkAddress Peer = LinkAddress.FromAscii("M0XYZ-1");
+
+    [Fact]
+    public async Task Two_sessions_to_one_peer_from_different_locals_are_tuned_independently()
+    {
+        await using var rig = new StationRig();
+        rig.Host.SetIdentity("G4ABC");
+        using var tuning = new OfdmFmLinkTuning(rig.Host);
+        var applied = new List<(string Peer, Tuning Tuning)>();
+        tuning.Applied += (peer, tuningApplied) => { lock (applied) { applied.Add((peer, tuningApplied)); } };
+
+        var attached = new List<Ax25Session>();
+        using var stop = new CancellationTokenSource();
+        await using var listener = new Ax25Listener(new SilentTransport(), new Ax25ListenerOptions
+        {
+            MyCall = Callsign.Parse("G4ABC"),
+            N2 = 1,
+            T1V = TimeSpan.FromMilliseconds(200),
+            PreConnectXidNegotiatesSrej = false,
+            ConfigureSession = session =>
+            {
+                lock (attached)
+                {
+                    attached.Add(session);
+                }
+
+                tuning.Attach(session);
+            },
+        }, rig.Clock);
+        await listener.StartAsync();
+
+        Task<Ax25Session> first = listener.ConnectAsync(Callsign.Parse("M0XYZ-1"), Callsign.Parse("G4ABC-1"), extended: true, preConnectXidNegotiatesSrej: false, stop.Token);
+        Task<Ax25Session> second = listener.ConnectAsync(Callsign.Parse("M0XYZ-1"), Callsign.Parse("G4ABC-2"), extended: true, preConnectXidNegotiatesSrej: false, stop.Token);
+
+        Ax25Session[] links;
+        lock (attached)
+        {
+            links = [.. attached];
+        }
+
+        links.Should().HaveCount(2, "the two local calls are two cached sessions to the same peer");
+        Ax25Session one = links[0];
+        Ax25Session two = links[1];
+        one.Context.Local.ToString().Should().Be("G4ABC-1");
+        two.Context.Local.ToString().Should().Be("G4ABC-2");
+        one.Context.Remote.ToString().Should().Be("M0XYZ-1");
+        two.Context.Remote.ToString().Should().Be("M0XYZ-1");
+
+        LinkStateEvent narrow = State(burstRoom: 1000);
+        LinkStateEvent wide = State(burstRoom: 3000);
+        tuning.Apply(one, narrow);
+        tuning.Apply(two, wide);
+
+        one.Context.K.Should().Be(3);
+        two.Context.K.Should().Be(10);
+        tuning.TuningFor("G4ABC-1", "M0XYZ-1").Should().Be(LinkTuner.Compute(narrow));
+        tuning.TuningFor("G4ABC-2", "M0XYZ-1").Should().Be(LinkTuner.Compute(wide));
+
+        // A link-state event is per peer, so it tunes every local session to that peer, not only the last one attached.
+        LinkStateEvent middle = State(burstRoom: 2000);
+        Raise(rig.Host, nameof(OfdmStation.LinkState), handler => rig.Host.LinkState += handler, middle);
+        one.Context.K.Should().Be(7, "the first local session is still linked and was retuned");
+        two.Context.K.Should().Be(7);
+        tuning.LinkStateFor("M0XYZ-1").Should().Be(middle);
+        tuning.LinkStateFor("M9ZZZ-1").Should().BeNull("an unknown peer is answered from the tuning's own state, with no call into the host");
+
+        lock (applied)
+        {
+            applied.Should().HaveCount(4, "two applies and one link-state change for each of the two links");
+            applied.Count(entry => entry.Tuning.K == 7).Should().Be(2);
+        }
+
+        // A link that ends is not retuned and its applied line is raised again on a reconnect.
+        tuning.Detach(one);
+        tuning.TuningFor("G4ABC-1", "M0XYZ-1").Should().BeNull();
+        tuning.TuningFor("G4ABC-2", "M0XYZ-1").Should().Be(LinkTuner.Compute(middle));
+        tuning.Attach(one);
+        tuning.Apply(one, narrow);
+        lock (applied)
+        {
+            applied.Should().HaveCount(5, "a reconnect raises Applied again, because Detach forgot the old tuning");
+            applied[^1].Peer.Should().Be("M0XYZ-1");
+            applied[^1].Tuning.K.Should().Be(3);
+        }
+
+        // The expiry facts are the session's own retry count and limit and the peer's path state, for a host to format its own line.
+        one.Context.RC = 2;
+        T1ExpiryFacts facts = tuning.ExpiryFactsFor(one);
+        facts.Retry.Should().Be(2);
+        facts.Retries.Should().Be(one.Context.N2);
+        facts.PathState.Should().Be(LinkPathState.Up);
+
+        await stop.CancelAsync();
+        foreach (Task<Ax25Session> dial in new[] { first, second })
+        {
+            try
+            {
+                await dial;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        tuning.Dispose();
+        Action attach = () => tuning.Attach(one);
+        attach.Should().Throw<ObjectDisposedException>();
+    }
+
+    private static LinkStateEvent State(int burstRoom) =>
+        new(Peer, true, 3, 1200.0, 900.0, 200, default, 1.0, false, burstRoom, 0.9, 1.2, LinkPathState.Up);
+
+    private static void Raise<T>(OfdmFmStationHost host, string name, Action<Action<T>> subscribe, T value)
+    {
+        var seen = new List<T>();
+        subscribe(seen.Add);
+        FieldInfo field = typeof(OfdmStation).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException($"no field behind {name}");
+        var raise = (Action<T>?)field.GetValue(host.StationForTests)
+            ?? throw new InvalidOperationException($"the host did not subscribe to {name}");
+        raise(value);
+        seen.Should().ContainSingle("the host re-raises the station event once");
+    }
+
+    /// <summary>A transport with no air: the listener builds the sessions and its dials wait for a confirm that never comes.</summary>
+    private sealed class SilentTransport : IAx25Transport
+    {
+        public Task SendAsync(ReadOnlyMemory<byte> ax25, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public async IAsyncEnumerable<Ax25InboundFrame> ReceiveAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.CompletedTask.ConfigureAwait(false);
+            yield break;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}

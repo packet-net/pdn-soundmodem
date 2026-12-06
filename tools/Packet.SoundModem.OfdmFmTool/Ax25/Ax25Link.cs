@@ -385,7 +385,7 @@ internal sealed class Ax25Link : IAsyncDisposable
     /// <summary>The modem's rate each way to a peer, for the end of a transfer.</summary>
     internal string RatesLine(string peer)
     {
-        LinkStateEvent? state = _tuning.RatesFor(peer);
+        LinkStateEvent? state = _tuning.LinkStateFor(peer);
         string rate(double? bps) => bps is { } b ? $"{PingSummary.Rate(b)} kbit/s" : "not known";
         return state is { } known
             ? $"Modem rates to {peer}: {rate(known.RateBitsPerSecond)} out, {rate(known.RecommendedRateBitsPerSecond)} back"
@@ -453,7 +453,19 @@ internal sealed class Ax25Link : IAsyncDisposable
     }
 
     /// <summary>The T1 expiry and the retry count, with the modem's path state at that moment (packet-net/pdn-soundmodem#1016, for #1009).</summary>
-    private void LogTimerExpiry(Ax25Session session) => Say(_tuning.TimerExpiryLine(session));
+    private void LogTimerExpiry(Ax25Session session)
+    {
+        T1ExpiryFacts facts = _tuning.ExpiryFactsFor(session);
+        string state = facts.PathState switch
+        {
+            LinkPathState.Up => "up",
+            LinkPathState.BeingQueried => "being queried",
+            LinkPathState.Gone => "gone",
+            _ => "unknown",
+        };
+
+        Say($"Link to {session.Context.Remote}: T1 expiry, retry {facts.Retry} of {facts.Retries}, path {state}");
+    }
 
     /// <summary>For a test or a detail trace: every frame the stack sends or receives, in a few words.</summary>
     internal Action<string>? FrameTrace { get; set; }

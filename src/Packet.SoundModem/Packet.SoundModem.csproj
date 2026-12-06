@@ -121,6 +121,10 @@
     <!-- The OFDM-FM bench instrument (tools/Packet.SoundModem.OfdmFmLab) renders bursts and reads
          recordings stage by stage. Bench instrument, not deployment surface. -->
     <InternalsVisibleTo Include="sm-ofdmlab" />
+    <!-- The OFDM-FM command-line tool sets OfdmFmLinkTuning's two bench seams (a proposed tuning
+         and the reply-wait mode), through its own Ax25Link, so the tool's proof can compare the
+         tuner with what it replaced and test the bracket. Tool, not deployment surface. -->
+    <InternalsVisibleTo Include="pdn-ofdm" />
   </ItemGroup>
 
 </Project>
