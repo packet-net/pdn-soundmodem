@@ -316,6 +316,14 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
     public event Action<string>? Lost;
 
     /// <summary>
+    /// Raised on the attempt's own thread once the TCP connection is up and before the header is
+    /// read. For tests, which wait on it to know the connect has returned rather than inferring it
+    /// from the server having accepted: the accept and the client's return from connect are two
+    /// wake-ups of the same handshake, in no fixed order.
+    /// </summary>
+    internal event Action? ConnectEstablished;
+
+    /// <summary>
     /// Connects, reads the header and (controlled) sends the settings. Throws when the server
     /// cannot be reached, so start-up can say so; once open, a later drop is reconnected.
     /// </summary>
@@ -921,6 +929,7 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
         socket.ReceiveTimeout = (int)Math.Clamp(_options.ConnectTimeout.TotalMilliseconds, 1, int.MaxValue);
         socket.Connect(_endpoint.Host, _endpoint.Port);
         progress.Connected = true;
+        ConnectEstablished?.Invoke();
         byte[] header = new byte[RtlTcpProtocol.HeaderLength];
         int have = 0;
         while (have < header.Length)
