@@ -350,9 +350,18 @@ public class OfdmFmDaemonTests : IDisposable
             frames => frames.Any(f => f.Command == KissCommand.SetHardware), "A's SETHW echo");
         serviceA.Callsign.Should().Be("G4ABC");
 
-        // A different callsign is refused, and the refusal names the one in use.
+        // A different callsign is refused, and the refusal names the one in use. The handler goes
+        // on before the frame is sent: the applied SETHW echo is written to this client before its
+        // event is raised, so a handler added after reading the echo can be handed that applied
+        // event instead of this refusal. Only the attempt naming G9XYZ can settle it.
         var refused = new TaskCompletionSource<KissHardwareEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
-        aServer.HardwareCommand += e => refused.TrySetResult(e);
+        aServer.HardwareCommand += e =>
+        {
+            if (e.Description.Contains("G9XYZ", StringComparison.Ordinal))
+            {
+                refused.TrySetResult(e);
+            }
+        };
         await aClient.SendAsync(new KissFrame(0, KissCommand.SetHardware,
             System.Text.Encoding.ASCII.GetBytes("G9XYZ")));
         KissHardwareEvent verdict = await refused.Task.Within("A's refused SETHW");
