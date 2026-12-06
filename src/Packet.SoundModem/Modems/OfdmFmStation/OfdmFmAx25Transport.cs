@@ -2,9 +2,8 @@ using System.Runtime.CompilerServices;
 using M0LTE.OfdmFm;
 using Packet.Ax25.Transport;
 using Packet.SoundModem.Channel;
-using Packet.SoundModem.Modems.OfdmFmStation;
 
-namespace Packet.SoundModem.OfdmFmTool.Ax25;
+namespace Packet.SoundModem.Modems.OfdmFmStation;
 
 /// <summary>
 /// The AX.25 stack's view of the OFDM-FM frame port: <see cref="IAx25Transport"/> to send and receive whole frames, and <see cref="ITxCompletionTransport"/> so that the stack starts its acknowledgement timer from
@@ -17,7 +16,7 @@ namespace Packet.SoundModem.OfdmFmTool.Ax25;
 /// work across a thread: frames in (the port's delivery thread, then this class's queue, then the stack's pump), and completions out (the modem's report, then a continuation here, which completes the task the stack awaits
 /// inline). Everything else the stack does is synchronous on the thread that gave it the event.</para>
 /// </remarks>
-internal sealed class OfdmFmAx25Transport : ITxCompletionTransport
+public sealed class OfdmFmAx25Transport : ITxCompletionTransport
 {
     private readonly OfdmFmFramePort _port;
     private readonly OfdmFmStationHost _host;
