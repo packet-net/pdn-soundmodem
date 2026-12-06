@@ -1,20 +1,20 @@
 using System.Buffers.Binary;
+using System.Text;
 using AwesomeAssertions;
+using Microsoft.Extensions.Time.Testing;
 using Packet.SoundModem.SdrConnect;
 
 namespace Packet.SoundModem.Tests.SdrConnect;
 
-[CollectionDefinition(nameof(SdrConnectAllocationTests), DisableParallelization = true)]
-public sealed class SdrConnectAllocationCollection;
-
 /// <summary>
 /// The SDRconnect IQ path in steady state allocates nothing per message. The receive loop runs on
-/// pool threads, so the per-thread counter cannot see it; the whole process is measured instead,
-/// with nothing else running (this collection is not run in parallel) and the fake's messages built
-/// beforehand, less what the sending thread itself allocates: the fake's async send allocates about
-/// 72 bytes a message of its own (measured), which is the test's cost, not the receive path's.
+/// a pool thread, where a counter on the test's thread cannot see it and a process-wide one also
+/// sees every other thread, so the two steps the loop runs for a message, the text filter and the
+/// binary delivery, are driven here on the test's own thread; a reader thread drains the source.
+/// A per-message allocation is then charged to the thread being measured, and nothing else can
+/// add to the reading. The WebSocket receive itself is framework code, measured at nothing over a
+/// steady stream; what can regress is the station's own handling, which is what is measured here.
 /// </summary>
-[Collection(nameof(SdrConnectAllocationTests))]
 public sealed class SdrConnectAllocationTests
 {
     [Fact]
@@ -26,11 +26,12 @@ public sealed class SdrConnectAllocationTests
     /// </summary>
     [Fact]
     public Task Pushes_Of_Properties_The_Station_Does_Not_Use_Allocate_Nothing() =>
-        MeasureAsync(push: System.Text.Encoding.UTF8.GetBytes(
+        MeasureAsync(push: Encoding.UTF8.GetBytes(
             "{\"event_type\":\"property_changed\",\"property\":\"signal_power\",\"device\":\"primary\",\"value\":\"-71.5\"}"));
 
     private static async Task MeasureAsync(byte[]? push)
     {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 6, 0, 0, 0, TimeSpan.Zero));
         using var host = new FakeSdrConnectHost();
         using var source = new SdrConnectIqSource(FakeSdrConnectHost.Endpoint, new SdrConnectOptions
         {
@@ -38,13 +39,14 @@ public sealed class SdrConnectAllocationTests
             SampleRate = 2_000_000,
             RetuneSettle = TimeSpan.Zero,
             WatchRate = true,
+            TimeProvider = clock,
         }, host.ConnectAsync);
         Task opening = source.OpenAsync(TestContext.Current.CancellationToken);
         FakeSdrConnect fake = await host.NextAsync();
-        await opening;
+        await Eventually.SignalAsync(opening, "the source to open");
         await Eventually.SignalAsync(fake.Streaming.Task, "fake.Streaming.Task to complete");
 
-        // One message of 4096 pairs, built once and sent over and over.
+        // One message of 4096 pairs, built once and delivered over and over.
         var message = new byte[2 + (4 * 4096)];
         BinaryPrimitives.WriteUInt16LittleEndian(message, SdrConnectProtocol.PrimaryIq);
         new Random(3).NextBytes(message.AsSpan(2));
@@ -67,19 +69,21 @@ public sealed class SdrConnectAllocationTests
         });
         reader.Start();
 
-        // Paced: each message is sent once the reader has had the last, so the fake's sends
-        // complete at once and its own async machinery allocates nothing either. A sender that
-        // ran ahead would find its sends waiting, and each waiting send allocates on its side.
-        // What the sender thread itself allocates (the fake's: a few dozen bytes a message, and a
-        // one-off of about 32 KB on the first send after the collection, the counter charging a fresh
-        // allocation buffer) is read for every message and taken off the
-        // total below. That is deliberately the plain sum, not the smallest of several readings: a
-        // message cannot be sent twice. A rise the runtime charges the sender thread without it
-        // allocating is then taken off as well, which can only hide a few KB of the 2000 messages'
-        // total, far below what a per-message allocation on the receive path adds (48 bytes or more
-        // a message is 96 KB), and never fails the test wrongly.
-        int sent = 0;
+        // Each message is delivered only once the reader has had the last, so the reader is parked
+        // when the next one arrives and the wake-up is part of what is measured. The clock does not
+        // move: the rate watch is enabled and called for every message, but never closes a window,
+        // so nothing here is timed.
         long readBase = 0;
+        int sent = 0;
+        Action feed = () =>
+        {
+            if (push is not null)
+            {
+                source.Client.OnText(push, end: true);
+            }
+
+            source.Client.OnBinary(message, end: true);
+        };
         Action pace = () =>
         {
             long target = readBase + ((long)sent * 2 * 4096);
@@ -88,49 +92,46 @@ public sealed class SdrConnectAllocationTests
                 Thread.Yield();
             }
         };
-        Action sendOne = () =>
-        {
-            if (push is not null)
-            {
-                fake.SendRawTextAsync(push).GetAwaiter().GetResult();
-            }
 
-            fake.SendRawAsync(message).GetAwaiter().GetResult();
-        };
-
-        // Sends this many messages, each once the reader has had the one before; returns what the
-        // sender thread allocated doing it.
-        long Send(int count)
+        // Sends this many messages, each once the reader has had the one before.
+        void Send(int count)
         {
             readBase = Interlocked.Read(ref read);
-            long allocated = 0;
-            for (sent = 0; sent < count;)
+            for (sent = 0; sent < count; sent++)
             {
-                allocated += AllocationMeasure.Once(sendOne, pace);
-                sent++;
+                feed();
+                pace();
             }
-
-            pace();
-            return allocated;
         }
 
         Send(500); // warm-up: buffers sized, code jitted, pools filled
         GC.Collect();
         GC.WaitForPendingFinalizers();
-        long before = GC.GetTotalAllocatedBytes(precise: true);
+
+        // 2000 messages in one reading. A per-message allocation on the path is 48 bytes or more,
+        // which is 96 KB over the batch; the smallest of the attempts discards only what the
+        // runtime charges a thread once, never a rise that happens every time.
         const int messages = 2000;
-        long sending = Send(messages);
-        long after = GC.GetTotalAllocatedBytes(precise: true) - sending;
+        long allocated = AllocationMeasure.Smallest(
+            () =>
+            {
+                for (sent = 0; sent < messages; sent++)
+                {
+                    feed();
+                    pace();
+                }
+            },
+            () => readBase = Interlocked.Read(ref read));
         reading.Cancel();
         source.Dispose();
         reader.Join(TimeSpan.FromSeconds(5));
 
-        long perMessage = (after - before) / messages;
-        TestContext.Current.SendDiagnosticMessage($"sdrconnect: {after - before} bytes over {messages} messages, {perMessage} a message");
-        Console.WriteLine($"sdrconnect allocation: {after - before} bytes over {messages} messages, {perMessage} a message");
+        long perMessage = allocated / messages;
+        TestContext.Current.SendDiagnosticMessage($"sdrconnect: {allocated} bytes over {messages} messages, {perMessage} a message");
+        Console.WriteLine($"sdrconnect allocation: {allocated} bytes over {messages} messages, {perMessage} a message");
         source.Overflows.Should().Be(0);
-        // Measured: 256 bytes over the 2000 messages, nothing a message. One small allocation a
-        // message on the receive path would be 48 bytes or more a message, so this bound fails it.
+        // Measured: nothing over the batch. One small allocation a message on the path would be
+        // 48 bytes or more a message, so this bound fails it.
         perMessage.Should().BeLessThan(16, "a steady stream, rate watch and all, allocates nothing a message on the receive path");
     }
 }

@@ -856,7 +856,7 @@ internal sealed class SdrConnectClient : IDisposable
         }
     }
 
-    private void OnText(ReadOnlySpan<byte> part, bool end)
+    internal void OnText(ReadOnlySpan<byte> part, bool end)
     {
         _textTooLong |= _textLength + part.Length > MaxTextBytes;
         if (!_textTooLong)
@@ -1127,7 +1127,7 @@ internal sealed class SdrConnectClient : IDisposable
             && Math.Abs(a - b) < 1;
     }
 
-    private void OnBinary(ReadOnlySpan<byte> part, bool end)
+    internal void OnBinary(ReadOnlySpan<byte> part, bool end)
     {
         int offset = 0;
         bool begins = false;
