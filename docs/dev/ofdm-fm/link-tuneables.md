@@ -31,7 +31,7 @@ One caution that stands: a measured turn-round sees only replies that came. It c
 | PERSIST, SLOTTIME, DCD | Modem | Its own time to notice a carrier | The access rules already built. |
 | TXTAIL | Modem | The waveform ends cleanly | Zero. |
 | FULLDUP | Operator (hardware fact) | Nothing | Half duplex only for now. |
-| FRACK / T1 | Link layer, from advice | When the burst left; the back rate; the neighbour's turn-round | Started at Transmitted, suspended while the channel is busy. Value: reply wait (upper) plus an acknowledgement's airtime at the back rate. |
+| FRACK / T1 | Link layer, from advice | When the burst left; the back rate; the neighbour's turn-round | Started at Transmitted. Value: reply wait (upper) plus a full reply burst at the back rate (at least the 2.5 s ceiling, since the acknowledgement can ride behind the neighbour's own data) plus our decode of that burst at 1.339 per second of its airtime (measured from the burst's end, so detection is in it). Until story 2.4 suspends the timer while the channel is busy, the host's LinkTuner also adds 2 s for the neighbour's occupancy; after 2.4 that term goes and the timer is suspended instead. |
 | RESPTIME / T2 | Link layer, unchanged | When a neighbour's burst has finished | T2 as the specification has it; the modem's signal ends the wait early (section 3). |
 | T3 | Link layer | Nothing | The stack's default. |
 | MAXFRAME / window | Link layer, from advice | Bytes one burst to this neighbour packs now | Frames per burst, at least 1, within the stack's modulus rules. Never more than one burst (decided). |
