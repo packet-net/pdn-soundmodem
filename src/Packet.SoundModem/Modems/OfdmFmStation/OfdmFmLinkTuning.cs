@@ -51,7 +51,10 @@ public sealed class OfdmFmLinkTuning : IDisposable
         // TryAdd, so a link state raised while this runs is not overwritten by the older copy.
         foreach (LinkStateEvent state in host.Snapshot())
         {
-            _latest.TryAdd(state.Address.Key, state);
+            if (HasKey(state.Address))
+            {
+                _latest.TryAdd(state.Address.Key, state);
+            }
         }
     }
 
@@ -181,6 +184,11 @@ public sealed class OfdmFmLinkTuning : IDisposable
     private void OnLinkState(LinkStateEvent state)
     {
         // Raised inside the host's lock: no call back into the host, only the event's own figures.
+        if (!HasKey(state.Address))
+        {
+            return;
+        }
+
         _latest[state.Address.Key] = state;
         foreach (KeyValuePair<LinkKey, Ax25Session> link in _linked)
         {
@@ -193,6 +201,13 @@ public sealed class OfdmFmLinkTuning : IDisposable
 
     private void OnTransmitted(TransmittedEvent e)
     {
+        // A burst to everyone (a beacon, NODES, an unproto frame) belongs to no link, and Everyone
+        // has no key: a throw here is inside the host's lock on the receive thread.
+        if (!HasKey(e.Address))
+        {
+            return;
+        }
+
         if (T1FromReplyWait)
         {
             SetT1FromReplyWait(e);
@@ -256,6 +271,9 @@ public sealed class OfdmFmLinkTuning : IDisposable
             }
         }
     }
+
+    /// <summary>Everyone and the empty address name no link and have no key.</summary>
+    private static bool HasKey(LinkAddress address) => !address.IsEveryone && !address.IsEmpty;
 
     private readonly record struct LinkKey(uint Local, uint Remote)
     {

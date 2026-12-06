@@ -22,6 +22,26 @@ public class OfdmFmLinkTuningTests
     private static readonly LinkAddress Peer = LinkAddress.FromAscii("M0XYZ-1");
 
     [Fact]
+    public async Task A_burst_or_link_state_for_everyone_is_ignored_rather_than_thrown_on()
+    {
+        // A UI frame to everyone (a beacon, NODES) is Transmitted with Address Everyone, which has no
+        // key. Thrown inside the host's lock, that took the hosting process down (#1047).
+        await using var rig = new StationRig();
+        using var tuning = new OfdmFmLinkTuning(rig.Host);
+        MethodInfo onTransmitted = typeof(OfdmFmLinkTuning).GetMethod("OnTransmitted", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        MethodInfo onLinkState = typeof(OfdmFmLinkTuning).GetMethod("OnLinkState", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var burst = new TransmittedEvent(new HostTag(1), LinkAddress.Everyone, 1, 0, 250, 1.7, 30, 1.6, 3.9);
+        var state = new LinkStateEvent(LinkAddress.Everyone, false, null, null, null, 0, default, 0, false, 0, null, null, null);
+
+        Action transmitted = () => onTransmitted.Invoke(tuning, [burst]);
+        Action linkState = () => onLinkState.Invoke(tuning, [state]);
+
+        transmitted.Should().NotThrow();
+        linkState.Should().NotThrow();
+        tuning.LinkStateFor("M0XYZ-1").Should().BeNull();
+    }
+
+    [Fact]
     public async Task Two_sessions_to_one_peer_from_different_locals_are_tuned_independently()
     {
         await using var rig = new StationRig();
