@@ -223,6 +223,47 @@ public class OfdmFmDaemonTests : IDisposable
         service.Host.Snapshot().Should().BeEmpty("the identity frame never goes on air");
     }
 
+    [Theory]
+    [InlineData("M0LTE-1 \r")]
+    [InlineData("M0LTE-1\r\n")]
+    [InlineData("M0LTE-1\t")]
+    public async Task A_Reserved_Ui_Frame_Padded_As_Bpq_Sends_Its_Beacon_Text_Still_Gives_The_Callsign(string text)
+    {
+        // BPQ's beacon text (BTEXT to UNPROTO=PDNID), which is how BPQ gives this port a callsign,
+        // ends with a space and a carriage return.
+        var channel = new SoundModemChannel(48000);
+        var journal = new StationJournal("", _ => { }, _ => { });
+        var config = new ModemConfig { SubChannel = 0, Mode = "ofdm-fm" };
+        using var service = new OfdmFmStationService(
+            channel, config, journal, page: null, options: new() { RunJobsInline = true });
+        byte[] frame = Ax25UiFrame.Build("G4ABC", "PDNID", System.Text.Encoding.ASCII.GetBytes(text));
+
+        Func<Task> send = () => channel.EnqueueTransmit(0, frame);
+
+        await send.Should().ThrowAsync<FrameConsumedException>();
+        service.Callsign.Should().Be("M0LTE-1");
+    }
+
+    [Fact]
+    public async Task Sethw_With_A_Trailing_Line_Ending_Gives_The_Callsign()
+    {
+        var channel = new SoundModemChannel(48000);
+        var journal = new StationJournal("", _ => { }, _ => { });
+        var config = new ModemConfig { SubChannel = 0, Mode = "ofdm-fm" };
+        using var service = new OfdmFmStationService(
+            channel, config, journal, page: null, options: new() { RunJobsInline = true });
+        await using var server = new KissTcpServer(channel, port: 0, subChannel: 0);
+        server.Start();
+        using KissTestClient client = await KissTestClient.ConnectAsync(server);
+
+        await client.SendAsync(new KissFrame(0, KissCommand.SetHardware,
+            System.Text.Encoding.ASCII.GetBytes("M0LTE\r\n")));
+
+        await client.ReadUntilAsync(
+            frames => frames.Any(f => f.Command == KissCommand.SetHardware), "the SETHW echo");
+        service.Callsign.Should().Be("M0LTE");
+    }
+
     [Fact]
     public async Task Kiss_Timing_Parameters_On_The_Modem_Driven_Port_Change_Nothing()
     {

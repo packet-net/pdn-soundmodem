@@ -260,7 +260,7 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
     /// </summary>
     public bool TrySetHardware(ReadOnlySpan<byte> payload, out string outcome)
     {
-        string callsign = System.Text.Encoding.ASCII.GetString(payload).Trim('\0', ' ');
+        string callsign = System.Text.Encoding.ASCII.GetString(payload).Trim('\0', ' ', '\r', '\n', '\t');
         if (callsign.Length == 0)
         {
             outcome = "SETHW is empty: send the callsign as ASCII text";

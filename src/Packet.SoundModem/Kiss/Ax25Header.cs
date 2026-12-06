@@ -101,7 +101,7 @@ internal static class Ax25Header
             return false;
         }
 
-        callsign = System.Text.Encoding.ASCII.GetString(parsed.Info.Span).Trim('\0', ' ');
+        callsign = System.Text.Encoding.ASCII.GetString(parsed.Info.Span).Trim('\0', ' ', '\r', '\n', '\t');
         return true;
     }
 
