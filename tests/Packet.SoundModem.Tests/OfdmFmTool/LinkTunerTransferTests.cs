@@ -206,6 +206,13 @@ public class LinkTunerTransferTests
         long Collisions);
 }
 
-/// <summary>The transfer bench runs alone: minutes of sample-clock audio and the real threads the two stations use starve the timing-sensitive station tests beside it.</summary>
-[CollectionDefinition(nameof(LinkTunerTransferTests), DisableParallelization = true)]
+/// <summary>
+/// The transfer bench shares the suite with the rest of it. It was once run alone, because the
+/// minutes of sample-clock audio and the two stations' real threads starved the
+/// timing-sensitive station tests beside it. Those tests now own their threads and wait on
+/// signals (#1032, #860); run alone at the end, the bench added its whole length to the release
+/// Test step instead (191 s on butwhoscounting, 478 s on hyperv-gha), and the step was cut inside
+/// it on 6 December 2026. Beside the rest, its own time is shared with theirs.
+/// </summary>
+[CollectionDefinition(nameof(LinkTunerTransferTests))]
 public sealed class LinkTunerTransferCollection;
