@@ -44,7 +44,11 @@ public sealed class OpenWebRxAudioInputTests : IAsyncDisposable
 
     /// <summary>A connect that makes a socket pair over loopback TCP and hands the far end to
     /// the test as a <see cref="FakeReceiver"/>.</summary>
-    private async Task<WebSocket> ConnectAsync(CancellationToken cancellation)
+    private Task<WebSocket> ConnectAsync(CancellationToken cancellation) =>
+        ConnectAsync(stream => stream, cancellation);
+
+    /// <summary>The same, with the client's stream wrapped, so a test can hold a write open.</summary>
+    private async Task<WebSocket> ConnectAsync(Func<Stream, Stream> wrap, CancellationToken cancellation)
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -61,7 +65,7 @@ public sealed class OpenWebRxAudioInputTests : IAsyncDisposable
         WebSocket serverSocket = WebSocket.CreateFromStream(
             server.GetStream(), new WebSocketCreationOptions { IsServer = true });
         await _accepted.Writer.WriteAsync(new FakeReceiver(serverSocket), cancellation);
-        return WebSocket.CreateFromStream(client.GetStream(), new WebSocketCreationOptions { IsServer = false });
+        return WebSocket.CreateFromStream(wrap(client.GetStream()), new WebSocketCreationOptions { IsServer = false });
     }
 
     /// <summary>Opens the input on <paramref name="time"/>, or on a clock nobody advances.</summary>
@@ -430,6 +434,101 @@ public sealed class OpenWebRxAudioInputTests : IAsyncDisposable
             "the silent-input warning", () => $"{_journal.Count} journal line(s)");
 
         input.SessionLive.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_Start_Up_Timeout_That_Lands_While_The_Opening_Is_Being_Sent_Is_Still_The_Timeout()
+    {
+        var time = new TimerSignalTimeProvider();
+        var lag = new LaggingStream();
+        Task<OpenWebRxAudioInput> opening = OpenWebRxAudioInput.OpenAsync(
+            Endpoint, Tuning(), ct => ConnectAsync(lag.Wrap, ct),
+            line => { _journal.Enqueue(line); _journalChanged.Pulse(); },
+            TestContext.Current.CancellationToken, time);
+        FakeReceiver receiver = await NextReceiverAsync();
+        await receiver.ExpectOpeningAsync();
+
+        // The second opening message is on the wire and its send is still in flight: the far
+        // end has the bytes, but the client has not yet been told the send completed.
+        await Eventually.SignalAsync(lag.SecondWriteStarted, "the second opening send to be in flight");
+
+        await Eventually.SignalAsync(
+            time.WhenCreatedAsync(OpenWebRxAudioInput.StartupTimeout), "the session's start-up timer to be set");
+        time.Advance(OpenWebRxAudioInput.StartupTimeout);
+        lag.Release();
+
+        Func<Task> open = () => opening;
+        (await open.Should().ThrowAsync<InvalidOperationException>()).Which.Message.Should().Contain(
+            "did not say where it is listening within 30 s");
+    }
+
+    /// <summary>A client stream that holds the second write open with its bytes already sent,
+    /// so a test can put the session's clock expiry exactly inside a send.</summary>
+    private sealed class LaggingStream : Stream
+    {
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _secondWriteStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private Stream _inner = null!;
+        private int _writes;
+
+        public Task SecondWriteStarted => _secondWriteStarted.Task;
+
+        public Stream Wrap(Stream inner)
+        {
+            _inner = inner;
+            return this;
+        }
+
+        public void Release() => _release.TrySetResult();
+
+        public override bool CanRead => true;
+
+        public override bool CanWrite => true;
+
+        public override bool CanSeek => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            _inner.ReadAsync(buffer, cancellationToken);
+
+        public override void Write(byte[] buffer, int offset, int count) => _inner.Write(buffer, offset, count);
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await _inner.WriteAsync(buffer, cancellationToken);
+            if (Interlocked.Increment(ref _writes) == 2)
+            {
+                _secondWriteStarted.TrySetResult();
+                await _release.Task;
+            }
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _inner.Dispose();
+            }
+        }
     }
 
     public async ValueTask DisposeAsync()
