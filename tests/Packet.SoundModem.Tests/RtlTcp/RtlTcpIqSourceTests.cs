@@ -368,8 +368,11 @@ public sealed class RtlTcpIqSourceTests
             TimeProvider = clock,
         });
 
+        var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.ConnectEstablished += () => connected.TrySetResult();
         Task opening = source.OpenAsync(CancellationToken.None);
         await Eventually.SignalAsync(clock.WhenCreatedAsync(TimeSpan.FromMinutes(5)), "clock.WhenCreatedAsync(TimeSpan.FromMinutes(5)) to complete");
+        await Eventually.SignalAsync(connected.Task, "the connect to be up");
         server.WaitForConnections(1);
         clock.Advance(TimeSpan.FromMinutes(5));
 
