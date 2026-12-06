@@ -749,18 +749,18 @@ public sealed class OpenWebRxAudioInput : IAudioInput, IReceiverTuner, IDisposab
         }
         catch (OperationCanceledException)
         {
-            string why = awaitingAudio
-                ? $"no audio within {FirstAudioTimeout.TotalSeconds:F0} s of starting the demodulator"
-                : $"the receiver did not say where it is listening within {StartupTimeout.TotalSeconds:F0} s";
-            if (firstSession && !_firstVerdict.Task.IsCompleted)
-            {
-                Decide(conversation, $"{_endpoint}: {why}");
-            }
-
-            return (SessionEnd.Faulted, why);
+            return OutOfTime();
         }
         catch (Exception e) when (e is WebSocketException or IOException or InvalidOperationException)
         {
+            // The session's own clock can abort the socket under a send that had already put its
+            // bytes on the wire, so the send reports success and the next read finds the socket
+            // aborted. That is the clock's verdict, not a connection fault.
+            if (silent.IsCancellationRequested && !cancellation.IsCancellationRequested)
+            {
+                return OutOfTime();
+            }
+
             if (firstSession && !_firstVerdict.Task.IsCompleted)
             {
                 Decide(conversation, $"the connection to {_endpoint} failed before it said where it is listening: {e.Message}");
@@ -775,6 +775,20 @@ public sealed class OpenWebRxAudioInput : IAudioInput, IReceiverTuner, IDisposab
             {
                 _conversation = null;
             }
+        }
+
+        // What the session's own clock was waiting for when it ran out, as the operator is told.
+        (SessionEnd End, string? Why) OutOfTime()
+        {
+            string why = awaitingAudio
+                ? $"no audio within {FirstAudioTimeout.TotalSeconds:F0} s of starting the demodulator"
+                : $"the receiver did not say where it is listening within {StartupTimeout.TotalSeconds:F0} s";
+            if (firstSession && !_firstVerdict.Task.IsCompleted)
+            {
+                Decide(conversation, $"{_endpoint}: {why}");
+            }
+
+            return (SessionEnd.Faulted, why);
         }
     }
 
