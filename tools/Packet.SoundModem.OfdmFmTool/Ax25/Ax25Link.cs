@@ -20,11 +20,7 @@ internal sealed class Ax25Link : IAsyncDisposable
 {
     private readonly OfdmFmFramePort _port;
     private readonly OfdmFmStationHost _host;
-    private readonly ConcurrentDictionary<uint, LinkStateEvent> _latest = new();
-    private readonly ConcurrentDictionary<uint, Ax25Session> _linked = new();
-    private readonly ConcurrentDictionary<uint, Tuning> _applied = new();
-    private readonly Dictionary<uint, TimeSpan> _perBurst = [];
-    private readonly Lock _timerGate = new();
+    private readonly OfdmFmLinkTuning _tuning;
     private readonly StampedLog _log;
     private readonly Callsign _call;
     private readonly string _callText;
@@ -38,7 +34,11 @@ internal sealed class Ax25Link : IAsyncDisposable
     private long _polls;
 
     /// <summary>For a test comparing a proposed tuning with this one; null uses <see cref="LinkTuner"/>.</summary>
-    internal Func<LinkStateEvent?, Tuning>? TuningOverride { get; set; }
+    internal Func<LinkStateEvent?, Tuning>? TuningOverride
+    {
+        get => _tuning.TuningOverride;
+        set => _tuning.TuningOverride = value;
+    }
 
     /// <summary>How many T1 expiries the stack has reported on either session.</summary>
     internal long TimerExpiries => Interlocked.Read(ref _t1Expiries);
@@ -60,6 +60,9 @@ internal sealed class Ax25Link : IAsyncDisposable
         _host = host;
 
         // Before the port's own handler, so that the retry time of a burst is set before the report of that burst can complete the send the stack is awaiting, and a T1 armed on that completion reads it.
+        _tuning = new OfdmFmLinkTuning(host);
+        _tuning.Applied += (_, peer, tuning) =>
+            Say($"Link to {peer}: window {tuning.K}, acknowledgement timer {tuning.T1V.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s");
         host.Transmitted += OnTransmitted;
         _port = OfdmFmFramePort.Attach(channel, 0, host);
         Transport = new OfdmFmAx25Transport(_port, host, channel, 0, time);
@@ -71,7 +74,6 @@ internal sealed class Ax25Link : IAsyncDisposable
                 Say($"Modem refused a frame: {reason}");
             }
         };
-        host.LinkState += OnLinkState;
     }
 
     /// <summary>Every line this link has written, as it was written (the log's own queue is written out later).</summary>
@@ -116,13 +118,13 @@ internal sealed class Ax25Link : IAsyncDisposable
             {
                 case DataLinkConnectIndication:
                     _counters[peer] = new RepeatCounter(session.Context.IsExtended ? 128 : 8);
-                    Remember(session);
-                    Retune(session);
+                    _tuning.Attach(session);
+                    _tuning.Retune(session);
                     var behaviour = new AnswerBehaviour(
                         _callText,
                         bytes =>
                         {
-                            Retune(session);
+                            _tuning.Retune(session);
                             session.PostEvent(new DlDataRequest(bytes, Ax25Frame.PidNoLayer3));
                         },
                         () => session.PostEvent(new DlDisconnectRequest()),
@@ -140,7 +142,7 @@ internal sealed class Ax25Link : IAsyncDisposable
                     break;
                 case DataLinkDisconnectIndication or DataLinkDisconnectConfirm:
                     Say($"Disconnected from {peer}");
-                    ForgetBurst(session);
+                    _tuning.Detach(session);
                     if (behaviours.TryRemove(session, out _))
                     {
                         ended.TrySetResult();
@@ -210,8 +212,8 @@ internal sealed class Ax25Link : IAsyncDisposable
                 case DataLinkConnectConfirm:
                     link = session;
                     _counters[remote.ToString()] = new RepeatCounter(session.Context.IsExtended ? 128 : 8);
-                    Remember(session);
-                    Retune(session);
+                    _tuning.Attach(session);
+                    _tuning.Retune(session);
                     Say($"Connected to {to}");
                     connected.TrySetResult();
                     if (measurement is not null)
@@ -253,7 +255,7 @@ internal sealed class Ax25Link : IAsyncDisposable
                     break;
                 case DataLinkDisconnectIndication or DataLinkDisconnectConfirm:
                     Say($"Disconnected from {to}");
-                    ForgetBurst(session);
+                    _tuning.Detach(session);
                     closed.TrySetResult(null);
                     break;
                 case DataLinkErrorIndication error:
@@ -383,122 +385,11 @@ internal sealed class Ax25Link : IAsyncDisposable
     /// <summary>The modem's rate each way to a peer, for the end of a transfer.</summary>
     internal string RatesLine(string peer)
     {
-        LinkStateEvent? state = ViewOf(LinkAddress.FromAscii(peer).Key, fromEvent: null);
+        LinkStateEvent? state = _tuning.LinkStateFor(peer);
         string rate(double? bps) => bps is { } b ? $"{PingSummary.Rate(b)} kbit/s" : "not known";
         return state is { } known
             ? $"Modem rates to {peer}: {rate(known.RateBitsPerSecond)} out, {rate(known.RecommendedRateBitsPerSecond)} back"
             : $"Modem rates to {peer}: not known";
-    }
-
-    private void Remember(Ax25Session session) => _linked[LinkAddress.FromAscii(session.Context.Remote.ToString()).Key] = session;
-
-    /// <summary>The link has gone: its last burst's timer must not be kept for a later session with the same peer.</summary>
-    private void ForgetBurst(Ax25Session session)
-    {
-        uint key = LinkAddress.FromAscii(session.Context.Remote.ToString()).Key;
-        lock (_timerGate)
-        {
-            _perBurst.Remove(key);
-        }
-    }
-
-    private void OnLinkState(LinkStateEvent state)
-    {
-        // Raised inside the host's lock: no call back into the host, only the event's own figures.
-        _latest[state.Address.Key] = state;
-        if (_linked.TryGetValue(state.Address.Key, out Ax25Session? session))
-        {
-            Apply(session, state.Address.Key, state);
-        }
-    }
-
-    /// <summary>The burst that just went: its own upper reply wait is the one the stack's timer should wait for, not the full-burst figure in the link state.</summary>
-    private void SetT1FromBurst(TransmittedEvent e)
-    {
-        if (TuningOverride is not null)
-        {
-            return;
-        }
-
-        if (!_linked.TryGetValue(e.Address.Key, out Ax25Session? session))
-        {
-            return;
-        }
-
-        // The first-contact timer stands until the link is located and both rates are known.
-        if (!_latest.TryGetValue(e.Address.Key, out LinkStateEvent known)
-            || !known.Located
-            || known.RateBitsPerSecond is not > 0
-            || known.RecommendedRateBitsPerSecond is not { } backRate
-            || backRate <= 0
-            || known.ReplyWaitUpperSeconds is not > 0)
-        {
-            return;
-        }
-
-        TimeSpan t1 = LinkTuner.Timer(e.ReplyWaitUpperSeconds, backRate);
-        lock (_timerGate)
-        {
-            _perBurst[e.Address.Key] = t1;
-            session.Context.T1V = t1;
-            session.Context.Srt = t1 / 2;
-        }
-    }
-
-    private LinkStateEvent? ViewOf(uint key, LinkStateEvent? fromEvent)
-    {
-        if (fromEvent is { } given)
-        {
-            return given;
-        }
-
-        if (_latest.TryGetValue(key, out LinkStateEvent known))
-        {
-            return known;
-        }
-
-        foreach (LinkStateEvent state in _host.Snapshot())
-        {
-            _latest[state.Address.Key] = state;
-        }
-
-        return _latest.TryGetValue(key, out known) ? known : null;
-    }
-
-    /// <summary>Sets the link's window and acknowledgement timer from what the modem says now. From the stack's own thread, never from inside a host event.</summary>
-    private void Retune(Ax25Session session)
-    {
-        uint key = LinkAddress.FromAscii(session.Context.Remote.ToString()).Key;
-        Apply(session, key, ViewOf(key, null));
-    }
-
-    private void Apply(Ax25Session session, uint key, LinkStateEvent? state)
-    {
-        Tuning tuning = TuningOverride?.Invoke(state)
-            ?? (state is { } known ? LinkTuner.Compute(known) : LinkTuner.Compute(new LinkView(false, null, null, 0, null)));
-        TimeSpan timer = tuning.T1V;
-        lock (_timerGate)
-        {
-            // A link-state update must not shorten the timer for a burst that has just gone; the next burst's figure replaces it.
-            if (!T1FromReplyWait && TuningOverride is null && _perBurst.TryGetValue(key, out TimeSpan perBurst) && perBurst > timer)
-            {
-                timer = perBurst;
-            }
-
-            session.Context.K = tuning.K;
-            if (!T1FromReplyWait)
-            {
-                session.Context.T1V = timer;
-                session.Context.Srt = timer / 2;
-            }
-        }
-
-        var effective = new Tuning(tuning.K, timer);
-        if (!_applied.TryGetValue(key, out Tuning before) || before != effective)
-        {
-            _applied[key] = effective;
-            Say($"Link to {session.Context.Remote}: window {effective.K}, acknowledgement timer {effective.T1V.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s");
-        }
     }
 
     /// <summary>The stack's counts of the I frames it sent to a peer and how many were repeats.</summary>
@@ -508,7 +399,11 @@ internal sealed class Ax25Link : IAsyncDisposable
     internal long T1Expiries => Interlocked.Read(ref _t1Expiries);
 
     /// <summary>For the bracket proof: do not let LinkTuner set T1V; the bench sets it from each TransmittedEvent's upper reply wait.</summary>
-    internal bool T1FromReplyWait { get; set; }
+    internal bool T1FromReplyWait
+    {
+        get => _tuning.T1FromReplyWait;
+        set => _tuning.T1FromReplyWait = value;
+    }
 
     /// <summary>Raised for each burst the station reports transmitted, after the retry time has been set from it. For the bracket proof.</summary>
     internal event Action<TransmittedEvent>? BurstTransmitted;
@@ -521,29 +416,8 @@ internal sealed class Ax25Link : IAsyncDisposable
 
     private void OnTransmitted(TransmittedEvent e)
     {
-        if (T1FromReplyWait)
-        {
-            SetT1FromReplyWait(e);
-        }
-        else
-        {
-            SetT1FromBurst(e);
-        }
-
+        // The tuning has already set this burst's retry time: its handler was subscribed before this one.
         BurstTransmitted?.Invoke(e);
-    }
-
-    /// <summary>For the bracket proof: gives the session to the peer the retry time the library says this burst's reply should take.</summary>
-    internal void SetT1FromReplyWait(TransmittedEvent e)
-    {
-        if (e.Address.IsEveryone || !_linked.TryGetValue(e.Address.Key, out Ax25Session? session))
-        {
-            return;
-        }
-
-        TimeSpan t1 = TimeSpan.FromSeconds(e.ReplyWaitUpperSeconds);
-        session.Context.T1V = t1;
-        session.Context.Srt = t1 / 2;
     }
 
     /// <summary>Raised on the stack's thread for each T1 expiry, before the stack acts on it. For the bracket proof.</summary>
@@ -558,8 +432,8 @@ internal sealed class Ax25Link : IAsyncDisposable
             await _listener.DisposeAsync().ConfigureAwait(false);
         }
 
-        _host.LinkState -= OnLinkState;
         _host.Transmitted -= OnTransmitted;
+        _tuning.Dispose();
         await Transport.DisposeAsync().ConfigureAwait(false);
         _port.Dispose();
     }
@@ -581,9 +455,8 @@ internal sealed class Ax25Link : IAsyncDisposable
     /// <summary>The T1 expiry and the retry count, with the modem's path state at that moment (packet-net/pdn-soundmodem#1016, for #1009).</summary>
     private void LogTimerExpiry(Ax25Session session)
     {
-        uint key = LinkAddress.FromAscii(session.Context.Remote.ToString()).Key;
-        LinkPathState? path = ViewOf(key, fromEvent: null)?.PathState;
-        string state = path switch
+        T1ExpiryFacts facts = _tuning.ExpiryFactsFor(session);
+        string state = facts.PathState switch
         {
             LinkPathState.Up => "up",
             LinkPathState.BeingQueried => "being queried",
@@ -591,7 +464,7 @@ internal sealed class Ax25Link : IAsyncDisposable
             _ => "unknown",
         };
 
-        Say($"Link to {session.Context.Remote}: T1 expiry, retry {session.Context.RC} of {LinkSettings.Retries}, path {state}");
+        Say($"Link to {session.Context.Remote}: T1 expiry, retry {facts.Retry} of {facts.Retries}, path {state}");
     }
 
     /// <summary>For a test or a detail trace: every frame the stack sends or receives, in a few words.</summary>
