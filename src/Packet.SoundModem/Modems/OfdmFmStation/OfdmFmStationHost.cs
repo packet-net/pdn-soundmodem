@@ -992,6 +992,22 @@ public sealed class OfdmFmStationHost : IDisposable
         _afterExternalBusy?.Invoke(now);
     }
 
+    /// <summary>A test's hook: gives the station a carrier indication from outside the audio and the radio, as a second station keyed on the same channel would (<see cref="PollCarrier"/> does the same for a radio).</summary>
+    internal void IndicateCarrierForTests(bool? busy)
+    {
+        lock (_gate)
+        {
+            if (_disposed || busy == _indicated)
+            {
+                return;
+            }
+
+            _indicated = busy;
+            _station.SetExternalBusy(busy);
+            _afterExternalBusy?.Invoke(busy);
+        }
+    }
+
     private enum SignalKind
     {
         OnAir,

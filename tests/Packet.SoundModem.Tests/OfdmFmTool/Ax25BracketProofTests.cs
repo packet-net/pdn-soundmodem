@@ -24,6 +24,9 @@ public class Ax25BracketProofTests
     /// <summary>The measured Raspberry Pi 4 receive time over the burst's airtime (M0LTE.OfdmFm#71).</summary>
     private const double PiFactor = 1.339;
 
+    /// <summary>The grid models collisions: both overlapping bursts are lost and the stacks retry, so no run is cut short and the means have no survivor bias.</summary>
+    private const CollisionModel Model = CollisionModel.Lose;
+
     private static bool Gated => Environment.GetEnvironmentVariable("SM_BRACKET_GATE") == "1";
 
     private static readonly (string Name, int Samples, double Factor)[] Delays =
@@ -34,22 +37,26 @@ public class Ax25BracketProofTests
         ("1.339 x airtime", 0, PiFactor),
     ];
 
-    private static async Task<TransferResult> OneAsync(int seed, (string Name, int Samples, double Factor) delay, TimerHoldPolicy policy)
+    private static async Task<TransferResult> OneAsync(int seed, (string Name, int Samples, double Factor) delay, TimerHoldPolicy policy, CollisionModel collisions = CollisionModel.Strict, bool sharedCarrier = true)
     {
-        await using var bench = new Ax25Bench(noiseSeed: seed, decodeDelaySamples: delay.Samples, t1FromReplyWait: true, stationSeed: seed, decodeDelayAirtimeFactor: delay.Factor, receiverNoise: Noise);
+        await using var bench = new Ax25Bench(noiseSeed: seed, decodeDelaySamples: delay.Samples, t1FromReplyWait: true, stationSeed: seed, decodeDelayAirtimeFactor: delay.Factor, receiverNoise: Noise, collisions: collisions, sharedCarrier: sharedCarrier);
         bench.HoldTimers = policy;
         await bench.StartAsync();
         return await bench.TransferAsync(Bytes);
     }
 
-    private static void HoldsOnEveryRun(TransferResult run)
+    private static void HoldsOnEveryRun(TransferResult run, CollisionModel collisions)
     {
         run.WrongT1Expiries.Should().BeLessThanOrEqualTo(run.T1Expiries);
         run.UnnecessaryRetransmissions.Should().BeLessThanOrEqualTo(run.Retransmissions);
         if (run.Completed)
         {
             run.Result.Should().Be(0, "a completed run delivered every byte undamaged");
-            run.Collisions.Should().Be(0);
+            if (collisions == CollisionModel.Strict)
+            {
+                run.Collisions.Should().Be(0, "a strict run that saw an overlap was ended there");
+            }
+
             run.BytesPerSecond.Should().BeGreaterThan(0);
         }
         else
@@ -105,30 +112,35 @@ public class Ax25BracketProofTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    public async Task The_bracket_is_compared_with_the_channel_hold_at_each_decode_delay(int delayIndex)
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    public async Task The_bracket_is_compared_with_the_channel_hold_at_each_decode_delay(int delayIndex, bool sharedCarrier)
     {
         Assert.SkipWhen(!Gated, "set SM_BRACKET_GATE=1: the seeded bracket proof for story 2.1a");
+        Assert.SkipWhen(sharedCarrier && Environment.GetEnvironmentVariable("SM_BRACKET_ONLY") == "deaf", "SM_BRACKET_ONLY=deaf: only the rows without the shared carrier");
         var delay = Delays[delayIndex];
         foreach (TimerHoldPolicy policy in new[] { TimerHoldPolicy.ChannelBusy, TimerHoldPolicy.Bracket })
         {
             var runs = new List<TransferResult>();
             for (int seed = 1; seed <= 32; seed++)
             {
-                TransferResult run = await OneAsync(seed, delay, policy);
+                TransferResult run = await OneAsync(seed, delay, policy, Model, sharedCarrier);
                 runs.Add(run);
-                HoldsOnEveryRun(run);
-                Console.WriteLine($"BRACKET delay={delay.Name} policy={policy} seed={seed} completed={run.Completed} collisions={run.Collisions} t1={run.T1Expiries} wrong={run.WrongT1Expiries} retx={run.Retransmissions} unnecessaryRetx={run.UnnecessaryRetransmissions} polls={run.Polls} seconds={run.Seconds:0.000} bps={run.BytesPerSecond:0.0}");
+                HoldsOnEveryRun(run, Model);
+                Console.WriteLine($"BRACKET carrier={sharedCarrier} delay={delay.Name} policy={policy} seed={seed} completed={run.Completed} result={run.Result} collisions={run.Collisions} t1={run.T1Expiries} wrong={run.WrongT1Expiries} retx={run.Retransmissions} unnecessaryRetx={run.UnnecessaryRetransmissions} polls={run.Polls} seconds={run.Seconds:0.000} bps={run.BytesPerSecond:0.0}");
             }
 
             var completed = runs.Where(r => r.Completed).ToList();
             string bps = completed.Count == 0 ? "n/a" : completed.Average(r => r.BytesPerSecond).ToString("0.0", CultureInfo.InvariantCulture);
             Console.WriteLine(
-                $"BRACKET-TOTAL delay={delay.Name} policy={policy} seeds=32 wrong={runs.Sum(r => r.WrongT1Expiries)} t1={runs.Sum(r => r.T1Expiries)} retx={runs.Sum(r => r.Retransmissions)} unnecessaryRetx={runs.Sum(r => r.UnnecessaryRetransmissions)} polls={runs.Sum(r => r.Polls)} "
-                + $"collisions={runs.Sum(r => r.Collisions)} collidedRuns={runs.Count(r => r.Collisions > 0)} completed={completed.Count} bpsMeanOfCompleted={bps}");
+                $"BRACKET-TOTAL carrier={sharedCarrier} delay={delay.Name} policy={policy} seeds=32 wrong={runs.Sum(r => r.WrongT1Expiries)} t1={runs.Sum(r => r.T1Expiries)} retx={runs.Sum(r => r.Retransmissions)} unnecessaryRetx={runs.Sum(r => r.UnnecessaryRetransmissions)} polls={runs.Sum(r => r.Polls)} "
+                + $"collisions={runs.Sum(r => r.Collisions)} collidedRuns={runs.Count(r => r.Collisions > 0)} completed={completed.Count} notCompleted={runs.Count - completed.Count} bpsMeanOfCompleted={bps}");
         }
     }
 }
