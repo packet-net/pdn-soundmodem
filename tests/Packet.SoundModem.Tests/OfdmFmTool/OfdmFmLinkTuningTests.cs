@@ -16,6 +16,7 @@ namespace Packet.SoundModem.Tests.OfdmFmTool;
 /// The per-link tuning extracted from the tool: a link is identified by its local and remote address, so two sessions to one peer from different local calls keep their own window, timer and applied line,
 /// and the methods a handler may use answer from the tuning's own state rather than calling the host.
 /// </summary>
+[Collection(nameof(LinkTunerTransferTests))]
 public class OfdmFmLinkTuningTests
 {
     private static readonly LinkAddress Peer = LinkAddress.FromAscii("M0XYZ-1");
@@ -26,8 +27,8 @@ public class OfdmFmLinkTuningTests
         await using var rig = new StationRig();
         rig.Host.SetIdentity("G4ABC");
         using var tuning = new OfdmFmLinkTuning(rig.Host);
-        var applied = new List<(string Peer, Tuning Tuning)>();
-        tuning.Applied += (peer, tuningApplied) => { lock (applied) { applied.Add((peer, tuningApplied)); } };
+        var applied = new List<(string Local, string Remote, Tuning Tuning)>();
+        tuning.Applied += (local, remote, tuningApplied) => { lock (applied) { applied.Add((local, remote, tuningApplied)); } };
 
         var attached = new List<Ax25Session>();
         using var stop = new CancellationTokenSource();
@@ -88,6 +89,7 @@ public class OfdmFmLinkTuningTests
         {
             applied.Should().HaveCount(4, "two applies and one link-state change for each of the two links");
             applied.Count(entry => entry.Tuning.K == 7).Should().Be(2);
+            applied.Select(entry => entry.Local).Should().BeEquivalentTo(["G4ABC-1", "G4ABC-1", "G4ABC-2", "G4ABC-2"], "Applied names the local call that changed");
         }
 
         // A link that ends is not retuned and its applied line is raised again on a reconnect.
@@ -99,7 +101,8 @@ public class OfdmFmLinkTuningTests
         lock (applied)
         {
             applied.Should().HaveCount(5, "a reconnect raises Applied again, because Detach forgot the old tuning");
-            applied[^1].Peer.Should().Be("M0XYZ-1");
+            applied[^1].Local.Should().Be("G4ABC-1");
+            applied[^1].Remote.Should().Be("M0XYZ-1");
             applied[^1].Tuning.K.Should().Be(3);
         }
 
@@ -125,6 +128,61 @@ public class OfdmFmLinkTuningTests
         tuning.Dispose();
         Action attach = () => tuning.Attach(one);
         attach.Should().Throw<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public async Task A_tuning_made_after_the_host_learned_a_peer_tunes_the_first_attach_from_that_state()
+    {
+        await using var bench = new Ax25Bench();
+        await bench.StartAsync();
+        using var stop = new CancellationTokenSource();
+        Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
+        Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", 100, null, stop.Token);
+        await bench.PumpAsync(() => calling.IsCompleted, "a short transfer so the caller's station learns the peer");
+        (await calling).Should().Be(0);
+        await stop.CancelAsync();
+        await answering;
+
+        using var tuning = new OfdmFmLinkTuning(bench.Caller.Rig.Host);
+        LinkStateEvent? seeded = tuning.LinkStateFor("M0XYZ-1");
+        seeded.Should().NotBeNull("the constructor copies the host's link list, and the station knows this peer");
+        LinkStateEvent known = seeded!.Value;
+        known.Located.Should().BeTrue();
+        known.RateBitsPerSecond.Should().BeGreaterThan(0);
+        known.RecommendedRateBitsPerSecond.Should().BeGreaterThan(0);
+        Tuning expected = LinkTuner.Compute(known);
+        expected.K.Should().BeGreaterThan(1, "the seeded link is past first contact, so the tuning can be told from the first-contact one");
+
+        Ax25Session? session = null;
+        using var dialStop = new CancellationTokenSource();
+        await using var listener = new Ax25Listener(new SilentTransport(), new Ax25ListenerOptions
+        {
+            MyCall = Callsign.Parse("G4ABC"),
+            N2 = 1,
+            T1V = LinkTuner.FirstContactT1,
+            PreConnectXidNegotiatesSrej = false,
+            ConfigureSession = built =>
+            {
+                session = built;
+                tuning.Attach(built);
+            },
+        }, bench.Caller.Rig.Clock);
+        await listener.StartAsync();
+        Task<Ax25Session> dial = listener.ConnectAsync(Callsign.Parse("M0XYZ-1"), Callsign.Parse("G4ABC-1"), extended: true, preConnectXidNegotiatesSrej: false, dialStop.Token);
+
+        session.Should().NotBeNull("the link was made and attached");
+        tuning.Retune(session!);
+        session!.Context.K.Should().Be(expected.K, "the first attach after construction sees the state the constructor seeded");
+        session.Context.T1V.Should().Be(expected.T1V);
+
+        await dialStop.CancelAsync();
+        try
+        {
+            await dial;
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     private static LinkStateEvent State(int burstRoom) =>

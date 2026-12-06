@@ -19,7 +19,8 @@ public readonly record struct T1ExpiryFacts(int Retry, int Retries, LinkPathStat
 /// <remarks>
 /// <para><b>What it holds.</b> The latest <see cref="LinkStateEvent"/> per peer address, the session attached to each local and remote pair, the last tuning applied to each pair, and the per-burst timer the
 /// last <see cref="OfdmFmStationHost.Transmitted"/> gave a link. A link-state update must not shorten the timer for a burst that has just gone: the next burst's own figure replaces it. A
-/// <see cref="TransmittedEvent"/> names the peer and not the local identity, so its timer is given to every attached session to that peer; the next burst replaces it.</para>
+/// <see cref="TransmittedEvent"/> names the peer and not the local identity, so its timer is given to every attached session to that peer; the next burst replaces it. The constructor takes one copy of the
+/// host's link list to seed that per-peer state, so the tuning must be made outside a host event; after it is made, no handler and no public member calls the host.</para>
 /// <para><b>The rule.</b> <see cref="OfdmFmStationHost.LinkState"/> and <see cref="OfdmFmStationHost.Transmitted"/> are raised on the host's threads, the first inside the host's lock. The handlers here only
 /// copy the event's own figures and never call the host. <see cref="Applied"/> is raised where the change was made, so a handler of it is inside that lock when a link state caused the change: it must not call
 /// the host either.</para>
@@ -37,17 +38,26 @@ public sealed class OfdmFmLinkTuning : IDisposable
     private bool _disposed;
 
     /// <param name="host">The station whose link state and transmissions this follows.</param>
+    /// <remarks>Make it outside a host event: the constructor takes the host's link list once, so a tuning made after the station has learned a peer tunes the first session to it without waiting for a
+    /// fresh link state. After the constructor, no handler and no public member calls the host.</remarks>
     public OfdmFmLinkTuning(OfdmFmStationHost host)
     {
         ArgumentNullException.ThrowIfNull(host);
         _host = host;
         host.LinkState += OnLinkState;
         host.Transmitted += OnTransmitted;
+
+        // One copy of what the host already knows, taken here and not from a handler: a tuning made after the station has learned a peer must tune the first session to it, not wait for the next link state.
+        // TryAdd, so a link state raised while this runs is not overwritten by the older copy.
+        foreach (LinkStateEvent state in host.Snapshot())
+        {
+            _latest.TryAdd(state.Address.Key, state);
+        }
     }
 
-    /// <summary>Raised when the tuning a link is using changes, with the peer's <c>CALL-SSID</c> text and the window and timer now set. It is raised where the change was made, so a handler is inside
-    /// the host's lock when a link state caused the change, and must not call the host.</summary>
-    public event Action<string, Tuning>? Applied;
+    /// <summary>Raised when the tuning a link is using changes, with the link's local and remote <c>CALL-SSID</c> text and the window and timer now set. It is raised where the change was made, so a
+    /// handler is inside the host's lock when a link state caused the change, and must not call the host.</summary>
+    public event Action<string, string, Tuning>? Applied;
 
     /// <summary>For a test comparing a proposed tuning with this one; null uses <see cref="LinkTuner"/>. The tool's bench sets it through its own link; it never calls the host.</summary>
     internal Func<LinkStateEvent?, Tuning>? TuningOverride { get; set; }
@@ -116,7 +126,7 @@ public sealed class OfdmFmLinkTuning : IDisposable
         if (!_applied.TryGetValue(key, out Tuning before) || before != effective)
         {
             _applied[key] = effective;
-            Applied?.Invoke(session.Context.Remote.ToString(), effective);
+            Applied?.Invoke(session.Context.Local.ToString(), session.Context.Remote.ToString(), effective);
         }
     }
 

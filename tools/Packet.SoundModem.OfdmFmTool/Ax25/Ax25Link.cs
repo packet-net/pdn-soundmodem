@@ -61,7 +61,7 @@ internal sealed class Ax25Link : IAsyncDisposable
 
         // Before the port's own handler, so that the retry time of a burst is set before the report of that burst can complete the send the stack is awaiting, and a T1 armed on that completion reads it.
         _tuning = new OfdmFmLinkTuning(host);
-        _tuning.Applied += (peer, tuning) =>
+        _tuning.Applied += (_, peer, tuning) =>
             Say($"Link to {peer}: window {tuning.K}, acknowledgement timer {tuning.T1V.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s");
         host.Transmitted += OnTransmitted;
         _port = OfdmFmFramePort.Attach(channel, 0, host);
