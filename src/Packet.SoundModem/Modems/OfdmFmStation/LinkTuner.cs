@@ -40,8 +40,8 @@ public readonly record struct Tuning(int K, TimeSpan T1V);
 /// (<see cref="FrameBytes"/>) and the two-byte datagram length the room already leaves for. At least 1, at most <see cref="MostFrames"/>, and the stack clamps it again to modulus - 1 (127 for the mod-128
 /// links this tool uses). At first contact the room carries one frame; at the top rate it is the cap.</para>
 /// <para><b>T1V.</b> The timer starts when our burst has left and covers the whole turn: the upper reply wait for the first sample of the peer's reply, the airtime of a full reply burst at the rate back
-/// (lead-in, opening and payload; at least the station's 2.5 s ceiling, or one long frame at a slow rate), our decode of that reply burst, and the peer's channel occupancy while T1 cannot yet be suspended on
-/// the AX.25 busy signal (story 2.4), which the old tuner covered with 2 s. The reply wait assumes the peer's stack acknowledges within about 1 s (packet.net's T2); a longer T2, such as the Linux kernel AX.25's
+/// (lead-in, opening and payload; at least the station's 2.5 s ceiling, or one long frame at a slow rate) and our decode of that reply burst. The peer's channel occupancy is not in it: the stack holds T1 while the
+/// transport says the channel is busy or a burst is being decoded (<see cref="OfdmFmAx25Transport"/>, <c>ILinkAdvisor</c>), which the old tuner covered with 2 s. The reply wait assumes the peer's stack acknowledges within about 1 s (packet.net's T2); a longer T2, such as the Linux kernel AX.25's
 /// 3 s, waits for story 2.2's measured turn-round. Until the link is located and a rate is known each way it is <see cref="FirstContactT1"/>: a cold exchange holds two identifications with Morse.</para>
 /// </remarks>
 public static class LinkTuner
@@ -60,9 +60,6 @@ public static class LinkTuner
 
     /// <summary>The lead-in and opening of a burst, from the library's figures: 88 ms of lead and the slowest opening.</summary>
     public static readonly TimeSpan BurstOverhead = TimeSpan.FromSeconds(0.5);
-
-    /// <summary>The peer's channel occupancy a T1 cannot yet be suspended on, until story 2.4: the old tuner's 2 s.</summary>
-    public static readonly TimeSpan PeerChannelWait = TimeSpan.FromSeconds(2);
 
     /// <summary>The timer before the link is located and both rates are known.</summary>
     public static readonly TimeSpan FirstContactT1 = TimeSpan.FromSeconds(30);
@@ -88,7 +85,7 @@ public static class LinkTuner
         return new Tuning(k, Timer(replyWait, backRate));
     }
 
-    /// <summary>The timer for a burst that has just gone: its upper reply wait, a full reply burst at the rate back, our decode of it and the peer's channel occupancy.</summary>
+    /// <summary>The timer for a burst that has just gone: its upper reply wait, a full reply burst at the rate back and our decode of it.</summary>
     /// <param name="replyWaitUpperSeconds">The burst's <see cref="TransmittedEvent.ReplyWaitUpperSeconds"/>, which already includes the neighbour's decode of it.</param>
     /// <param name="backBitsPerSecond">The rate the neighbour sends back at. Refused when not known: a timer for an unknown back rate would cover the wrong burst.</param>
     public static TimeSpan Timer(double replyWaitUpperSeconds, double? backBitsPerSecond)
@@ -105,6 +102,6 @@ public static class LinkTuner
 
         // Our own decode of the reply burst is the same measured Pi 4 figure the library's reply wait uses.
         double ourDecode = ReplyWait.PeerDecodeFactor * fullBurst;
-        return TimeSpan.FromSeconds(Math.Max(0, replyWaitUpperSeconds) + fullBurst + ourDecode + PeerChannelWait.TotalSeconds);
+        return TimeSpan.FromSeconds(Math.Max(0, replyWaitUpperSeconds) + fullBurst + ourDecode);
     }
 }

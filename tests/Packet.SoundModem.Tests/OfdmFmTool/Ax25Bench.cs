@@ -283,6 +283,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
             }
 
             self.Expiries.Add(self.Clock.GetUtcNow());
+            self.ExpiryBusy.Add(self.BusySeconds);
         }
     }
 
@@ -290,7 +291,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
     {
         lock (_ledger)
         {
-            self.Transmits.Add((self.Clock.GetUtcNow(), e.ReplyWaitUpperSeconds));
+            self.Transmits.Add((self.Clock.GetUtcNow(), e.ReplyWaitUpperSeconds, self.BusySeconds));
             _replyWaits++;
             _replyWaitSum += e.ReplyWaitUpperSeconds;
             _replyWaitMin = Math.Min(_replyWaitMin, e.ReplyWaitUpperSeconds);
@@ -448,6 +449,14 @@ internal sealed class Ax25Bench : IAsyncDisposable
                 {
                     if (!Held(side))
                     {
+                        if (side.Link.Transport.Busy)
+                        {
+                            lock (_ledger)
+                            {
+                                side.BusySeconds += BlockMilliseconds / 1000.0;
+                            }
+                        }
+
                         side.Clock.Advance(TimeSpan.FromMilliseconds(BlockMilliseconds));
                     }
                 }
@@ -568,7 +577,13 @@ internal sealed class Ax25Bench : IAsyncDisposable
         internal List<DateTimeOffset> Expiries { get; } = [];
 
         /// <summary>The stack-clock time each burst was reported transmitted, and the upper reply wait it came with.</summary>
-        internal List<(DateTimeOffset At, double ReplyWaitUpperSeconds)> Transmits { get; } = [];
+        internal List<(DateTimeOffset At, double ReplyWaitUpperSeconds, double BusySeconds)> Transmits { get; } = [];
+
+        /// <summary>The seconds this station's stack clock has run while its transport said busy (the stack holds T1 then), as of each T1 expiry in <see cref="Expiries"/> and as of each burst in <see cref="Transmits"/>.</summary>
+        internal List<double> ExpiryBusy { get; } = [];
+
+        /// <summary>Stack-clock seconds that passed while the transport was busy, counted in the bench's steps.</summary>
+        internal double BusySeconds { get; set; }
 
         /// <summary>An acknowledgement up to but not including <paramref name="nr"/> reached the stack.</summary>
         internal void Acknowledge(int nr)

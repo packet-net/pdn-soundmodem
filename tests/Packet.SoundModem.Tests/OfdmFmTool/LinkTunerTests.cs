@@ -95,7 +95,7 @@ public class LinkTunerTests
     private static TimeSpan ExpectedTimer(double upperSeconds, double backBitsPerSecond)
     {
         double fullBurst = Math.Max(2.5, ((LinkTuner.FrameBytes + 2) * 8 / backBitsPerSecond) + 0.5);
-        return TimeSpan.FromSeconds(upperSeconds + fullBurst + (ReplyWait.PeerDecodeFactor * fullBurst) + 2);
+        return TimeSpan.FromSeconds(upperSeconds + fullBurst + (ReplyWait.PeerDecodeFactor * fullBurst));
     }
 
     [Fact]
