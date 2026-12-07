@@ -268,12 +268,22 @@ public class Ax25LinkTests
         bench.Answerer.Rig.StopTransmitter();
         DateTimeOffset stopped = bench.Clock.GetUtcNow();
         await callerStop.CancelAsync();
-        await bench.PumpAsync(() => calling.IsCompleted, "the call to give up");
+
+        // The give-up is a line the call writes itself, and the bench stops moving the clock the moment it is there.
+        // Pumping until the call's task completed instead measured how long its last continuation waited for a
+        // thread: the bench advances the stack clock in every step, so a stalled continuation is many seconds of
+        // fake time (v0.112.0: 25.9 s against an 11 s bound, run 47856254070).
+        await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("No answer to the disconnect from M0XYZ-1; stopping"), "the call to give up");
+        await Eventually.SignalAsync(calling, "the call to end");
 
         (await calling).Should().Be(1);
         bench.Caller.Link.Said.Should().Contain("No answer to the disconnect from M0XYZ-1; stopping");
-        (bench.Clock.GetUtcNow() - stopped).Should().BeLessThan(Ax25Link.DisconnectGrace + TimeSpan.FromSeconds(1), "the grace, not the stack's ten retries");
-        Count(callerSent, Ax25FrameType.Disc).Should().BeLessThan(10);
+
+        // It waited out its grace, and it did so on its own: the stack's T1 is 30 s, so only the first DISC has gone
+        // when the grace ends and the stack's ten retries are still minutes away. No upper bound on the fake clock is
+        // asserted, because the bench advances it while the call's continuation waits for a thread.
+        (bench.Clock.GetUtcNow() - stopped).Should().BeGreaterThanOrEqualTo(Ax25Link.DisconnectGrace, "the grace, not the stack's ten retries");
+        Count(callerSent, Ax25FrameType.Disc).Should().Be(1, "the stack's own T1 had not run, so the call gave up on its grace");
         await answererStop.CancelAsync();
         await answering;
     }

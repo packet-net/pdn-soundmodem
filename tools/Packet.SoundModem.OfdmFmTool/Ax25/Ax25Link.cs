@@ -92,6 +92,7 @@ internal sealed class Ax25Link : IAsyncDisposable
     internal static readonly TimeSpan ReplyGrace = TimeSpan.FromSeconds(10);
 
     /// <summary>How long a call that is asked to stop waits for the answer to its DISC before it gives up.</summary>
+    /// <remarks>This is the tool's own deadline on the stack clock, not one of the stack's timers, so the link advisor's hold on T1, T3 and TM201 does not defer it.</remarks>
     internal static readonly TimeSpan DisconnectGrace = TimeSpan.FromSeconds(10);
 
     /// <summary>Starts the stack.</summary>
