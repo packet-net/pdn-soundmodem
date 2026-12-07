@@ -56,8 +56,9 @@ public sealed class OfdmFmAx25Transport : ITxCompletionTransport, ILinkAdvisor
     private readonly ITimer _bound;
     private bool _channelBusy;
     private int _brackets;
-    private int _openBrackets;
-    private int _swallow;
+    private readonly List<(long Seq, LinkAddress From)> _open = [];
+    private long _nextSeq;
+    private long _droppedThrough = -1;
     private DateTimeOffset? _deadline;
     private bool _busyRaised;
     private TaskCompletionSource? _waiter;
@@ -392,7 +393,7 @@ public sealed class OfdmFmAx25Transport : ITxCompletionTransport, ILinkAdvisor
         {
             DateTimeOffset deadline = _time.GetUtcNow() + TimeSpan.FromSeconds(behind) + DecodeLimit;
             _brackets++;
-            _openBrackets++;
+            _open.Add((_nextSeq++, e.From));
             _deadline = _deadline is { } latest && latest > deadline ? latest : deadline;
         }
 
@@ -406,13 +407,20 @@ public sealed class OfdmFmAx25Transport : ITxCompletionTransport, ILinkAdvisor
         TaskCompletionSource? waiter;
         lock (_gate)
         {
-            if (_swallow > 0)
+            // A close belongs to the oldest open bracket of the same sender. One the bound has dropped is ignored; a burst opened after the bound has a later number and is never mistaken for it.
+            int at = _open.FindIndex(o => o.From.Equals(e.From));
+            if (at < 0)
             {
-                _swallow--;
                 return;
             }
 
-            _openBrackets--;
+            long seq = _open[at].Seq;
+            _open.RemoveAt(at);
+            if (seq <= _droppedThrough)
+            {
+                return;
+            }
+
             string? from = e.From.IsEveryone || e.From.IsKeyOnly || e.From.IsEmpty ? null : System.Text.Encoding.ASCII.GetString(e.From.Bytes);
             _closes.Enqueue(new PendingClose(_heardByHost, from, e.Decoded));
             waiter = _waiter;
@@ -429,18 +437,31 @@ public sealed class OfdmFmAx25Transport : ITxCompletionTransport, ILinkAdvisor
         int dropped;
         lock (_gate)
         {
-            if (_brackets == 0 || _deadline is not { } deadline || _time.GetUtcNow() < deadline)
+            if (_brackets == 0 || _deadline is not { } deadline)
             {
                 return;
             }
 
-            // The brackets still open will each close later, or never: their closes are swallowed. A close already noted is dropped with the rest.
-            dropped = _brackets;
-            _swallow += _openBrackets;
-            _openBrackets = 0;
-            _closes.Clear();
-            _brackets = 0;
-            _deadline = null;
+            if (_time.GetUtcNow() < deadline)
+            {
+                // Fired early by this clock (a tick clock and the wall clock disagree, or the wall clock stepped): point the timer at what is left, so busy cannot stay on.
+                dropped = 0;
+            }
+            else
+            {
+                // The brackets still open will each close later, or never: their closes are ignored by sequence. A close already noted is dropped with the rest.
+                dropped = _brackets;
+                _droppedThrough = _nextSeq - 1;
+                _closes.Clear();
+                _brackets = 0;
+                _deadline = null;
+            }
+        }
+
+        if (dropped == 0)
+        {
+            SyncBound();
+            return;
         }
 
         SyncBound();

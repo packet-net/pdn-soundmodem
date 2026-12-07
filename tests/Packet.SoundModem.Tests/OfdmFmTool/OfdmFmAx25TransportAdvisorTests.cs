@@ -533,4 +533,89 @@ public class OfdmFmAx25TransportAdvisorTests
         acksWithFrames.Should().BeGreaterThan(0, "the transfer sent acknowledgements for received data");
         Console.WriteLine($"ADVISOR acknowledgements checked {checkedAcks}, after data {acksWithFrames}");
     }
+
+    [Fact]
+    public async Task A_bound_timer_that_fires_early_by_the_transports_clock_does_not_leave_busy_on()
+    {
+        await using var bench = new Ax25Bench(stationSeed: 5, answererClockLags: true);
+        bench.Caller.Rig.StartTransmitter();
+        bench.Answerer.Rig.StartTransmitter();
+        OfdmFmAx25Transport receiver = bench.Answerer.Link.Transport;
+        OfdmFmStationHost host = bench.Answerer.Rig.Host;
+        var warnings = new List<string>();
+        receiver.Warning += warnings.Add;
+        double behind = 0;
+        DateTimeOffset openedAt = bench.Answerer.Clock.GetUtcNow();
+        host.Receiving += e => behind = Math.Max(behind, Math.Max(0, e.ExpectedEndSeconds - (host.SampleCount / 48000.0)));
+
+        await SendAsync(bench.Caller.Link.Transport, DataFrame(0));
+        await StationRig.PumpAsync(() => bench.Answerer.Rig.Received.Length >= 1 && bench.Answerer.Rig.BurstFinished.Length == bench.Answerer.Rig.Receiving.Length && !bench.Answerer.Rig.Busy, "the frame heard", bench.Caller.Rig, bench.Answerer.Rig);
+        receiver.Busy.Should().BeTrue();
+
+        // From here the wall time the transport reads runs 1 ms behind the timers that fire.
+        ((LaggingTime)bench.Answerer.LinkTime).Lag = TimeSpan.FromMilliseconds(1);
+        DateTimeOffset deadline = openedAt + TimeSpan.FromSeconds(behind) + OfdmFmAx25Transport.DecodeLimit;
+        bench.Answerer.Clock.Advance(deadline - bench.Answerer.Clock.GetUtcNow());
+        receiver.Busy.Should().BeTrue("the timer fired 1 ms early by the transport's clock: it is pointed at what is left, not abandoned");
+        warnings.Should().BeEmpty();
+        bench.Answerer.Clock.Advance(TimeSpan.FromMilliseconds(1));
+        receiver.Busy.Should().BeFalse();
+        warnings.Should().HaveCount(1);
+    }
+
+    [Fact]
+    public async Task A_burst_opened_after_the_bound_keeps_busy_on_and_the_late_close_of_an_older_dropped_one_is_ignored()
+    {
+        await using var bench = new Ax25Bench(stationSeed: 8, decodeDelaySamples: 20 * 48000);
+        bench.Caller.Rig.StartTransmitter();
+        bench.Answerer.Rig.StartTransmitter();
+        OfdmFmAx25Transport receiver = bench.Answerer.Link.Transport;
+        OfdmFmStationHost host = bench.Answerer.Rig.Host;
+        double behind = 0;
+        host.Receiving += e => behind = Math.Max(behind, Math.Max(0, e.ExpectedEndSeconds - (host.SampleCount / 48000.0)));
+        int closes = 0;
+        receiver.BurstFinished += _ => Interlocked.Increment(ref closes);
+        using var stop = new CancellationTokenSource();
+        Task drain = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (Ax25InboundFrame frame in receiver.ReceiveAsync(stop.Token))
+                {
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+
+        // Older bursts: opened, their closes held back by the modelled 20 s decode, so they are open when the bound passes.
+        await SendAsync(bench.Caller.Link.Transport, DataFrame(0));
+        await StationRig.PumpAsync(() => bench.Answerer.Rig.Receiving.Length >= 1 && !bench.Answerer.Rig.Busy, "the first bursts heard", bench.Caller.Rig, bench.Answerer.Rig);
+        int older = bench.Answerer.Rig.Receiving.Length;
+        bench.Answerer.Rig.BurstFinished.Length.Should().BeLessThan(older, "their closes are still held back");
+        receiver.Busy.Should().BeTrue();
+
+        bench.Answerer.Clock.Advance(TimeSpan.FromSeconds(behind) + OfdmFmAx25Transport.DecodeLimit);
+        receiver.Busy.Should().BeFalse("the bound dropped the older brackets");
+
+        // A newer burst opens after the bound.
+        await SendAsync(bench.Caller.Link.Transport, DataFrame(1));
+        await StationRig.PumpAsync(() => bench.Answerer.Rig.Receiving.Length > older && !bench.Answerer.Rig.Busy, "the newer burst heard", bench.Caller.Rig, bench.Answerer.Rig);
+        int newer = bench.Answerer.Rig.Receiving.Length - older;
+        receiver.Busy.Should().BeTrue("the newer burst is open");
+
+        // The older closes come now. They are ignored: busy stays on for the newer burst and nothing is finished yet.
+        await StationRig.PumpAsync(() => bench.Answerer.Rig.BurstFinished.Length >= older, "the older closes raised by the host", bench.Caller.Rig, bench.Answerer.Rig);
+        await AtRestAsync(receiver);
+        receiver.Busy.Should().BeTrue("a close of an older dropped burst must not release a burst opened after the bound");
+        closes.Should().Be(0);
+
+        await StationRig.PumpAsync(() => bench.Answerer.Rig.BurstFinished.Length == bench.Answerer.Rig.Receiving.Length, "every close raised by the host", bench.Caller.Rig, bench.Answerer.Rig);
+        await AtRestAsync(receiver);
+        closes.Should().Be(newer, "the newer bursts close normally");
+        receiver.Busy.Should().BeFalse();
+        stop.Cancel();
+        await drain;
+    }
 }
