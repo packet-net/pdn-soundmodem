@@ -110,7 +110,7 @@ public class LinkTunerTransferTests
             $"{what}: before {before.BytesPerSecond:0.00} B/s, {before.T1Expiries} T1 ({before.WrongT1Expiries} wrong), {before.Retransmissions} repeats, {before.Polls} polls, {before.Collisions} collisions, completed {before.Completed}; "
             + $"after {after.BytesPerSecond:0.00} B/s, {after.T1Expiries} T1 ({after.WrongT1Expiries} wrong), {after.Retransmissions} repeats, {after.Polls} polls, {after.Collisions} collisions, completed {after.Completed}");
 
-    private static async Task<TwoWay> RunTwoWayAsync(int seed, bool legacy)
+    internal static async Task<TwoWay> RunTwoWayAsync(int seed, bool legacy, Action<Ax25Bench>? configure = null)
     {
         await using var bench = new Ax25Bench(noiseSeed: seed, stationSeed: seed);
         await bench.StartAsync();
@@ -120,6 +120,7 @@ public class LinkTunerTransferTests
             bench.Answerer.Link.TuningOverride = OldGuess;
         }
 
+        configure?.Invoke(bench);
         using var stop = new CancellationTokenSource();
         Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
         var typed = new ScriptedReader();
@@ -199,7 +200,7 @@ public class LinkTunerTransferTests
         return new Tuning(k, t1 < TimeSpan.FromSeconds(6) ? TimeSpan.FromSeconds(6) : t1);
     }
 
-    private readonly record struct TwoWay(
+    internal readonly record struct TwoWay(
         bool Completed,
         double CallerBytesPerSecond, long CallerT1Expiries, long CallerWrongExpiries, long CallerRetransmissions, long CallerPolls,
         double AnswererBytesPerSecond, long AnswererT1Expiries, long AnswererWrongExpiries, long AnswererRetransmissions, long AnswererPolls,

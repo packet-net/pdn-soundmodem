@@ -39,9 +39,9 @@ public readonly record struct Tuning(int K, TimeSpan T1V);
 /// <para><b>K.</b> As many frames as one burst to the peer carries: the modem's <see cref="LinkStateEvent.BurstRoom"/>, which is the bytes a burst packs after its prelude and items, divided by a frame
 /// (<see cref="FrameBytes"/>) and the two-byte datagram length the room already leaves for. At least 1, at most <see cref="MostFrames"/>, and the stack clamps it again to modulus - 1 (127 for the mod-128
 /// links this tool uses). At first contact the room carries one frame; at the top rate it is the cap.</para>
-/// <para><b>T1V.</b> The timer starts when our burst has left and covers the whole turn: the upper reply wait for the first sample of the peer's reply, the airtime of a full reply burst at the rate back
-/// (lead-in, opening and payload; at least the station's 2.5 s ceiling, or one long frame at a slow rate) and our decode of that reply burst. The peer's channel occupancy is not in it: the stack holds T1 while the
-/// transport says the channel is busy or a burst is being decoded (<see cref="OfdmFmAx25Transport"/>, <c>ILinkAdvisor</c>), which the old tuner covered with 2 s. The reply wait assumes the peer's stack acknowledges within about 1 s (packet.net's T2); a longer T2, such as the Linux kernel AX.25's
+/// <para><b>T1V.</b> The timer starts when our burst has left and has to reach the start of the peer's reply: the upper reply wait for its first sample, plus <see cref="NoticeAllowance"/> to notice it. It does not cover
+/// the reply burst, our decode of it or the peer's channel occupancy: the stack holds T1 while the transport says the channel is busy or a burst is being decoded (<see cref="OfdmFmAx25Transport"/>, <c>ILinkAdvisor</c>),
+/// so a reply that has begun cannot be cut short by the timer. A lost acknowledgement then costs the reply wait and 1.5 s, not the reply wait and a full reply burst and its decode. The reply wait assumes the peer's stack acknowledges within about 1 s (packet.net's T2); a longer T2, such as the Linux kernel AX.25's
 /// 3 s, waits for story 2.2's measured turn-round. Until the link is located and a rate is known each way it is <see cref="FirstContactT1"/>: a cold exchange holds two identifications with Morse.</para>
 /// </remarks>
 public static class LinkTuner
@@ -55,11 +55,9 @@ public static class LinkTuner
     /// <summary>A frame in a burst: the paclen and the longest AX.25 header (two addresses, a two-byte extended control field and a PID). The datagram's two-byte length is separate.</summary>
     public const int FrameBytes = Paclen + 17;
 
-    /// <summary>The most audio one burst carries: the station's 2.5 s ceiling, lead-in and opening included.</summary>
-    public static readonly TimeSpan BurstCeiling = TimeSpan.FromSeconds(2.5);
-
-    /// <summary>The lead-in and opening of a burst, from the library's figures: 88 ms of lead and the slowest opening.</summary>
-    public static readonly TimeSpan BurstOverhead = TimeSpan.FromSeconds(0.5);
+    /// <summary>What T1 allows beyond the upper reply wait: the time to notice that the reply has begun. The library's notice time without a carrier indication is 1.203 s; the rest is margin. A reply that has begun holds T1 (the stack
+    /// holds it while the transport is busy), so the timer need not cover the reply burst or our decode of it. Fixed, like the transport's decode limit.</summary>
+    public static readonly TimeSpan NoticeAllowance = TimeSpan.FromSeconds(1.5);
 
     /// <summary>The timer before the link is located and both rates are known.</summary>
     public static readonly TimeSpan FirstContactT1 = TimeSpan.FromSeconds(30);
@@ -68,7 +66,10 @@ public static class LinkTuner
     public static Tuning Compute(LinkStateEvent link) => Compute(LinkView.From(link));
 
     /// <summary>The tuning for what the modem says about a link.</summary>
-    public static Tuning Compute(LinkView link)
+    public static Tuning Compute(LinkView link) => Compute(link, null);
+
+    /// <summary>The tuning for what the modem says about a link, with the timer from <paramref name="timer"/> (upper reply wait, rate back) instead of <see cref="Timer"/>. A test's seam, to put two timer rules through the same bench.</summary>
+    internal static Tuning Compute(LinkView link, Func<double, double, TimeSpan>? timer)
     {
         if (!link.Located
             || link.OutBitsPerSecond is not { } outRate
@@ -82,26 +83,10 @@ public static class LinkTuner
         }
 
         int k = Math.Clamp(link.BurstRoomBytes / (FrameBytes + 2), 1, MostFrames);
-        return new Tuning(k, Timer(replyWait, backRate));
+        return new Tuning(k, timer is null ? Timer(replyWait) : timer(replyWait, backRate));
     }
 
-    /// <summary>The timer for a burst that has just gone: its upper reply wait, a full reply burst at the rate back and our decode of it.</summary>
+    /// <summary>The timer for a burst that has just gone: its upper reply wait plus <see cref="NoticeAllowance"/>.</summary>
     /// <param name="replyWaitUpperSeconds">The burst's <see cref="TransmittedEvent.ReplyWaitUpperSeconds"/>, which already includes the neighbour's decode of it.</param>
-    /// <param name="backBitsPerSecond">The rate the neighbour sends back at. Refused when not known: a timer for an unknown back rate would cover the wrong burst.</param>
-    public static TimeSpan Timer(double replyWaitUpperSeconds, double? backBitsPerSecond)
-    {
-        if (backBitsPerSecond is not > 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(backBitsPerSecond), "the rate back is not known, so the reply burst's airtime is not either");
-        }
-
-        double backRate = backBitsPerSecond.Value;
-
-        // A full burst is the station's ceiling, or one long frame that goes whole at a slow rate; the lead-in and opening are the library's.
-        double fullBurst = Math.Max(BurstCeiling.TotalSeconds, ((FrameBytes + 2) * 8 / backRate) + BurstOverhead.TotalSeconds);
-
-        // Our own decode of the reply burst is the same measured Pi 4 figure the library's reply wait uses.
-        double ourDecode = ReplyWait.PeerDecodeFactor * fullBurst;
-        return TimeSpan.FromSeconds(Math.Max(0, replyWaitUpperSeconds) + fullBurst + ourDecode);
-    }
+    public static TimeSpan Timer(double replyWaitUpperSeconds) => TimeSpan.FromSeconds(Math.Max(0, replyWaitUpperSeconds) + NoticeAllowance.TotalSeconds);
 }

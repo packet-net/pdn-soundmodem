@@ -60,22 +60,17 @@ public class LinkTunerTests
     }
 
     [Fact]
-    public void The_timer_is_the_upper_wait_plus_a_full_reply_burst_and_our_decode_of_it()
+    public void The_timer_is_the_upper_wait_plus_the_notice_allowance_whatever_the_rate_back()
     {
-        At(70.4, 70.4).T1V.Should().Be(ExpectedTimer(2.203, 70400));
-        At(70.4, 0.25).T1V.Should().Be(ExpectedTimer(2.203, 250));
+        At(70.4, 70.4).T1V.Should().Be(TimeSpan.FromSeconds(2.203 + 1.5));
+        At(70.4, 0.25).T1V.Should().Be(TimeSpan.FromSeconds(2.203 + 1.5), "the reply burst is not in the timer: the stack holds T1 while it is on the air");
+        At(0.25, 70.4).T1V.Should().Be(TimeSpan.FromSeconds(2.203 + 1.5));
     }
 
     [Fact]
-    public void The_timer_follows_the_rate_back_only()
+    public void The_timer_follows_the_upper_reply_wait()
     {
-        At(70.4, 70.4).T1V.Should().Be(At(0.25, 70.4).T1V, "the window follows the rate out, the timer the rate back");
-        At(70.4, 0.25).T1V.Should().BeGreaterThan(At(70.4, 12.5).T1V, "a long frame at the slow back rate makes the reply burst longer");
-    }
-
-    [Fact]
-    public void The_timer_never_falls_under_the_upper_reply_wait()
-    {
+        At(70.4, 70.4, replyUpper: 2.203).T1V.Should().BeLessThan(At(70.4, 70.4, replyUpper: 6.0).T1V);
         foreach (double rate in new[] { 250.0, 12500.0, 26100.0, 70400.0, 1e9 })
         {
             At(70.4, rate / 1000).T1V.Should().BeGreaterThanOrEqualTo(TimeSpan.FromSeconds(2.203));
@@ -83,31 +78,24 @@ public class LinkTunerTests
     }
 
     [Fact]
-    public void The_timer_for_the_burst_that_just_went_is_its_own_upper_wait_plus_a_full_reply_burst_and_our_decode()
+    public void The_timer_for_the_burst_that_just_went_is_its_own_upper_wait_plus_the_notice_allowance()
     {
-        LinkTuner.Timer(5.0, 70400).Should().Be(ExpectedTimer(5.0, 70400));
-        LinkTuner.Timer(5.0, 250).Should().Be(ExpectedTimer(5.0, 250));
-        LinkTuner.Timer(-1, 70400).Should().Be(ExpectedTimer(0, 70400), "a nonsensical figure is held at no wait");
-        Action nullBack = () => LinkTuner.Timer(5.0, null);
-        nullBack.Should().Throw<ArgumentOutOfRangeException>("a timer for an unknown back rate would cover the wrong burst");
-    }
-
-    private static TimeSpan ExpectedTimer(double upperSeconds, double backBitsPerSecond)
-    {
-        double fullBurst = Math.Max(2.5, ((LinkTuner.FrameBytes + 2) * 8 / backBitsPerSecond) + 0.5);
-        return TimeSpan.FromSeconds(upperSeconds + fullBurst + (ReplyWait.PeerDecodeFactor * fullBurst));
+        LinkTuner.Timer(5.0).Should().Be(TimeSpan.FromSeconds(6.5));
+        LinkTuner.Timer(-1).Should().Be(LinkTuner.NoticeAllowance, "a nonsensical figure is held at no wait");
+        LinkTuner.NoticeAllowance.Should().Be(TimeSpan.FromSeconds(1.5));
     }
 
     [Fact]
-    public void A_falling_rate_shrinks_the_window_and_lengthens_the_timer()
+    public void A_falling_rate_shrinks_the_window_and_a_longer_reply_wait_lengthens_the_timer()
     {
-        Tuning fast = At(70.4, 70.4, burstRoomBytes: 20112);
-        Tuning middle = At(26.1, 26.1, burstRoomBytes: 7456);
-        Tuning slow = At(12.5, 0.25, burstRoomBytes: 3574);
+        Tuning fast = At(70.4, 70.4, burstRoomBytes: 20112, replyUpper: 3.0);
+        Tuning middle = At(26.1, 26.1, burstRoomBytes: 7456, replyUpper: 4.0);
+        Tuning slow = At(12.5, 0.25, burstRoomBytes: 3574, replyUpper: 6.0);
 
         fast.K.Should().BeGreaterThan(middle.K);
         middle.K.Should().BeGreaterThan(slow.K);
-        slow.T1V.Should().BeGreaterThan(fast.T1V);
+        slow.T1V.Should().BeGreaterThan(middle.T1V);
+        middle.T1V.Should().BeGreaterThan(fast.T1V);
     }
 
     [Theory]

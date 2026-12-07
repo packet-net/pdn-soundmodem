@@ -65,6 +65,9 @@ public sealed class OfdmFmLinkTuning : IDisposable
     /// <summary>For a test comparing a proposed tuning with this one; null uses <see cref="LinkTuner"/>. The tool's bench sets it through its own link; it never calls the host.</summary>
     internal Func<LinkStateEvent?, Tuning>? TuningOverride { get; set; }
 
+    /// <summary>For a test putting two timer rules through the same bench: the rule that turns an upper reply wait and the rate back into T1V, in place of <see cref="LinkTuner.Timer"/>. The tool's bench sets it; it never calls the host.</summary>
+    internal Func<double, double, TimeSpan>? TimerRule { get; set; }
+
     /// <summary>For the bracket proof: do not let <see cref="LinkTuner"/> set T1V; the caller sets it from each burst's upper reply wait instead. The tool's bench sets it; it never calls the host.</summary>
     internal bool T1FromReplyWait { get; set; }
 
@@ -106,7 +109,7 @@ public sealed class OfdmFmLinkTuning : IDisposable
     {
         ArgumentNullException.ThrowIfNull(session);
         Tuning tuning = TuningOverride?.Invoke(state)
-            ?? (state is { } known ? LinkTuner.Compute(known) : LinkTuner.Compute(new LinkView(false, null, null, 0, null)));
+            ?? (state is { } known ? LinkTuner.Compute(LinkView.From(known), TimerRule) : LinkTuner.Compute(new LinkView(false, null, null, 0, null)));
         LinkKey key = LinkKey.Of(session);
         TimeSpan timer = tuning.T1V;
         lock (_timerGate)
@@ -238,7 +241,7 @@ public sealed class OfdmFmLinkTuning : IDisposable
             return;
         }
 
-        TimeSpan t1 = LinkTuner.Timer(e.ReplyWaitUpperSeconds, backRate);
+        TimeSpan t1 = TimerRule is { } rule ? rule(e.ReplyWaitUpperSeconds, backRate) : LinkTuner.Timer(e.ReplyWaitUpperSeconds);
         lock (_timerGate)
         {
             foreach (KeyValuePair<LinkKey, Ax25Session> link in _linked)

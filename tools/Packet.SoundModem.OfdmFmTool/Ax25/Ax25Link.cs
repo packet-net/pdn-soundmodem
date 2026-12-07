@@ -40,6 +40,13 @@ internal sealed class Ax25Link : IAsyncDisposable
         set => _tuning.TuningOverride = value;
     }
 
+    /// <summary>For a test putting two timer rules through the same bench; null uses <see cref="LinkTuner.Timer"/>.</summary>
+    internal Func<double, double, TimeSpan>? TimerRule
+    {
+        get => _tuning.TimerRule;
+        set => _tuning.TimerRule = value;
+    }
+
     /// <summary>How many T1 expiries the stack has reported on either session.</summary>
     internal long TimerExpiries => Interlocked.Read(ref _t1Expiries);
 
