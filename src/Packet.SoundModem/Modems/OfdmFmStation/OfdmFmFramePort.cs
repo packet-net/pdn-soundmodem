@@ -32,7 +32,7 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
     private readonly SoundModemChannel _channel;
     private readonly int _subChannel;
     private readonly Lock _gate = new();
-    private readonly Dictionary<long, TaskCompletionSource> _outstanding = [];
+    private readonly Dictionary<long, TaskCompletionSource<TransmittedEvent?>> _outstanding = [];
     private readonly Dictionary<long, LinkAddress> _ordinaryTo = [];
     private readonly Dictionary<LinkAddress, int> _ordinaryAhead = [];
     private readonly Channel<(byte[] Frame, FrameQuality Quality)> _received =
@@ -179,7 +179,10 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
     }
 
     /// <inheritdoc />
-    public Task Transmit(byte[] frame)
+    public Task Transmit(byte[] frame) => TransmitReporting(frame);
+
+    /// <summary>As <see cref="Transmit"/>, and the tasks result is the hosts report of the transmission (its upper reply wait among it), or null when the frame was consumed without going on air.</summary>
+    internal Task<TransmittedEvent?> TransmitReporting(byte[] frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
 
@@ -190,17 +193,17 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
         {
             IdentityResult verdict = _host.SetIdentity(callsign);
             IdentityFrameRead?.Invoke(callsign, verdict);
-            return Task.FromException(new FrameConsumedException(verdict == IdentityResult.Accepted
+            return Task.FromException<TransmittedEvent?>(new FrameConsumedException(verdict == IdentityResult.Accepted
                 ? "identity frame consumed, nothing transmitted"
                 : "identity frame refused, nothing transmitted"));
         }
 
         if (Plan(frame) is not { } plan)
         {
-            return Task.FromException(new InvalidOperationException("frame addresses unreadable, not sent"));
+            return Task.FromException<TransmittedEvent?>(new InvalidOperationException("frame addresses unreadable, not sent"));
         }
 
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = new TaskCompletionSource<TransmittedEvent?>(TaskCreationOptions.RunContinuationsAsynchronously);
         long tag = Interlocked.Increment(ref _nextTag);
         SendPriority priority = plan.Priority;
 
@@ -209,7 +212,7 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
         {
             if (_disposed)
             {
-                return Task.FromException(new InvalidOperationException("frame port closed"));
+                return Task.FromException<TransmittedEvent?>(new InvalidOperationException("frame port closed"));
             }
 
             _outstanding.Add(tag, done);
@@ -244,10 +247,10 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
             Forget(tag);
             if (result == SendResult.NoIdentity)
             {
-                return Task.FromException(new NoIdentityException(Refusal(result, plan.To)));
+                return Task.FromException<TransmittedEvent?>(new NoIdentityException(Refusal(result, plan.To)));
             }
 
-            return Task.FromException(new InvalidOperationException(Refusal(result, plan.To)));
+            return Task.FromException<TransmittedEvent?>(new InvalidOperationException(Refusal(result, plan.To)));
         }
 
         return done.Task;
@@ -328,12 +331,12 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
         }
     }
 
-    private TaskCompletionSource? Take(long tag)
+    private TaskCompletionSource<TransmittedEvent?>? Take(long tag)
     {
         lock (_gate)
         {
             ReleaseOrdinary(tag);
-            return _outstanding.Remove(tag, out TaskCompletionSource? done) ? done : null;
+            return _outstanding.Remove(tag, out TaskCompletionSource<TransmittedEvent?>? done) ? done : null;
         }
     }
 
@@ -354,7 +357,7 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
     }
 
     // The three handlers run on the receive thread inside the host's lock: no host calls, no caller's code.
-    private void OnTransmitted(TransmittedEvent e) => Take(e.Tag.Value)?.TrySetResult();
+    private void OnTransmitted(TransmittedEvent e) => Take(e.Tag.Value)?.TrySetResult(e);
 
     private void OnDropped(DroppedEvent e) => Take(e.Tag.Value)?.TrySetException(new InvalidOperationException(e.Reason switch
     {
@@ -405,7 +408,7 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
     /// <summary>Stops listening to the host, ends the delivery thread once the frames already queued are handed up, and faults every frame still waiting to go. Safe to call twice.</summary>
     public void Dispose()
     {
-        TaskCompletionSource[] pending;
+        TaskCompletionSource<TransmittedEvent?>[] pending;
         lock (_gate)
         {
             if (_disposed)
@@ -424,7 +427,7 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
         _host.Transmitted -= _onTransmitted;
         _host.Dropped -= _onDropped;
         _received.Writer.TryComplete();
-        foreach (TaskCompletionSource done in pending)
+        foreach (TaskCompletionSource<TransmittedEvent?> done in pending)
         {
             done.TrySetException(new InvalidOperationException("frame port closed"));
         }

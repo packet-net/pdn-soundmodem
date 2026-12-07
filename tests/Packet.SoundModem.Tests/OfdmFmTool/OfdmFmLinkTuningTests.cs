@@ -8,6 +8,7 @@ using Packet.Ax25.Transport;
 using Packet.Core;
 using Packet.SoundModem.Modems.OfdmFmStation;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
+using LinkPathState = M0LTE.OfdmFm.LinkPathState;
 using OfdmStation = M0LTE.OfdmFm.Station;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;

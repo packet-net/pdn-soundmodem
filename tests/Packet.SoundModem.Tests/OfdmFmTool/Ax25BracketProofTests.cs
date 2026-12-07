@@ -84,10 +84,14 @@ public class Ax25BracketProofTests
         int checkedExpiries = 0;
         foreach (Ax25Bench.Side side in new[] { bench.Caller, bench.Answerer })
         {
-            foreach (DateTimeOffset expiry in side.Expiries)
+            for (int e = 0; e < side.Expiries.Count; e++)
             {
-                // T1 is armed when the burst's transmission is reported and runs that burst's own wait on the stack clock (nothing holds this clock), so the expiry is the report's time plus that wait, to within a clock step.
-                side.Transmits.Where(t => (expiry - t.At).TotalSeconds - t.ReplyWaitUpperSeconds is >= -0.001 and <= 0.021).Should().NotBeEmpty($"the expiry at {expiry:HH:mm:ss.fff} on {side.Call} follows a burst by exactly that burst's own reply wait");
+                DateTimeOffset expiry = side.Expiries[e];
+                double busyAtExpiry = side.ExpiryBusy[e];
+
+                // T1 is armed when the burst's transmission is reported and runs that burst's own wait on the stack clock, but not while the stack holds it: the transport's busy time between the report and the expiry (counted in the
+                // bench's 20 ms steps, so to within a step either side) is not part of the wait. The expiry is the report's time plus that wait plus that busy time, to within a clock step.
+                side.Transmits.Where(t => (expiry - t.At).TotalSeconds - (busyAtExpiry - t.BusySeconds) - t.ReplyWaitUpperSeconds is >= -0.041 and <= 0.041).Should().NotBeEmpty($"the expiry at {expiry:HH:mm:ss.fff} on {side.Call} follows a burst by exactly that burst's own reply wait, less the time the stack held its timers");
                 checkedExpiries++;
             }
         }

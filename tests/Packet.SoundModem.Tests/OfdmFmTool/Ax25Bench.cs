@@ -87,7 +87,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
     /// <param name="decodeDelayAirtimeFactor">When above zero, each burst's hand-up is delayed by this many times that burst's airtime, in place of <paramref name="decodeDelaySamples"/>.</param>
     /// <param name="sharedCarrier">Under <see cref="CollisionModel.Lose"/>: give each station the other's carrier. Off, the stations cannot hear each other key and collide whenever both queue at once.</param>
     /// <param name="receiverNoise">The standard deviation of white noise added to everything a station hears, 0 for none.</param>
-    public Ax25Bench(int noiseSeed = 5, int decodeDelaySamples = 0, bool t1FromReplyWait = false, int? stationSeed = null, double decodeDelayAirtimeFactor = 0, double receiverNoise = 0, CollisionModel collisions = CollisionModel.Strict, bool sharedCarrier = true)
+    public Ax25Bench(int noiseSeed = 5, int decodeDelaySamples = 0, bool t1FromReplyWait = false, int? stationSeed = null, double decodeDelayAirtimeFactor = 0, double receiverNoise = 0, CollisionModel collisions = CollisionModel.Strict, bool sharedCarrier = true, bool answererClockLags = false)
     {
         _noise = new Random(noiseSeed);
         _receiverNoise = receiverNoise;
@@ -97,7 +97,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
         (int callerHost, int callerChannel, int answererHost, int answererChannel) = stationSeed is { } n ? (1000 + 2 * n, 3000 + 2 * n, 1001 + 2 * n, 3001 + 2 * n) : (11, 3, 12, 3);
         _collisions = collisions;
         Caller = new Side("G4ABC-1", callerHost, callerChannel, epoch, decodeDelaySamples, callerDelay, t1FromReplyWait, e => OnDecoded(Caller!, e));
-        Answerer = new Side("M0XYZ-1", answererHost, answererChannel, epoch, decodeDelaySamples, answererDelay, t1FromReplyWait, e => OnDecoded(Answerer!, e));
+        Answerer = new Side("M0XYZ-1", answererHost, answererChannel, epoch, decodeDelaySamples, answererDelay, t1FromReplyWait, e => OnDecoded(Answerer!, e), answererClockLags);
         Caller.Rig.Air.Timeline = _timeline;
         Answerer.Rig.Air.Timeline = _timeline;
         Caller.Rig.Air.Radiated = chunk => Hear(Caller, Answerer, chunk);
@@ -283,6 +283,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
             }
 
             self.Expiries.Add(self.Clock.GetUtcNow());
+            self.ExpiryBusy.Add(self.BusySeconds);
         }
     }
 
@@ -290,7 +291,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
     {
         lock (_ledger)
         {
-            self.Transmits.Add((self.Clock.GetUtcNow(), e.ReplyWaitUpperSeconds));
+            self.Transmits.Add((self.Clock.GetUtcNow(), e.ReplyWaitUpperSeconds, self.BusySeconds));
             _replyWaits++;
             _replyWaitSum += e.ReplyWaitUpperSeconds;
             _replyWaitMin = Math.Min(_replyWaitMin, e.ReplyWaitUpperSeconds);
@@ -448,6 +449,14 @@ internal sealed class Ax25Bench : IAsyncDisposable
                 {
                     if (!Held(side))
                     {
+                        if (side.Link.Transport.Busy)
+                        {
+                            lock (_ledger)
+                            {
+                                side.BusySeconds += BlockMilliseconds / 1000.0;
+                            }
+                        }
+
                         side.Clock.Advance(TimeSpan.FromMilliseconds(BlockMilliseconds));
                     }
                 }
@@ -516,21 +525,25 @@ internal sealed class Ax25Bench : IAsyncDisposable
     {
         private readonly List<string> _lines = [];
 
-        public Side(string call, int seed, int channelSeed, DateTimeOffset epoch, int decodeDelaySamples, Func<int>? decodeDelaySource, bool t1FromReplyWait, Action<ReceivedEvent> decoded)
+        public Side(string call, int seed, int channelSeed, DateTimeOffset epoch, int decodeDelaySamples, Func<int>? decodeDelaySource, bool t1FromReplyWait, Action<ReceivedEvent> decoded, bool lags = false)
         {
             Call = call;
             Clock = new FakeTimeProvider(epoch);
+            LinkTime = lags ? new LaggingTime(Clock) : Clock;
             Rig = new StationRig(seed: seed, cold: true, decodeDelaySamples: decodeDelaySamples, decodeDelaySource: decodeDelaySource, decoded: decoded, channelSeed: channelSeed);
             Log = new StampedLog(Clock, line => { lock (_lines) { _lines.Add(line); } });
             Session = new ToolSession(Rig.Host, call, null, false, true, Log, Clock) { Ax25Mode = true };
             Session.Start().Should().BeNull();
-            Link = new Ax25Link(Rig.Host, Rig.Channel, call, Clock, Log) { T1FromReplyWait = t1FromReplyWait };
+            Link = new Ax25Link(Rig.Host, Rig.Channel, call, LinkTime, Log) { T1FromReplyWait = t1FromReplyWait };
 
             // Two sources, not one combined: each signal is awaited on its own, so none collects a continuation at every look.
             Rests = [new RestSource(() => Link.Transport.AtRest, Link.Transport.Changed), new RestSource(() => Session.AtRest, Session.Changed)];
         }
 
         public string Call { get; }
+
+        /// <summary>The clock the stack is given: <see cref="Clock"/>, or one whose wall time can be made to run behind its timers.</summary>
+        public TimeProvider LinkTime { get; }
 
         /// <summary>This station's own stack clock.</summary>
         public FakeTimeProvider Clock { get; }
@@ -568,7 +581,13 @@ internal sealed class Ax25Bench : IAsyncDisposable
         internal List<DateTimeOffset> Expiries { get; } = [];
 
         /// <summary>The stack-clock time each burst was reported transmitted, and the upper reply wait it came with.</summary>
-        internal List<(DateTimeOffset At, double ReplyWaitUpperSeconds)> Transmits { get; } = [];
+        internal List<(DateTimeOffset At, double ReplyWaitUpperSeconds, double BusySeconds)> Transmits { get; } = [];
+
+        /// <summary>The seconds this station's stack clock has run while its transport said busy (the stack holds T1 then), as of each T1 expiry in <see cref="Expiries"/> and as of each burst in <see cref="Transmits"/>.</summary>
+        internal List<double> ExpiryBusy { get; } = [];
+
+        /// <summary>Stack-clock seconds that passed while the transport was busy, counted in the bench's steps.</summary>
+        internal double BusySeconds { get; set; }
 
         /// <summary>An acknowledgement up to but not including <paramref name="nr"/> reached the stack.</summary>
         internal void Acknowledge(int nr)
@@ -644,4 +663,18 @@ internal sealed class ScriptedReader : TextReader
 
         wanted.TrySetResult(line);
     }
+}
+
+/// <summary>A clock whose timers are the inner clock's but whose wall time can be made to lag it, as a tick clock and the wall clock can disagree (an NTP step).</summary>
+internal sealed class LaggingTime(TimeProvider inner) : TimeProvider
+{
+    public TimeSpan Lag { get; set; }
+
+    public override DateTimeOffset GetUtcNow() => inner.GetUtcNow() - Lag;
+
+    public override long GetTimestamp() => inner.GetTimestamp();
+
+    public override long TimestampFrequency => inner.TimestampFrequency;
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) => inner.CreateTimer(callback, state, dueTime, period);
 }

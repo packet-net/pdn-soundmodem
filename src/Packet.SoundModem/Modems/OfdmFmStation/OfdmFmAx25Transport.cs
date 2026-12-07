@@ -2,12 +2,15 @@ using System.Runtime.CompilerServices;
 using M0LTE.OfdmFm;
 using Packet.Ax25.Transport;
 using Packet.SoundModem.Channel;
+using FacetPathState = Packet.Ax25.Transport.LinkPathState;
+using ModemPathState = M0LTE.OfdmFm.LinkPathState;
 
 namespace Packet.SoundModem.Modems.OfdmFmStation;
 
 /// <summary>
-/// The AX.25 stack's view of the OFDM-FM frame port: <see cref="IAx25Transport"/> to send and receive whole frames, and <see cref="ITxCompletionTransport"/> so that the stack starts its acknowledgement timer from
-/// <c>Transmitted</c> (a frame can wait a long time for a busy channel) and not from the moment it handed the frame over. No carrier sense is offered: the station does its own.
+/// The AX.25 stack's view of the OFDM-FM frame port: <see cref="IAx25Transport"/> to send and receive whole frames, <see cref="ITxCompletionTransport"/> so that the stack starts its acknowledgement timer from
+/// <c>Transmitted</c> (a frame can wait a long time for a busy channel) and not from the moment it handed the frame over, and <see cref="ILinkAdvisor"/> so that the stack holds its timers while the channel is busy
+/// or a burst is still being decoded, and acknowledges when a burst has finished. No carrier sense is offered: the station does its own.
 /// </summary>
 /// <remarks>
 /// <para><b>One outstanding copy.</b> The stack can retransmit a frame while its first copy is still queued in the modem. A frame whose bytes equal one still outstanding is not sent again: its task completes
@@ -15,21 +18,49 @@ namespace Packet.SoundModem.Modems.OfdmFmStation;
 /// <para><b>At rest.</b> A bench has to know when the stack has no work in hand, so that it moves the clock and feeds audio only then. <see cref="AtRest"/> says so from what this class sees of the three places the stack hands
 /// work across a thread: frames in (the port's delivery thread, then this class's queue, then the stack's pump), and completions out (the modem's report, then a continuation here, which completes the task the stack awaits
 /// inline). Everything else the stack does is synchronous on the thread that gave it the event.</para>
+/// <para><b>Busy.</b> <see cref="Busy"/> is on while the host's channel is busy, or from the header of a received burst (<see cref="OfdmFmStationHost.Receiving"/>) until the stack has been through every frame that burst
+/// carried. The host raises its close of the burst (<see cref="OfdmFmStationHost.BurstFinished"/>) on its receive thread inside its lock, before the burst's frames have crossed two threads to the stack, so the close is not
+/// passed on there: the transport notes how many frames the host had handed up, and when that many are consumed (or counted lost by the port) the <see cref="ReceiveAsync"/> loop drops the bracket from <see cref="Busy"/>,
+/// raises <see cref="BusyChanged"/> and then <see cref="BurstFinished"/>, on the stack's own thread, between frames. An acknowledgement the stack sends from that event therefore follows the burst's frames, and a timer held for
+/// the burst resumes only after them.</para>
+/// <para><b>The bound.</b> A burst that never closes in band (a stack that has stopped reading, a host that lost the close) must not hold the stack's timers for ever. Each bracket carries a deadline, the burst's stated end plus
+/// <see cref="DecodeLimit"/> on the transport's clock; the latest of those is the bound. When it passes, every bracket still held is dropped, <see cref="Busy"/> falls, one warning is raised, and a late close from the host
+/// for a dropped bracket is ignored. The stack's own acknowledgement timer then does what the burst's close would have done.</para>
 /// </remarks>
-public sealed class OfdmFmAx25Transport : ITxCompletionTransport
+public sealed class OfdmFmAx25Transport : ITxCompletionTransport, ILinkAdvisor
 {
+    /// <summary>
+    /// How long past a burst's stated end the stack is given to have decoded it and been through its frames before its bracket is dropped. Several times the worst Pi 4 receive measured (3.2 s, a failing burst, library 0.6.2).
+    /// </summary>
+    public static readonly TimeSpan DecodeLimit = TimeSpan.FromSeconds(15);
+
     private readonly OfdmFmFramePort _port;
     private readonly OfdmFmStationHost _host;
     private readonly SoundModemChannel _channel;
     private readonly int _subChannel;
     private readonly TimeProvider _time;
     private readonly Lock _gate = new();
+    private readonly Lock _timerGate = new();
     private readonly Queue<Ax25InboundFrame> _queue = [];
     private readonly Dictionary<string, Outstanding> _outstanding = [];
     private readonly Action<int, byte[]> _onFrame;
     private readonly Action<ReceivedEvent> _onHostReceived;
     private readonly Action<TransmittedEvent> _onTransmitted;
     private readonly Action<DroppedEvent> _onDropped;
+    private readonly Action<ChannelBusyEvent> _onChannelBusy;
+    private readonly Action<ReceivingEvent> _onReceiving;
+    private readonly Action<BurstFinishedEvent> _onBurstFinished;
+    private readonly Action<LinkStateEvent> _onLinkState;
+    private readonly Queue<PendingClose> _closes = [];
+    private readonly Dictionary<uint, LinkAdvice> _advice = [];
+    private readonly ITimer _bound;
+    private bool _channelBusy;
+    private int _brackets;
+    private readonly List<(long Seq, LinkAddress From)> _open = [];
+    private long _nextSeq;
+    private long _droppedThrough = -1;
+    private DateTimeOffset? _deadline;
+    private bool _busyRaised;
     private TaskCompletionSource? _waiter;
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _heardByHost;
@@ -56,10 +87,73 @@ public sealed class OfdmFmAx25Transport : ITxCompletionTransport
         _onHostReceived = OnHostReceived;
         _onTransmitted = _ => Count(ref _reportedByModem);
         _onDropped = _ => Count(ref _reportedByModem);
+        _onChannelBusy = OnChannelBusy;
+        _onReceiving = OnReceiving;
+        _onBurstFinished = OnBurstFinished;
+        _onLinkState = OnLinkState;
+        _bound = time.CreateTimer(_ => OnBound(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+
+        // One copy of what the host already knows, taken here and not from a handler, so that advice is there for a peer the station learned before this was made.
+        foreach (LinkStateEvent state in host.Snapshot())
+        {
+            if (Advise(state) is { } known)
+            {
+                _advice.TryAdd(LinkAddress.FromAscii(known.Peer).Key, known);
+            }
+        }
+
         channel.FrameReceived += _onFrame;
         host.Received += _onHostReceived;
         host.Transmitted += _onTransmitted;
         host.Dropped += _onDropped;
+        host.ChannelBusy += _onChannelBusy;
+        host.Receiving += _onReceiving;
+        host.BurstFinished += _onBurstFinished;
+        host.LinkState += _onLinkState;
+    }
+
+    /// <inheritdoc />
+    public bool Busy
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return BusyLevel();
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public event Action? BusyChanged;
+
+    /// <inheritdoc />
+    public event Action<LinkBurstFinished>? BurstFinished;
+
+    /// <inheritdoc />
+    public event Action<LinkAdvice>? AdviceChanged;
+
+    /// <summary>Raised, with a plain line, when the bound released brackets the stack never closed. Raised on the thread of the clock's timer.</summary>
+    public event Action<string>? Warning;
+
+    /// <inheritdoc />
+    public LinkAdvice? AdviceFor(string peer)
+    {
+        ArgumentNullException.ThrowIfNull(peer);
+        uint key;
+        try
+        {
+            key = LinkAddress.FromAscii(peer.ToUpperInvariant()).Key;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+
+        lock (_gate)
+        {
+            return _advice.TryGetValue(key, out LinkAdvice advice) ? advice : null;
+        }
     }
 
     /// <summary>
@@ -72,7 +166,7 @@ public sealed class OfdmFmAx25Transport : ITxCompletionTransport
         {
             lock (_gate)
             {
-                return _started && _parked && _queue.Count == 0
+                return _started && _parked && _queue.Count == 0 && _closes.Count == 0
                     && _heardByHost == _consumed + _port.ReceivedFramesLost
                     && _reportedByModem == _completed;
             }
@@ -102,7 +196,7 @@ public sealed class OfdmFmAx25Transport : ITxCompletionTransport
     {
         lock (_gate)
         {
-            return $"started={_started} parked={_parked} queued={_queue.Count} heardByHost={_heardByHost} consumed={_consumed} lost={_port.ReceivedFramesLost} reported={_reportedByModem} completed={_completed} outstanding={_outstanding.Count}";
+            return $"started={_started} parked={_parked} queued={_queue.Count} closes={_closes.Count} brackets={_brackets} heardByHost={_heardByHost} consumed={_consumed} lost={_port.ReceivedFramesLost} reported={_reportedByModem} completed={_completed} outstanding={_outstanding.Count}";
         }
     }
 
@@ -148,22 +242,44 @@ public sealed class OfdmFmAx25Transport : ITxCompletionTransport
     {
         while (true)
         {
-            Ax25InboundFrame frame;
+            Ax25InboundFrame frame = default;
+            PendingClose close = default;
+            bool closing = false;
             TaskCompletionSource? wait = null;
             lock (_gate)
             {
                 _started = true;
-                if (_queue.Count > 0)
+                if (_closes.Count > 0 && _closes.Peek().Target <= _consumed + _port.ReceivedFramesLost)
+                {
+                    // Every frame the host had handed up when the burst closed has been through the stack or was lost: the burst's close is due, ahead of whatever later burst is queued behind it.
+                    close = _closes.Dequeue();
+                    closing = true;
+                    _parked = false;
+                    _brackets--;
+                    if (_brackets == 0)
+                    {
+                        _deadline = null;
+                    }
+                }
+                else if (_queue.Count > 0)
                 {
                     frame = _queue.Dequeue();
                     _parked = false;
                 }
                 else
                 {
-                    frame = default;
                     wait = _waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     _parked = true;
                 }
+            }
+
+            if (closing)
+            {
+                SyncBound();
+                RaiseBusyIfChanged();
+                Raise(() => BurstFinished?.Invoke(new LinkBurstFinished(close.From, close.Decoded)));
+                Signal();
+                continue;
             }
 
             if (wait is not null)
@@ -218,9 +334,206 @@ public sealed class OfdmFmAx25Transport : ITxCompletionTransport
         _host.Received -= _onHostReceived;
         _host.Transmitted -= _onTransmitted;
         _host.Dropped -= _onDropped;
+        _host.ChannelBusy -= _onChannelBusy;
+        _host.Receiving -= _onReceiving;
+        _host.BurstFinished -= _onBurstFinished;
+        _host.LinkState -= _onLinkState;
+        _bound.Dispose();
         waiter?.TrySetException(new OperationCanceledException());
         return ValueTask.CompletedTask;
     }
+
+    private bool BusyLevel() => _channelBusy || _brackets > 0;
+
+    private void RaiseBusyIfChanged()
+    {
+        bool changed;
+        lock (_gate)
+        {
+            bool level = BusyLevel();
+            changed = level != _busyRaised;
+            _busyRaised = level;
+        }
+
+        if (changed)
+        {
+            Raise(() => BusyChanged?.Invoke());
+        }
+    }
+
+    /// <summary>Runs a handler of one of the facet's events. A handler's fault must not reach the host's receive thread or end the stack's pump.</summary>
+    private static void Raise(Action raise)
+    {
+        try
+        {
+            raise();
+        }
+        catch (Exception)
+        {
+            // The consumer's own fault: the facet has nothing to say about it.
+        }
+    }
+
+    private void OnChannelBusy(ChannelBusyEvent e)
+    {
+        // Raised on the receive thread inside the host's lock: no host calls.
+        lock (_gate)
+        {
+            _channelBusy = e.Busy;
+        }
+
+        RaiseBusyIfChanged();
+    }
+
+    private void OnReceiving(ReceivingEvent e)
+    {
+        // The station's own clock is read under the host's lock, which this thread already holds; the host's lock is reentrant.
+        double behind = Math.Max(0, e.ExpectedEndSeconds - (_host.SampleCount / (double)_channel.SampleRate));
+        lock (_gate)
+        {
+            DateTimeOffset deadline = _time.GetUtcNow() + TimeSpan.FromSeconds(behind) + DecodeLimit;
+            _brackets++;
+            _open.Add((_nextSeq++, e.From));
+            _deadline = _deadline is { } latest && latest > deadline ? latest : deadline;
+        }
+
+        SyncBound();
+        RaiseBusyIfChanged();
+    }
+
+    private void OnBurstFinished(BurstFinishedEvent e)
+    {
+        // Inside the host's lock, before the burst's frames have reached the stack: note how many the host has handed up, and let the ReceiveAsync loop close the bracket when the stack is through them.
+        TaskCompletionSource? waiter;
+        lock (_gate)
+        {
+            // A close belongs to the oldest open bracket of the same sender. One the bound has dropped is ignored; a burst opened after the bound has a later number and is never mistaken for it.
+            int at = _open.FindIndex(o => o.From.Equals(e.From));
+            if (at < 0)
+            {
+                return;
+            }
+
+            long seq = _open[at].Seq;
+            _open.RemoveAt(at);
+            if (seq <= _droppedThrough)
+            {
+                return;
+            }
+
+            string? from = e.From.IsEveryone || e.From.IsKeyOnly || e.From.IsEmpty ? null : System.Text.Encoding.ASCII.GetString(e.From.Bytes);
+            _closes.Enqueue(new PendingClose(_heardByHost, from, e.Decoded));
+            waiter = _waiter;
+            _waiter = null;
+            _parked = false;
+        }
+
+        waiter?.TrySetResult();
+        Signal();
+    }
+
+    private void OnBound()
+    {
+        int dropped;
+        lock (_gate)
+        {
+            if (_brackets == 0 || _deadline is not { } deadline)
+            {
+                return;
+            }
+
+            if (_time.GetUtcNow() < deadline)
+            {
+                // Fired early by this clock (a tick clock and the wall clock disagree, or the wall clock stepped): point the timer at what is left, so busy cannot stay on.
+                dropped = 0;
+            }
+            else
+            {
+                // The brackets still open will each close later, or never: their closes are ignored by sequence. A close already noted is dropped with the rest.
+                dropped = _brackets;
+                _droppedThrough = _nextSeq - 1;
+                _closes.Clear();
+                _brackets = 0;
+                _deadline = null;
+            }
+        }
+
+        if (dropped == 0)
+        {
+            SyncBound();
+            return;
+        }
+
+        SyncBound();
+        RaiseBusyIfChanged();
+        Raise(() => Warning?.Invoke($"{dropped} received burst(s) not finished {DecodeLimit.TotalSeconds:0} s after their end: timers released, the acknowledgement timer will answer"));
+        Signal();
+    }
+
+    /// <summary>Points the bound's timer at the latest deadline, or stops it when no bracket is held.</summary>
+    private void SyncBound()
+    {
+        lock (_timerGate)
+        {
+            DateTimeOffset? deadline;
+            lock (_gate)
+            {
+                deadline = _brackets > 0 ? _deadline : null;
+            }
+
+            _bound.Change(deadline is { } due ? TimeSpan.FromTicks(Math.Max(0, (due - _time.GetUtcNow()).Ticks)) : Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void OnLinkState(LinkStateEvent state)
+    {
+        if (Advise(state) is not { } advice)
+        {
+            return;
+        }
+
+        bool changed;
+        lock (_gate)
+        {
+            uint key = LinkAddress.FromAscii(advice.Peer).Key;
+            changed = !_advice.TryGetValue(key, out LinkAdvice before) || before != advice;
+            _advice[key] = advice;
+        }
+
+        if (changed)
+        {
+            Raise(() => AdviceChanged?.Invoke(advice));
+        }
+    }
+
+    /// <summary>The facet's advice for what the station says about a link, or null for an address that names no peer (everyone, or a key with no call).</summary>
+    private static LinkAdvice? Advise(LinkStateEvent state)
+    {
+        if (state.Address.IsEveryone || state.Address.IsKeyOnly || state.Address.IsEmpty)
+        {
+            return null;
+        }
+
+        FacetPathState path = state.PathState switch
+        {
+            ModemPathState.Up => FacetPathState.Up,
+            ModemPathState.BeingQueried => FacetPathState.BeingQueried,
+            ModemPathState.Gone => FacetPathState.Gone,
+            _ => state.Gone ? FacetPathState.Gone : FacetPathState.Unknown,
+        };
+        return new LinkAdvice(
+            System.Text.Encoding.ASCII.GetString(state.Address.Bytes),
+            state.Located,
+            state.RateBitsPerSecond,
+            state.RecommendedRateBitsPerSecond,
+            state.DatagramRoom,
+            state.BurstRoom,
+            state.ReplyWaitTypicalSeconds,
+            state.ReplyWaitUpperSeconds,
+            path);
+    }
+
+    private readonly record struct PendingClose(long Target, string? From, bool Decoded);
 
     private void OnHostReceived(ReceivedEvent e)
     {
@@ -290,7 +603,7 @@ public sealed class OfdmFmAx25Transport : ITxCompletionTransport
         }
 
         // The port is called outside the gate: it takes the host's lock, which holds the gate in its handlers.
-        Task sent = _port.Transmit(frame);
+        Task<TransmittedEvent?> sent = _port.TransmitReporting(frame);
         bool refusedAtOnce = sent.IsCompleted;
         var entry = new Outstanding();
         if (wait is not null)
@@ -318,11 +631,12 @@ public sealed class OfdmFmAx25Transport : ITxCompletionTransport
 
                 DateTimeOffset now = _time.GetUtcNow();
                 Exception? failure = finished.Exception?.GetBaseException();
+                TimeSpan? replyWaitUpper = failure is null && finished.Result is { } report ? TimeSpan.FromSeconds(report.ReplyWaitUpperSeconds) : null;
                 foreach (Waiter waiter in waiters)
                 {
                     if (failure is null)
                     {
-                        waiter.Source.TrySetResult(new TxCompletion(waiter.Queued, now));
+                        waiter.Source.TrySetResult(new TxCompletion(waiter.Queued, now) { ReplyWaitUpper = replyWaitUpper });
                     }
                     else
                     {
