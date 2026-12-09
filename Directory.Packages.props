@@ -1,7 +1,7 @@
 <Project>
   <ItemGroup>
     <!-- Serial / IO -->
-    <PackageVersion Include="System.IO.Ports" Version="10.0.15" />
+    <PackageVersion Include="System.IO.Ports" Version="10.0.16" />
 
     <!-- FlexRadio 6000-series client (lifted out of this repo; AGPL-3.0-or-later). The same
          licence as this repo; see LICENSING.md and PROVENANCE.md. -->
@@ -58,7 +58,7 @@
          All MIT-licensed; not referenced by the shipped pdn-soundmodem package. -->
     <!-- Frame log store. MIT (and SQLitePCLRaw's bundled SQLite is public domain), so
          GPL-compatible per CLAUDE.md's licence rules. -->
-    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.16" />
     <!-- Pinned above what Microsoft.Data.Sqlite drags in: its transitive
          SQLitePCLRaw.lib.e_sqlite3 2.1.11 carries GHSA-2m69-gcr7-jv3q (a vulnerable bundled
          SQLite), which this repo's NuGet audit correctly refuses to build. The advisory covers
