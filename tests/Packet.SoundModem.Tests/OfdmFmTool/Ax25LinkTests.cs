@@ -256,6 +256,13 @@ public class Ax25LinkTests
     {
         await using var bench = new Ax25Bench();
         var callerSent = TraceSent(bench.Caller);
+
+        // The stack's acknowledgement timer for a link that is up is not the 30 s first-contact figure: the tool retunes it from
+        // what the modem measures (13.9 s here), and the burst that carries the DISC sets it again from that burst's own reply
+        // wait, as low as 10.7 s, 0.7 s longer than the grace. Only what falls inside the grace is this test's subject, so the
+        // timer is pinned at first contact, well outside it, and no retry can land inside however long a thread takes.
+        bench.Caller.Link.TuningOverride = state =>
+            (state is { } known ? LinkTuner.Compute(known) : new Tuning(1, LinkTuner.FirstContactT1)) with { T1V = LinkTuner.FirstContactT1 };
         await bench.StartAsync();
         using var answererStop = new CancellationTokenSource();
         using var callerStop = new CancellationTokenSource();
@@ -269,21 +276,22 @@ public class Ax25LinkTests
         DateTimeOffset stopped = bench.Clock.GetUtcNow();
         await callerStop.CancelAsync();
 
-        // The give-up is a line the call writes itself, and the bench stops moving the clock the moment it is there.
-        // Pumping until the call's task completed instead measured how long its last continuation waited for a
-        // thread: the bench advances the stack clock in every step, so a stalled continuation is many seconds of
-        // fake time (v0.112.0: 25.9 s against an 11 s bound, run 47856254070).
-        await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("No answer to the disconnect from M0XYZ-1; stopping"), "the call to give up");
+        // Move the fake clock over exactly the grace, once, and then wait on the call with the clock stopped. The give-up is a
+        // line the call writes after its continuation is resumed on a thread, and pumping until that line leaves the clock
+        // running while the continuation waits: a 400 ms hold of that continuation took the stack clock to 15.74 s, past the
+        // retuned timer, and the stack sent its DISC again (found 2, CI run 49155933311). The pump below stops looking only when
+        // the DISC's burst has gone, and the call armed its grace with the DISC, so one advance of the grace ends the wait.
+        await bench.PumpAsync(() => Count(callerSent, Ax25FrameType.Disc) >= 1, "the call's DISC to go");
+        bench.Clock.Advance(Ax25Link.DisconnectGrace);
         await Eventually.SignalAsync(calling, "the call to end");
 
         (await calling).Should().Be(1);
         bench.Caller.Link.Said.Should().Contain("No answer to the disconnect from M0XYZ-1; stopping");
 
-        // It waited out its grace, and it did so on its own: the stack's T1 is 30 s, so only the first DISC has gone
-        // when the grace ends and the stack's ten retries are still minutes away. No upper bound on the fake clock is
-        // asserted, because the bench advances it while the call's continuation waits for a thread.
+        // It waited out its grace, and it did so on its own: with the stack's T1 at 30 s only the first DISC has gone when the
+        // grace ends, and the stack's ten retries are still minutes away. Nothing here is timed on the real clock.
         (bench.Clock.GetUtcNow() - stopped).Should().BeGreaterThanOrEqualTo(Ax25Link.DisconnectGrace, "the grace, not the stack's ten retries");
-        Count(callerSent, Ax25FrameType.Disc).Should().Be(1, "the stack's own T1 had not run, so the call gave up on its grace");
+        Count(callerSent, Ax25FrameType.Disc).Should().Be(1, "the stack's own T1 is at first contact, so the call gave up on its grace");
         await answererStop.CancelAsync();
         await answering;
     }
