@@ -59,7 +59,7 @@ public sealed class OfdmFmLinkTuning : IDisposable
     }
 
     /// <summary>Raised when the tuning a link is using changes, with the link's local and remote <c>CALL-SSID</c> text and the window and timer now set. It is raised where the change was made, so a
-    /// handler is inside the host's lock when a link state caused the change, and must not call the host.</summary>
+    /// handler is inside the host's lock when a link state caused the change, and must not call the host. A change that a later write has already replaced before its line is raised is not announced.</summary>
     public event Action<string, string, Tuning>? Applied;
 
     /// <summary>For a test comparing a proposed tuning with this one; null uses <see cref="LinkTuner"/>. The tool's bench sets it through its own link; it never calls the host.</summary>
@@ -67,6 +67,10 @@ public sealed class OfdmFmLinkTuning : IDisposable
 
     /// <summary>For the bracket proof: do not let <see cref="LinkTuner"/> set T1V; the caller sets it from each burst's upper reply wait instead. The tool's bench sets it; it never calls the host.</summary>
     internal bool T1FromReplyWait { get; set; }
+
+    /// <summary>For the ordering proof: called outside <see cref="_timerGate"/> after a write that changed the tuning and before <see cref="Applied"/> is raised, so a test can hold a write between
+    /// the record and the line. The tool's bench sets it; it never calls the host.</summary>
+    internal Action<Tuning>? BetweenWriteAndApplied { get; set; }
 
     /// <summary>Links <paramref name="session"/> to its local and remote address, so link-state and burst reports reach it until <see cref="Detach"/>. The session is not tuned by this: call
     /// <see cref="Retune"/> after attaching. Takes the host's lock through no call of its own; it never calls the host. Throws <see cref="ObjectDisposedException"/> once the tuning is disposed.</summary>
@@ -97,7 +101,39 @@ public sealed class OfdmFmLinkTuning : IDisposable
     public void Retune(Ax25Session session)
     {
         ArgumentNullException.ThrowIfNull(session);
-        Apply(session, _latest.TryGetValue(LinkKey.Of(session).Remote, out LinkStateEvent known) ? known : null);
+        LinkKey key = LinkKey.Of(session);
+
+        // The state is read under the lock that serialises the apply, and written under that same lock only if it is still the newest. A state stored and applied while this one is computed makes the
+        // pass start again from the newer one, so whatever is applied last is the newest link state and an older K and T1 cannot go back over it (#1055). A pass repeats only when a link state arrived
+        // during the compute, and the compute is a few instructions, so a repeat is rare and the loop is not a wait.
+        Tuning tuning;
+        bool changed;
+        while (true)
+        {
+            LinkStateEvent? known;
+            lock (_timerGate)
+            {
+                known = Latest(key);
+            }
+
+            tuning = Compute(known);
+            lock (_timerGate)
+            {
+                if (!Nullable.Equals(Latest(key), known))
+                {
+                    continue;
+                }
+
+                (tuning, changed) = Write(session, key, tuning);
+                break;
+            }
+        }
+
+        if (changed)
+        {
+            BetweenWriteAndApplied?.Invoke(tuning);
+            RaiseApplied(session, key, tuning);
+        }
     }
 
     /// <summary>Sets the link's window and acknowledgement timer from <paramref name="state"/>, or to first contact when it is null. It writes the session's context and never calls the host; from the
@@ -105,31 +141,18 @@ public sealed class OfdmFmLinkTuning : IDisposable
     public void Apply(Ax25Session session, LinkStateEvent? state)
     {
         ArgumentNullException.ThrowIfNull(session);
-        Tuning tuning = TuningOverride?.Invoke(state)
-            ?? (state is { } known ? LinkTuner.Compute(known) : LinkTuner.Compute(new LinkView(false, null, null, 0, null)));
         LinkKey key = LinkKey.Of(session);
-        TimeSpan timer = tuning.T1V;
+        Tuning tuning = Compute(state);
+        bool changed;
         lock (_timerGate)
         {
-            // A link-state update must not shorten the timer for a burst that has just gone; the next burst's figure replaces it.
-            if (!T1FromReplyWait && TuningOverride is null && _perBurst.TryGetValue(key, out TimeSpan perBurst) && perBurst > timer)
-            {
-                timer = perBurst;
-            }
-
-            session.Context.K = tuning.K;
-            if (!T1FromReplyWait)
-            {
-                session.Context.T1V = timer;
-                session.Context.Srt = timer / 2;
-            }
+            (tuning, changed) = Write(session, key, tuning);
         }
 
-        var effective = new Tuning(tuning.K, timer);
-        if (!_applied.TryGetValue(key, out Tuning before) || before != effective)
+        if (changed)
         {
-            _applied[key] = effective;
-            Applied?.Invoke(session.Context.Local.ToString(), session.Context.Remote.ToString(), effective);
+            BetweenWriteAndApplied?.Invoke(tuning);
+            RaiseApplied(session, key, tuning);
         }
     }
 
@@ -171,6 +194,54 @@ public sealed class OfdmFmLinkTuning : IDisposable
         _disposed = true;
         _host.LinkState -= OnLinkState;
         _host.Transmitted -= OnTransmitted;
+    }
+
+    /// <summary>The newest link state stored for the peer, or null when nothing is known.</summary>
+    private LinkStateEvent? Latest(LinkKey key) => _latest.TryGetValue(key.Remote, out LinkStateEvent known) ? known : null;
+
+    /// <summary>The tuning for <paramref name="state"/>, from the tool's bench when it set one, otherwise from <see cref="LinkTuner"/>.</summary>
+    private Tuning Compute(LinkStateEvent? state) =>
+        TuningOverride?.Invoke(state)
+        ?? (state is { } known ? LinkTuner.Compute(known) : LinkTuner.Compute(new LinkView(false, null, null, 0, null)));
+
+    /// <summary>Writes the session's window and acknowledgement timer for <paramref name="tuning"/>, records it in <see cref="_applied"/> as the tuning now applied, and returns it with whether it
+    /// changed. The caller holds <see cref="_timerGate"/>, so the record always matches the write and a later write replaces it in order.</summary>
+    private (Tuning Applied, bool Changed) Write(Ax25Session session, LinkKey key, Tuning tuning)
+    {
+        TimeSpan timer = tuning.T1V;
+
+        // A link-state update must not shorten the timer for a burst that has just gone; the next burst's figure replaces it.
+        if (!T1FromReplyWait && TuningOverride is null && _perBurst.TryGetValue(key, out TimeSpan perBurst) && perBurst > timer)
+        {
+            timer = perBurst;
+        }
+
+        session.Context.K = tuning.K;
+        if (!T1FromReplyWait)
+        {
+            session.Context.T1V = timer;
+            session.Context.Srt = timer / 2;
+        }
+
+        var effective = new Tuning(tuning.K, timer);
+        bool changed = !_applied.TryGetValue(key, out Tuning before) || before != effective;
+        _applied[key] = effective;
+        return (effective, changed);
+    }
+
+    /// <summary>Raises <see cref="Applied"/> for a write that recorded a change, unless a later write has already replaced it. The record is checked under <see cref="_timerGate"/> and the line is
+    /// raised outside it, so a handler may call back into this tuning; <see cref="TuningFor"/> already reads that later write.</summary>
+    private void RaiseApplied(Ax25Session session, LinkKey key, Tuning effective)
+    {
+        lock (_timerGate)
+        {
+            if (!_applied.TryGetValue(key, out Tuning now) || now != effective)
+            {
+                return;
+            }
+        }
+
+        Applied?.Invoke(session.Context.Local.ToString(), session.Context.Remote.ToString(), effective);
     }
 
     private void ForgetBurst(LinkKey key)

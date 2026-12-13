@@ -206,8 +206,167 @@ public class OfdmFmLinkTuningTests
         }
     }
 
-    private static LinkStateEvent State(int burstRoom) =>
-        new(Peer, true, 3, 1200.0, 900.0, 200, default, 1.0, false, burstRoom, 0.9, 1.2, LinkPathState.Up);
+    [Fact]
+    public async Task A_retune_that_read_an_older_state_does_not_put_it_back_over_a_newer_one()
+    {
+        // #1055: Retune read _latest outside the lock that serialises the apply. A newer state stored and applied between that read and the lock was then overwritten by the older K and T1, and the
+        // link ran on the stale tuning until the next report. The retune is held after its read, by the tuning's own compute seam, while the newer state is stored and applied.
+        await using var rig = new StationRig();
+        rig.Host.SetIdentity("G4ABC");
+        using var tuning = new OfdmFmLinkTuning(rig.Host);
+
+        LinkStateEvent older = State(burstRoom: 1000, replyWaitUpper: 0.9);
+        LinkStateEvent newer = State(burstRoom: 3000, replyWaitUpper: 1.2);
+        LinkTuner.Compute(older).K.Should().Be(3);
+        LinkTuner.Compute(newer).K.Should().Be(10);
+        LinkTuner.Compute(older).T1V.Should().NotBe(LinkTuner.Compute(newer).T1V, "the two states differ in the timer as well as the window");
+
+        Ax25Session? session = null;
+        using var stop = new CancellationTokenSource();
+        await using var listener = new Ax25Listener(new SilentTransport(), new Ax25ListenerOptions
+        {
+            MyCall = Callsign.Parse("G4ABC"),
+            N2 = 1,
+            T1V = TimeSpan.FromMilliseconds(200),
+            PreConnectXidNegotiatesSrej = false,
+            ConfigureSession = built =>
+            {
+                session = built;
+                tuning.Attach(built);
+            },
+        }, rig.Clock);
+        await listener.StartAsync();
+        Task<Ax25Session> dial = listener.ConnectAsync(Callsign.Parse("M0XYZ-1"), Callsign.Parse("G4ABC-1"), extended: true, preConnectXidNegotiatesSrej: false, stop.Token);
+        session.Should().NotBeNull("the link was made and attached");
+
+        Raise(rig.Host, nameof(OfdmStation.LinkState), handler => rig.Host.LinkState += handler, older);
+        tuning.Retune(session!);
+        session!.Context.K.Should().Be(LinkTuner.Compute(older).K, "the link starts on the state the station last reported");
+
+        using var read = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        tuning.TuningOverride = state =>
+        {
+            if (state is { } seen && seen.BurstRoom == older.BurstRoom)
+            {
+                read.Set();
+                release.Wait();
+            }
+
+            return state is { } known ? LinkTuner.Compute(known) : LinkTuner.Compute(new LinkView(false, null, null, 0, null));
+        };
+
+        // A thread of its own, not the pool: on a busy build machine a pool task can sit unstarted for seconds.
+        var retune = new Thread(() => tuning.Retune(session!)) { IsBackground = true, Name = "held retune" };
+        retune.Start();
+        try
+        {
+            read.Wait(Eventually.HangGuard).Should().BeTrue("the retune to read the older state");
+
+            Raise(rig.Host, nameof(OfdmStation.LinkState), handler => rig.Host.LinkState += handler, newer);
+            session!.Context.K.Should().Be(LinkTuner.Compute(newer).K, "the newer state is applied while the retune is held");
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        retune.Join(Eventually.HangGuard).Should().BeTrue("the held retune to finish");
+
+        session!.Context.K.Should().Be(LinkTuner.Compute(newer).K, "the retune wrote the newest state, not the one it had read");
+        session.Context.T1V.Should().Be(LinkTuner.Compute(newer).T1V, "nor the older timer");
+        tuning.TuningFor("G4ABC-1", "M0XYZ-1").Should().Be(LinkTuner.Compute(newer));
+
+        await stop.CancelAsync();
+        try
+        {
+            await dial;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    [Fact]
+    public async Task A_retune_overtaken_by_a_newer_state_leaves_TuningFor_and_the_last_Applied_line_on_the_newer_one()
+    {
+        // #1055: the check and set of _applied ran outside the lock. After a retune wrote an older state and a newer one was applied and announced, the retune's late publish left TuningFor and the last
+        // Applied line on the older tuning. The record is now made under the same lock as the write, and Applied is raised outside it.
+        await using var rig = new StationRig();
+        rig.Host.SetIdentity("G4ABC");
+        using var tuning = new OfdmFmLinkTuning(rig.Host);
+        var announced = new List<Tuning>();
+        tuning.Applied += (_, _, applied) => { lock (announced) { announced.Add(applied); } };
+
+        LinkStateEvent older = State(burstRoom: 1000, replyWaitUpper: 0.9);
+        LinkStateEvent newer = State(burstRoom: 3000, replyWaitUpper: 1.2);
+        Tuning newerTuning = LinkTuner.Compute(newer);
+
+        // The station already knows the older state, and no link is attached yet, so nothing is applied from it: the held retune is the first write.
+        Raise(rig.Host, nameof(OfdmStation.LinkState), handler => rig.Host.LinkState += handler, older);
+
+        Ax25Session? session = null;
+        using var stop = new CancellationTokenSource();
+        await using var listener = new Ax25Listener(new SilentTransport(), new Ax25ListenerOptions
+        {
+            MyCall = Callsign.Parse("G4ABC"),
+            N2 = 1,
+            T1V = TimeSpan.FromMilliseconds(200),
+            PreConnectXidNegotiatesSrej = false,
+            ConfigureSession = built =>
+            {
+                session = built;
+                tuning.Attach(built);
+            },
+        }, rig.Clock);
+        await listener.StartAsync();
+        Task<Ax25Session> dial = listener.ConnectAsync(Callsign.Parse("M0XYZ-1"), Callsign.Parse("G4ABC-1"), extended: true, preConnectXidNegotiatesSrej: false, stop.Token);
+        session.Should().NotBeNull("the link was made and attached");
+
+        using var written = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        tuning.BetweenWriteAndApplied = applied =>
+        {
+            if (applied == LinkTuner.Compute(older))
+            {
+                written.Set();
+                release.Wait();
+            }
+        };
+
+        var retune = new Thread(() => tuning.Retune(session!)) { IsBackground = true, Name = "held retune" };
+        retune.Start();
+        try
+        {
+            written.Wait(Eventually.HangGuard).Should().BeTrue("the retune to write the older state");
+            Raise(rig.Host, nameof(OfdmStation.LinkState), handler => rig.Host.LinkState += handler, newer);
+            tuning.TuningFor("G4ABC-1", "M0XYZ-1").Should().Be(newerTuning, "the newer state is recorded while the retune is held");
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        retune.Join(Eventually.HangGuard).Should().BeTrue("the held retune to finish");
+
+        tuning.TuningFor("G4ABC-1", "M0XYZ-1").Should().Be(newerTuning, "the retune did not put the older tuning back in the record");
+        lock (announced)
+        {
+            announced[^1].Should().Be(newerTuning, "the last Applied line names the tuning the link is on");
+        }
+
+        await stop.CancelAsync();
+        try
+        {
+            await dial;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private static LinkStateEvent State(int burstRoom, double replyWaitUpper = 1.2) =>
+        new(Peer, true, 3, 1200.0, 900.0, 200, default, 1.0, false, burstRoom, 0.9, replyWaitUpper, LinkPathState.Up);
 
     private static void Raise<T>(OfdmFmStationHost host, string name, Action<Action<T>> subscribe, T value)
     {
