@@ -231,7 +231,7 @@ public class OfdmFmStationHostIdentTests
     [Fact]
     public async Task Morse_is_sent_at_most_once_per_its_interval_however_often_the_station_identifies()
     {
-        // The rule on the sample clock: an identification every ten seconds, and a Morse ceiling of thirty.
+        // The rule on the sample clock: an identification every ten seconds, and a Morse ceiling of fifteen.
         await using var rig = new StationRig(cold: true, identificationInterval: TimeSpan.FromSeconds(10), morseInterval: TimeSpan.FromSeconds(15));
         Identify(rig);
         rig.StartTransmitter();
@@ -239,20 +239,33 @@ public class OfdmFmStationHostIdentTests
         SendEveryone(rig, 1).Should().Be(SendResult.Accepted);
         await rig.PumpAsync(() => rig.Transmitted.Length >= 1 && rig.MorseSent.Length >= 1, "the first identification and its Morse");
         await rig.IdleAsync();
+
+        // The host records the Morse when it next applies its mailbox, which is a fed block, so the sample the interval runs
+        // from is anywhere between the Morse going out and this count. The second point below is inside the interval from the
+        // earliest it can be, and the third is sixteen seconds past the latest, which is this count. A fixed 40 s third point
+        // is only 26 s past this count, so whatever moves the count decides the third identification's Morse for the runner
+        // rather than for the rule.
+        long afterFirst = rig.Host.SampleCount;
         rig.MorseSent.Should().HaveCount(1);
 
-        // Twelve seconds later, a second identification: no Morse.
-        await rig.FeedToCountAsync((20L * Rate));
+        // Inside the interval, and past the identification interval: a second identification, no Morse.
+        await rig.FeedToCountAsync(20L * Rate);
         SendEveryone(rig, 2).Should().Be(SendResult.Accepted);
         await rig.PumpAsync(() => rig.Transmitted.Length >= 2, "the second datagram to go");
         await rig.IdleAsync();
+
+        // One block more, so any Morse the host has yet to note is applied before its absence is asserted.
+        await rig.FeedAsync(1);
         IdentificationKeyups(rig).Should().Be(2);
         rig.MorseSent.Should().HaveCount(1);
 
-        // Past fifteen seconds since the first Morse: the next identification carries one again.
-        await rig.FeedToCountAsync((40L * Rate));
+        // Past fifteen seconds since the first Morse for any count it was recorded at: the next identification carries one
+        // again, and the wait is that Morse's own event with blocks fed, not the rig going idle: the note is applied on a fed
+        // block, so an idle wait can read the count before the host has applied it.
+        await rig.FeedToCountAsync(Math.Max(afterFirst + (16L * Rate), 31L * Rate));
         SendEveryone(rig, 3).Should().Be(SendResult.Accepted);
         await rig.PumpAsync(() => rig.Transmitted.Length >= 3, "the third datagram");
+        await rig.PumpAsync(() => rig.MorseSent.Length >= 2, "the third identification's Morse");
         await rig.IdleAsync();
         rig.MorseSent.Should().HaveCount(2);
     }
