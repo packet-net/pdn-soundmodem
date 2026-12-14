@@ -313,11 +313,18 @@ internal sealed class Ax25Link : IAsyncDisposable
 
             if (await Task.WhenAny(closed.Task, stopped.Task).ConfigureAwait(false) != closed.Task)
             {
-                Disconnect();
-                if (!await WithinAsync(closed.Task, DisconnectGrace, atOnce).ConfigureAwait(false))
+                // The grace is armed before the DISC goes out, so anything that sees the DISC out (a test's trace, the log) knows the
+                // deadline it waits for is running. Armed after it, the DISC could be seen, and the stack's clock moved, before the
+                // delay existed, and then nothing moves it again and the call never gives up.
+                Task expired = ArmGrace(DisconnectGrace, atOnce, out CancellationTokenSource expiry);
+                using (expiry)
                 {
-                    Say($"No answer to the disconnect from {to}; stopping");
-                    return 1;
+                    Disconnect();
+                    if (!await WithinAsync(closed.Task, expired, expiry).ConfigureAwait(false))
+                    {
+                        Say($"No answer to the disconnect from {to}; stopping");
+                        return 1;
+                    }
                 }
             }
 
@@ -340,18 +347,23 @@ internal sealed class Ax25Link : IAsyncDisposable
         }
     }
 
-    /// <summary>True if <paramref name="task"/> completes within <paramref name="grace"/> on the stack's clock; false when the grace runs out or <paramref name="atOnce"/> is cancelled first.</summary>
-    private async Task<bool> WithinAsync(Task task, TimeSpan grace, CancellationToken atOnce)
+    /// <summary>The delay a call waiting for the answer to its DISC runs down: <paramref name="grace"/> on the stack's clock, ended at once by <paramref name="atOnce"/>. Armed before the DISC is posted, so a DISC on the wire means this is running.</summary>
+    private Task ArmGrace(TimeSpan grace, CancellationToken atOnce, out CancellationTokenSource expiry)
     {
-        using var expiry = CancellationTokenSource.CreateLinkedTokenSource(atOnce);
-        Task expired = Task.Delay(grace, _time, expiry.Token);
+        expiry = CancellationTokenSource.CreateLinkedTokenSource(atOnce);
+        return Task.Delay(grace, _time, expiry.Token);
+    }
+
+    /// <summary>True if <paramref name="task"/> completes before <paramref name="expiry"/>, false when the grace runs out or <paramref name="cancellation"/> is cancelled first; the expiry is cancelled either way.</summary>
+    private static async Task<bool> WithinAsync(Task task, Task expiry, CancellationTokenSource cancellation)
+    {
         try
         {
-            return await Task.WhenAny(task, expired).ConfigureAwait(false) == task;
+            return await Task.WhenAny(task, expiry).ConfigureAwait(false) == task;
         }
         finally
         {
-            await expiry.CancelAsync().ConfigureAwait(false);
+            await cancellation.CancelAsync().ConfigureAwait(false);
         }
     }
 

@@ -276,13 +276,23 @@ public class Ax25LinkTests
         DateTimeOffset stopped = bench.Clock.GetUtcNow();
         await callerStop.CancelAsync();
 
-        // Move the fake clock over exactly the grace, once, and then wait on the call with the clock stopped. The give-up is a
-        // line the call writes after its continuation is resumed on a thread, and pumping until that line leaves the clock
-        // running while the continuation waits: a 400 ms hold of that continuation took the stack clock to 15.74 s, past the
-        // retuned timer, and the stack sent its DISC again (found 2, CI run 49155933311). The pump below stops looking only when
-        // the DISC's burst has gone, and the call armed its grace with the DISC, so one advance of the grace ends the wait.
+        // The give-up is a line the call writes after its continuation is resumed on a thread, and pumping until that line
+        // leaves the clock running while the continuation waits: a 400 ms hold of that continuation took the stack clock to
+        // 15.74 s, past the retuned timer, and the stack sent its DISC again (found 2, CI run 49155933311). So the clock moves
+        // here, by the test, and the call is then waited for with it stopped.
         await bench.PumpAsync(() => Count(callerSent, Ax25FrameType.Disc) >= 1, "the call's DISC to go");
-        bench.Clock.Advance(Ax25Link.DisconnectGrace);
+        DateTimeOffset discGone = bench.Clock.GetUtcNow();
+        TimeSpan step = TimeSpan.FromMilliseconds(20);
+
+        // Short of the grace the call has not given up. The deadline is armed before the DISC goes out, so it is at least the
+        // grace after the stop and this advance cannot have reached it: a grace of nothing would have returned here, and fail.
+        bench.Clock.Advance((stopped + Ax25Link.DisconnectGrace - step) - discGone);
+        bench.Caller.Link.Said.Should().NotContain("No answer to the disconnect from M0XYZ-1; stopping", "the grace has not run out");
+        calling.IsCompleted.Should().BeFalse("the grace has not run out");
+
+        // The rest of the grace, from the moment the DISC had gone: the deadline was armed no later than that, so it has now
+        // run out, and the call's own line is the signal that it did.
+        bench.Clock.Advance((discGone + Ax25Link.DisconnectGrace + step) - bench.Clock.GetUtcNow());
         await Eventually.SignalAsync(calling, "the call to end");
 
         (await calling).Should().Be(1);
