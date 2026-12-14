@@ -732,6 +732,11 @@ public sealed class OfdmFmStationHost : IDisposable
         float[] tone = _morse;
         string text = _morseText;
         int onAir = 0;
+
+        // Owed from here, before the channel can see the keyup, as Enqueue does for a data burst: the continuation below runs on the thread pool after the keyup has ended, and until it
+        // has run the channel is idle with nothing queued, so counting from inside it would leave a window where nothing says the end signal is still to come. Every path out of the
+        // continuation releases it once: Post when the Morse went on air, the plain decrement when it never did (rejected, withdrawn, or faulted before keying).
+        Interlocked.Increment(ref _signalsOwed);
         Task sent = _channel.EnqueueTransmit(
             txDelay => RenderMorse(tone, txDelay),
             rejected: _ => Volatile.Write(ref _morsePending, 0),
@@ -747,10 +752,11 @@ public sealed class OfdmFmStationHost : IDisposable
                 if (Volatile.Read(ref onAir) == 0)
                 {
                     Volatile.Write(ref _morsePending, 0);
+                    Interlocked.Decrement(ref _signalsOwed);
+                    SignalPosted?.Invoke();
                     return;
                 }
 
-                Interlocked.Increment(ref _signalsOwed);
                 Post(new Signal(SignalKind.MorseFinished, 0, text));
             },
             CancellationToken.None,

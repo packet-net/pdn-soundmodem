@@ -492,6 +492,28 @@ internal sealed class StationRig : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Feeds quiet blocks while nothing is queued or keyed, until <paramref name="until"/> completes, and does not wait for the host's owed signals as <see cref="IdleAsync"/> does. For a test that holds
+    /// a signal back on purpose. A keyup in progress is waited out by the channel's own end-of-keyup signal.
+    /// </summary>
+    public async Task FeedUntilAsync(Task until, string because)
+    {
+        const int GiveUpBlocks = 10 * 60 * 50;
+        for (int i = 0; i < GiveUpBlocks && !until.IsCompleted; i++)
+        {
+            Task changed = Changed();
+            if (Channel.TransmitQueued || Channel.ChannelBusy)
+            {
+                await Eventually.SignalAsync(Task.WhenAny(changed, until), because);
+                continue;
+            }
+
+            Channel.ProcessReceive(Quiet);
+        }
+
+        await Eventually.SignalAsync(until, because);
+    }
+
     /// <summary>Feeds quiet blocks, waiting out any keyup in between, until the station's own count reaches <paramref name="count"/>. It ends because every block moves the count; no outcome depends on how long it took.</summary>
     public async Task FeedToCountAsync(long count)
     {

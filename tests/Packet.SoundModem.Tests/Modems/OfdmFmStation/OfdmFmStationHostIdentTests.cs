@@ -242,9 +242,7 @@ public class OfdmFmStationHostIdentTests
 
         // The host records the Morse when it next applies its mailbox, which is a fed block, so the sample the interval runs
         // from is anywhere between the Morse going out and this count. The second point below is inside the interval from the
-        // earliest it can be, and the third is sixteen seconds past the latest, which is this count. A fixed 40 s third point
-        // is only 26 s past this count, so whatever moves the count decides the third identification's Morse for the runner
-        // rather than for the rule.
+        // earliest it can be, and the third is sixteen seconds past the latest, which is this count.
         long afterFirst = rig.Host.SampleCount;
         rig.MorseSent.Should().HaveCount(1);
 
@@ -254,20 +252,85 @@ public class OfdmFmStationHostIdentTests
         await rig.PumpAsync(() => rig.Transmitted.Length >= 2, "the second datagram to go");
         await rig.IdleAsync();
 
-        // One block more, so any Morse the host has yet to note is applied before its absence is asserted.
-        await rig.FeedAsync(1);
         IdentificationKeyups(rig).Should().Be(2);
         rig.MorseSent.Should().HaveCount(1);
 
         // Past fifteen seconds since the first Morse for any count it was recorded at: the next identification carries one
-        // again, and the wait is that Morse's own event with blocks fed, not the rig going idle: the note is applied on a fed
-        // block, so an idle wait can read the count before the host has applied it.
+        // again. The wait is that Morse's own event with blocks fed: the note is applied on a fed block, so it is not there
+        // the moment the rig goes idle.
         await rig.FeedToCountAsync(Math.Max(afterFirst + (16L * Rate), 31L * Rate));
         SendEveryone(rig, 3).Should().Be(SendResult.Accepted);
         await rig.PumpAsync(() => rig.Transmitted.Length >= 3, "the third datagram");
         await rig.PumpAsync(() => rig.MorseSent.Length >= 2, "the third identification's Morse");
         await rig.IdleAsync();
         rig.MorseSent.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task A_morse_whose_end_signal_has_not_posted_is_owed_so_the_rig_is_not_idle()
+    {
+        // The channel's completion for the Morse reaches the host through a continuation on the signal scheduler. Held here, so the window is as wide as the test
+        // wants it: the keyup is over, the channel is idle with nothing queued, and the host must still say a signal is owed.
+        var gate = new HoldingScheduler(holdOrdinal: 2);
+        await using var rig = new StationRig(cold: true, signalScheduler: gate);
+        int keyupsEnded = 0;
+        var secondKeyupEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Channel.KeyupEnded += () =>
+        {
+            if (Interlocked.Increment(ref keyupsEnded) == 2)
+            {
+                secondKeyupEnded.TrySetResult();
+            }
+        };
+        Identify(rig);
+        rig.StartTransmitter();
+        SendEveryone(rig, 1).Should().Be(SendResult.Accepted);
+
+        // Continuations are, in order: the identification burst, the Morse (held), then the datagram. Blocks are fed until the Morse's is held; the rig is not waited for, as it is owed a signal.
+        await rig.FeedUntilAsync(gate.Held, "the Morse's completion to reach the signal scheduler");
+        await Eventually.SignalAsync(secondKeyupEnded.Task, "the Morse's keyup to end");
+
+        rig.Channel.TransmitQueued.Should().BeFalse();
+        rig.Channel.ChannelBusy.Should().BeFalse();
+        rig.Host.SignalsOwed.Should().BeTrue("the Morse's end signal has not been posted");
+        Task idleNow = rig.IdleAsync();
+        idleNow.IsCompleted.Should().BeFalse("the rig is not at rest while the Morse's end signal is owed");
+
+        gate.Release();
+        await Eventually.SignalAsync(idleNow, "the rig to be at rest once the signal posts");
+        rig.Host.SignalsOwed.Should().BeFalse();
+    }
+
+    /// <summary>Runs every task at once, except the one queued at a chosen ordinal, which waits for <see cref="Release"/>.</summary>
+    private sealed class HoldingScheduler(int holdOrdinal) : TaskScheduler
+    {
+        private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private Task? _task;
+        private int _queued;
+
+        public Task Held => _held.Task;
+
+        public void Release()
+        {
+            Task task = _task ?? throw new InvalidOperationException("nothing is held");
+            ThreadPool.UnsafeQueueUserWorkItem(_ => TryExecuteTask(task), null);
+        }
+
+        protected override void QueueTask(Task task)
+        {
+            if (Interlocked.Increment(ref _queued) == holdOrdinal)
+            {
+                _task = task;
+                _held.TrySetResult();
+                return;
+            }
+
+            ThreadPool.UnsafeQueueUserWorkItem(_ => TryExecuteTask(task), null);
+        }
+
+        protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
+
+        protected override IEnumerable<Task> GetScheduledTasks() => [];
     }
 
     [Fact]
