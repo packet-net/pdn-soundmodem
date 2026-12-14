@@ -543,7 +543,7 @@ public sealed class OfdmFmStationHost : IDisposable
     /// </summary>
     internal bool SignalsOwed => Volatile.Read(ref _signalsOwed) > 0;
 
-    /// <summary>Raised, on whatever thread posted it, after a transmission's end signal has been posted. For the same tests as <see cref="SignalsOwed"/>.</summary>
+    /// <summary>Raised, on whatever thread ran it, once a transmission's end signal has been dealt with: posted to the host, or, for a Morse that never went on air, simply released. For the same tests as <see cref="SignalsOwed"/>.</summary>
     internal event Action? SignalPosted;
 
     /// <summary>For a test: takes a request as if the station had raised it, and says what the host would key for it (the key-up delay as silence, the samples, and the Morse for an identification), without keying anything.</summary>
@@ -732,6 +732,11 @@ public sealed class OfdmFmStationHost : IDisposable
         float[] tone = _morse;
         string text = _morseText;
         int onAir = 0;
+
+        // Owed from here, before the channel can see the keyup, as Enqueue does for a data burst: the continuation below runs on the thread pool after the keyup has ended, and until it
+        // has run the channel is idle with nothing queued, so counting from inside it would leave a window where nothing says the end signal is still to come. Every path out of the
+        // continuation releases it once: Post when the Morse went on air, the plain decrement when it never did (rejected, withdrawn, or faulted before keying).
+        Interlocked.Increment(ref _signalsOwed);
         Task sent = _channel.EnqueueTransmit(
             txDelay => RenderMorse(tone, txDelay),
             rejected: _ => Volatile.Write(ref _morsePending, 0),
@@ -747,10 +752,11 @@ public sealed class OfdmFmStationHost : IDisposable
                 if (Volatile.Read(ref onAir) == 0)
                 {
                     Volatile.Write(ref _morsePending, 0);
+                    Interlocked.Decrement(ref _signalsOwed);
+                    SignalPosted?.Invoke();
                     return;
                 }
 
-                Interlocked.Increment(ref _signalsOwed);
                 Post(new Signal(SignalKind.MorseFinished, 0, text));
             },
             CancellationToken.None,
