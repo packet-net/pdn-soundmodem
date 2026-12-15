@@ -889,6 +889,7 @@ Rules and refusals:
 | `chunkMinutes` | int | `15` | Audio minutes per WAV chunk. |
 
 - Present means on: the unedited receive audio at the DSP rate, continuously. The default budget holds about two days at 12 kHz.
+- A block skipped while the station transmits is written as that many zero samples, so the WAV keeps one continuous sample clock and sample positions match what an OFDM-FM station received. An OFDM-FM channel records at 48000 Hz.
 - Refused when the directory cannot be opened: `cannot open the raw-capture directory at <path> ... Make "rawCapture"."path" writable by the service, or remove the "rawCapture" section.`
 
 ## `deadFeed`
