@@ -406,6 +406,12 @@ public class UplinkTests
             await first.SendAudioAsync(transmitted: false);
         }
 
+        // A frame sent behind the audio is held until the receive loop has consumed all the audio
+        // that arrived before it (RelayStation.PushFrame), so seeing it logged proves the first
+        // connection's whole half second is in the channel before the disconnect flushes the
+        // jitter buffer.
+        await first.SendFrameAsync(Ax25.Ui("M0LTE", "GB7RDG-2", "behind the first audio"));
+
         int beforeTheGap = sentBlocks * first.BlockSamples;
         // Every whole tenth of a second the first connection sent is in the stream; the rest of it is
         // the partial block the gap flushes, which is what this test is about.
@@ -416,6 +422,9 @@ public class UplinkTests
         // Leaving by the close handshake, behind all the audio, so that the gap this test is about
         // comes after every block the first connection sent: dropping the socket instead lost
         // whatever had not been read yet, which polling for a few milliseconds used to hide.
+        await h.WhenRowsAsync(
+            () => Task.FromResult(h.LoggedFrames() == 1),
+            "the frame behind the first audio to be logged once all of that audio has been read");
         await first.LeaveAsync();
         await first.DisposeAsync();
         await h.WhenRowsAsync(async () => !(await h.RowAsync(Slug)).GetProperty("offered").GetBoolean(), "the station to stop being offered");
