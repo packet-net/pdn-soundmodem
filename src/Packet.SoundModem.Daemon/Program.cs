@@ -1710,6 +1710,7 @@ if (rawCaptureConfig is not null)
 
     rawCapture.Failed = Console.Error.WriteLine;
     channel.AddReceiveTap(rawCapture.Process);
+    channel.KeyedReceiveBlock += rawCapture.ProcessKeyed;
     Console.WriteLine(
         $"raw capture: {rawCaptureConfig.Path}, {rawCaptureConfig.ChunkMinutes} min chunks at "
         + $"{DspRate} Hz, budget {rawCaptureConfig.MaxBytes / (1024.0 * 1024 * 1024):F1} GB "

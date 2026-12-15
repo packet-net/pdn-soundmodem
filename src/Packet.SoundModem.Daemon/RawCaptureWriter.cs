@@ -14,12 +14,14 @@ namespace Packet.SoundModem.Daemon;
 /// </summary>
 /// <remarks>
 /// <para>Fed from a <see cref="Channel.SoundModemChannel.AddReceiveTap"/>, so it sees exactly
-/// the samples the modems see, at the channel DSP rate, and stops while the station
-/// transmits (its own transmissions are not receive evidence). Chunks are named
-/// <c>raw-&lt;UTC&gt;.wav</c> from the wall clock at the moment the chunk opens, which is what
-/// lets a frame-log row be traced to the audio that carried it.</para>
+/// the samples the modems see, at the channel DSP rate, and from the channel's
+/// <see cref="Channel.SoundModemChannel.KeyedReceiveBlock"/> event, so blocks the station
+/// skipped while transmitting are recorded as silence of their true length: the WAV stays on
+/// one continuous sample clock and sample positions line up with what an OFDM-FM station was
+/// given. Chunks are named <c>raw-&lt;UTC&gt;.wav</c> from the wall clock at the moment the chunk
+/// opens, which is what lets a frame-log row be traced to the audio that carried it.</para>
 /// <para>Writes happen synchronously on the audio thread through a large
-/// <see cref="FileStream"/> buffer - at 12-24 kHz mono that is one flush every few tens of
+/// <see cref="FileStream"/> buffer - at 12-48 kHz mono that is one flush every few tens of
 /// seconds against a local disk, absorbed by the audio input's own buffering. The RIFF sizes
 /// are re-patched every few seconds of audio, so a crash or power cut leaves every chunk
 /// readable to within seconds of the end. A disk failure disables the writer with one journal
@@ -83,11 +85,7 @@ public sealed class RawCaptureWriter : IDisposable
         {
             while (!samples.IsEmpty)
             {
-                if (_chunk is null || _chunkSampleCount >= _chunkSamples)
-                {
-                    Roll();
-                }
-
+                EnsureChunk();
                 int take = Math.Min(samples.Length, _blockBuffer.Length / 2);
                 for (int i = 0; i < take; i++)
                 {
@@ -96,17 +94,8 @@ public sealed class RawCaptureWriter : IDisposable
                         _blockBuffer.AsSpan(i * 2), (short)(clamped * short.MaxValue));
                 }
 
-                _chunk!.Write(_blockBuffer, 0, take * 2);
-                _chunkSampleCount += take;
-                _samplesSincePatch += take;
+                WriteBlock(take);
                 samples = samples[take..];
-
-                if (_samplesSincePatch >= _patchSamples)
-                {
-                    PatchSizes();
-                    _chunk.Flush();
-                    _samplesSincePatch = 0;
-                }
             }
         }
         catch (IOException e)
@@ -116,6 +105,61 @@ public sealed class RawCaptureWriter : IDisposable
         catch (UnauthorizedAccessException e)
         {
             Fail(e);
+        }
+    }
+
+    /// <summary>
+    /// Appends a block the channel skipped while transmitting as that many zero samples. Wire
+    /// as <see cref="Channel.SoundModemChannel.KeyedReceiveBlock"/>, whose count is at the
+    /// channel's DSP rate, so a keyup of any length leaves the capture on the station's clock.
+    /// Allocates nothing: the block buffer is cleared and reused.
+    /// </summary>
+    public void ProcessKeyed(int samples)
+    {
+        if (_failed || samples <= 0)
+        {
+            return;
+        }
+
+        try
+        {
+            while (samples > 0)
+            {
+                EnsureChunk();
+                int take = Math.Min(samples, _blockBuffer.Length / 2);
+                _blockBuffer.AsSpan(0, take * 2).Clear();
+                WriteBlock(take);
+                samples -= take;
+            }
+        }
+        catch (IOException e)
+        {
+            Fail(e);
+        }
+        catch (UnauthorizedAccessException e)
+        {
+            Fail(e);
+        }
+    }
+
+    private void EnsureChunk()
+    {
+        if (_chunk is null || _chunkSampleCount >= _chunkSamples)
+        {
+            Roll();
+        }
+    }
+
+    private void WriteBlock(int take)
+    {
+        _chunk!.Write(_blockBuffer, 0, take * 2);
+        _chunkSampleCount += take;
+        _samplesSincePatch += take;
+        if (_samplesSincePatch >= _patchSamples)
+        {
+            PatchSizes();
+            _chunk.Flush();
+            _samplesSincePatch = 0;
         }
     }
 
