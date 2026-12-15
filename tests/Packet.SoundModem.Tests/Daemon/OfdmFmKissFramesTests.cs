@@ -101,9 +101,9 @@ public class OfdmFmKissFramesTests
         b.Air.Radiated = chunk => a.Channel.ProcessReceive(chunk);
         var journal = new StationJournal("", _ => { }, _ => { });
         var config = new ModemConfig { SubChannel = 0, Mode = "ofdm-fm" };
-        using var serviceA = new OfdmFmStationService(a.Channel, config, journal, null, a.Host);
-        using var serviceB = new OfdmFmStationService(b.Channel, config, journal, null, b.Host);
-        using var serviceC = new OfdmFmStationService(c.Channel, config, journal, null, c.Host);
+        using var serviceA = new OfdmFmStationService(a.Channel, config, journal, null, a.Host, time: a.Clock);
+        using var serviceB = new OfdmFmStationService(b.Channel, config, journal, null, b.Host, time: b.Clock);
+        using var serviceC = new OfdmFmStationService(c.Channel, config, journal, null, c.Host, time: c.Clock);
         a.StartTransmitter();
         b.StartTransmitter();
         await using var aServer = new KissTcpServer(a.Channel, port: 0, subChannel: 0, time: a.Clock);
@@ -226,7 +226,7 @@ public class OfdmFmKissFramesTests
         // The four KISS timing commands.
         await aClient.SendAsync(new KissFrame(0, KissCommand.TxDelay, [20]));
         await aClient.SendAsync(new KissFrame(0, KissCommand.Persistence, [40]));
-        await aClient.SendAsync(new KissFrame(0, KissCommand.SlotTime, [10]));
+        await aClient.SendAsync(new KissFrame(0, KissCommand.SlotTime, [25]));
         await aClient.SendAsync(new KissFrame(0, KissCommand.TxTail, [5]));
         await aClient.FenceAsync();
 
@@ -381,6 +381,9 @@ public class OfdmFmKissFramesTests
         return new AcceptedDatagram(to, from, protocol, expedited ? SendPriority.Expedited : SendPriority.Ordinary, tag);
     }
 
+    // Reads M0LTE.OfdmFm's Station internals (_queueList, _burst and the queue and entry fields). A missing field throws, so a library
+    // rename fails this test loudly instead of letting FindPending return null and an assertion pass without checking anything.
     private static object? ReadField(object target, string name) =>
-        target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(target);
+        (target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            ?? throw new MissingFieldException(target.GetType().FullName, name)).GetValue(target);
 }
