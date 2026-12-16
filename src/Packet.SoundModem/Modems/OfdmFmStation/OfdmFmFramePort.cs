@@ -16,7 +16,7 @@ namespace Packet.SoundModem.Modems.OfdmFmStation;
 /// </summary>
 /// <remarks>
 /// <para><b>Sending.</b> The reserved identity frame (<see cref="Ax25Header.IdentityDestination"/>) is consumed here and never reaches the shared port. Every other frame is handed to the shared
-/// port: the link addresses come from its header through <see cref="Ax25Header"/> (the packet.net library reads the frame; nothing here looks inside it): the datagram goes to the next hop,
+/// port: the link addresses come from its header through <see cref="Packet.Ax25.OfdmFm.Ax25Hops"/> (the packet.net library reads the frame; nothing here looks inside it): the datagram goes to the next hop,
 /// as the station the frame is being transmitted as; a UI frame with no digipeater still to repeat it goes to everyone. Spelled as ASCII <c>CALL-SSID</c>, upper case, SSID 0 bare. An acknowledgement
 /// or response (RR, RNR, REJ, SREJ, UA, DM) is expedited, the rest ordinary, except that one is sent as ordinary while an ordinary frame to the same station is still waiting: the link needs its frames in order. No report is asked for: AX.25 acknowledges for itself. One tag per frame, from a counter; the task completes when the host raises
 /// <see cref="OfdmFmStationHost.Transmitted"/> for it and faults when it raises <see cref="OfdmFmStationHost.Dropped"/>. A frame the station refuses, or whose header does not read, faults the task and sends nothing.</para>
@@ -65,10 +65,21 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
         ArgumentNullException.ThrowIfNull(channel);
         ArgumentNullException.ThrowIfNull(host);
         var port = new OfdmFmFramePort(host, channel, subChannel);
-        channel.AddPort(subChannel, port);
+
+        // The shared port exists before the port is published on the channel, so a KISS client or the status page never finds it half made.
         port._shared = SharedFramePort.Attach(host);
         port._shared.FrameReceived += port._onFrameReceived;
         port._shared.NonAx25Counted += port.OnSharedNonAx25Counted;
+        try
+        {
+            channel.AddPort(subChannel, port);
+        }
+        catch
+        {
+            port._shared.Dispose();
+            throw;
+        }
+
         port._delivery.Start();
         return port;
     }
