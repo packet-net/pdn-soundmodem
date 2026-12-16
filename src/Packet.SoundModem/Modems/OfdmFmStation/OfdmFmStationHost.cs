@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
 using M0LTE.OfdmFm;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.CarrierSense;
@@ -178,6 +179,8 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     private readonly TaskScheduler _signalScheduler;
     private int _signalsOwed;
     private readonly Dictionary<long, Outstanding> _requests = [];
+    // Accepted datagrams the station has not yet reported as Transmitted or Dropped, counted per tag; several datagrams may share one.
+    private readonly Dictionary<HostTag, int> _outstanding = [];
     private Action<TraceEvent>? _trace;
     private bool? _indicated;
     private bool _noticed;
@@ -286,9 +289,17 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
 
         _station.TransmitRequest += OnTransmitRequest;
         _station.WithdrawRequest += OnWithdrawRequest;
-        _station.Transmitted += e => { if (!_disposed) { Transmitted?.Invoke(e); } };
+        _station.Transmitted += e =>
+        {
+            NoteOutcome(e.Tag);
+            if (!_disposed)
+            {
+                Transmitted?.Invoke(e);
+            }
+        };
         _station.Dropped += e =>
         {
+            NoteOutcome(e.Tag);
             if (_closing)
             {
                 Dropped?.Invoke(new DroppedEvent(e.Tag, DropReason.LinkClosed));
@@ -536,7 +547,28 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     {
         lock (_gate)
         {
-            return _station.Send(datagram, to, from, protocol, tag, reportWanted, priority, format);
+            SendResult result = _station.Send(datagram, to, from, protocol, tag, reportWanted, priority, format);
+            if (result == SendResult.Accepted)
+            {
+                _outstanding[tag] = _outstanding.TryGetValue(tag, out int count) ? count + 1 : 1;
+            }
+
+            return result;
+        }
+    }
+
+    private void NoteOutcome(HostTag tag)
+    {
+        if (_outstanding.TryGetValue(tag, out int count))
+        {
+            if (count == 1)
+            {
+                _outstanding.Remove(tag);
+            }
+            else
+            {
+                _outstanding[tag] = count - 1;
+            }
         }
     }
 
@@ -668,12 +700,13 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     }
 
     /// <summary>
-    /// Drops every datagram still queued in the station with <see cref="DropReason.LinkClosed"/>, stops listening and ends the decode workers, waiting for each to finish the job it is on.
+    /// Drops every accepted datagram the station has not yet reported with <see cref="DropReason.LinkClosed"/>, stops listening and ends the decode workers, waiting for each to finish the job it is on.
     /// Safe to call twice. No event is raised once it has returned.
     /// </summary>
     public void Dispose()
     {
         CancellationTokenSource[] handedOver;
+        ExceptionDispatchInfo? fault = null;
         lock (_gate)
         {
             if (_disposed)
@@ -682,36 +715,80 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
             }
 
             _disposed = true;
-            IReadOnlyList<LinkStateEvent>? links = null;
             try
             {
-                links = _station.Snapshot();
-            }
-            catch (InvalidOperationException)
-            {
-                // Called from inside a station handler, where the station refuses calls; its queues cannot be reached from here.
-            }
-
-            if (links is not null)
-            {
-                _closing = true;
+                IReadOnlyList<LinkStateEvent>? links = null;
                 try
                 {
-                    foreach (LinkStateEvent link in links)
-                    {
-                        _station.Cancel(link.Address);
-                    }
-
-                    _station.Cancel(LinkAddress.Everyone);
+                    links = _station.Snapshot();
                 }
-                finally
+                catch (InvalidOperationException)
                 {
-                    _closing = false;
+                    // Called from inside a station handler, where the station refuses calls; its queues cannot be reached from here.
+                }
+                catch (Exception failure)
+                {
+                    fault ??= ExceptionDispatchInfo.Capture(failure);
+                }
+
+                if (links is not null)
+                {
+                    _closing = true;
+                    try
+                    {
+                        foreach (LinkStateEvent link in links)
+                        {
+                            try
+                            {
+                                _station.Cancel(link.Address);
+                            }
+                            catch (Exception failure)
+                            {
+                                fault ??= ExceptionDispatchInfo.Capture(failure);
+                            }
+                        }
+
+                        try
+                        {
+                            _station.Cancel(LinkAddress.Everyone);
+                        }
+                        catch (Exception failure)
+                        {
+                            fault ??= ExceptionDispatchInfo.Capture(failure);
+                        }
+                    }
+                    finally
+                    {
+                        _closing = false;
+                    }
+                }
+
+                // Cancel does not recall a datagram already in a built burst (handed to audio, on air, or taken back and waiting to be handed over again) and, from inside a handler, cannot run at all.
+                // Everything the station has not reported is still in _outstanding, so each tag gets its one LinkClosed drop here; a tag the Cancel loop dropped was removed by the Dropped handler before its
+                // subscriber ran. A throwing subscriber must not leave the rest of Dispose undone: the first fault is rethrown after the teardown below.
+                KeyValuePair<HostTag, int>[] outstanding = [.. _outstanding];
+                _outstanding.Clear();
+                foreach ((HostTag tag, int count) in outstanding)
+                {
+                    for (int n = 0; n < count; n++)
+                    {
+                        try
+                        {
+                            Dropped?.Invoke(new DroppedEvent(tag, DropReason.LinkClosed));
+                        }
+                        catch (Exception failure)
+                        {
+                            fault ??= ExceptionDispatchInfo.Capture(failure);
+                        }
+                    }
                 }
             }
-
-            _stopping = true;
-            handedOver = [.. _requests.Values.Select(r => r.Cancellation).OfType<CancellationTokenSource>()];
+            finally
+            {
+                _outstanding.Clear();
+                _stopping = true;
+                handedOver = [.. _requests.Values.Select(r => r.Cancellation).OfType<CancellationTokenSource>()];
+            }
         }
 
         // A request still waiting in the channel must not key the radio after its host has gone. One the transmitter has taken goes on regardless.
@@ -736,6 +813,8 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
                 worker.Join();
             }
         }
+
+        fault?.Throw();
     }
 
     private void OnModemSent(ModemSentEvent e)

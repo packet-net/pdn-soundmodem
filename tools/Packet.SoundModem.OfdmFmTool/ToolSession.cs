@@ -398,6 +398,7 @@ internal sealed class ToolSession : IAsyncDisposable
     private static string DropText(DropReason reason) => reason switch
     {
         DropReason.Cancelled => "cancelled",
+        DropReason.LinkClosed => "link closed",
         DropReason.Expired => "waited too long",
         _ => "no longer fits one burst at the new rate",
     };
