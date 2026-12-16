@@ -295,7 +295,13 @@ public sealed class SdrConnectIqSourceTests : IDisposable
         int setsBefore = fake.Sets("device_center_frequency").Count();
 
         await fake.ChangeAsync("device_center_frequency", "14100000");
-        await fake.WaitForAsync(f => f.Sets("device_center_frequency").Count() > setsBefore, "the LO put back");
+
+        // The fake records a received set before its handler applies it, so waiting for the set
+        // to be counted can return while the property still holds the other client's value.
+        await fake.WaitForAsync(
+            f => f.Sets("device_center_frequency").Count() > setsBefore
+                && f.Value("device_center_frequency") == "7075000",
+            "the LO put back");
         await fake.SendIqAsync(Ramp(100));
         ReadPairs(source, 100);
 
