@@ -13,6 +13,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Using Include="Packet.ModemHost" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="System.IO.Ports" />
     <!-- FlexRadio 6000-series client, lifted out of this repo into its own package. -->
     <!-- Build against a local M0LTE.Flex checkout with

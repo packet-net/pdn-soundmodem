@@ -12,6 +12,7 @@ using Packet.SoundModem.Channel;
 using Packet.SoundModem.Daemon;
 using Packet.SoundModem.Modems;
 using Packet.SoundModem.Tests.Daemon;
+using SendResult = M0LTE.S5066.Client.SendResult;
 
 namespace Packet.SoundModem.Tests.S5066;
 

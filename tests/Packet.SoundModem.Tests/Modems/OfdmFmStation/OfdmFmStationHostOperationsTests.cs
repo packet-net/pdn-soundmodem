@@ -122,7 +122,7 @@ public class OfdmFmStationHostOperationsTests
         OfdmFmStationHost host = rig.Host;
         LinkAddress address = Peer;
 
-        Raise(host, nameof(OfdmStation.Received), e => host.Received += e, new ReceivedEvent(new byte[] { 1, 2, 3 }, 0xA1B2C3, 7, Addressing.ToEveryone, null, 12.5));
+        Raise(host, nameof(OfdmStation.Received), e => host.Received += e, new ReceivedEvent(new byte[] { 1, 2, 3 }, LinkAddress.FromKey(0xA1B2C3u), 7, Addressing.ToEveryone, null, 12.5));
         Raise(host, nameof(OfdmStation.Receiving), e => host.Receiving += e, new ReceivingEvent(address, 12.5));
         Raise(host, nameof(OfdmStation.BurstFinished), e => host.BurstFinished += e, new BurstFinishedEvent(address, true));
         Raise(host, nameof(OfdmStation.LinkState), e => host.LinkState += e, new LinkStateEvent(address, true, 3, 1200.0, 900.0, 200, default, 4.5, false, 0, null, null, null));

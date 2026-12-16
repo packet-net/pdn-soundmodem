@@ -177,7 +177,7 @@ public class OfdmFmDaemonTests : IDisposable
         using var service = new OfdmFmStationService(
             channel, config, journal, page: null, options: new() { RunJobsInline = true });
 
-        service.SetIdentity("M0LTE").Should().Be(M0LTE.OfdmFm.IdentityResult.Accepted);
+        service.SetIdentity("M0LTE").Should().Be(Packet.ModemHost.IdentityResult.Accepted);
         service.Callsign.Should().Be("M0LTE");
 
         OfdmFmFramePort.Plan(FramePortFrames.Rr("M0LTE", "G4ABC"))
@@ -299,8 +299,8 @@ public class OfdmFmDaemonTests : IDisposable
         b.Air.Timeline = timeline;
         a.Air.Radiated = chunk => b.Channel.ProcessReceive(chunk);
         b.Air.Radiated = chunk => a.Channel.ProcessReceive(chunk);
-        a.Host.SetIdentity("G4ABC").Should().Be(M0LTE.OfdmFm.IdentityResult.Accepted);
-        b.Host.SetIdentity("M0XYZ").Should().Be(M0LTE.OfdmFm.IdentityResult.Accepted);
+        a.Host.SetIdentity("G4ABC").Should().Be(Packet.ModemHost.IdentityResult.Accepted);
+        b.Host.SetIdentity("M0XYZ").Should().Be(Packet.ModemHost.IdentityResult.Accepted);
         using var portA = OfdmFmFramePort.Attach(a.Channel, 0, a.Host);
         using var portB = OfdmFmFramePort.Attach(b.Channel, 0, b.Host);
         var heard = new ConcurrentQueue<byte[]>();
@@ -514,13 +514,13 @@ public class OfdmFmDaemonTests : IDisposable
         await using var a = new StationRig(seed: 11, maxKeyUpSeconds: 0.2);
         var notices = new ConcurrentQueue<string>();
         a.Host.Notice += notices.Enqueue;
-        a.Host.SetIdentity("G4ABC").Should().Be(M0LTE.OfdmFm.IdentityResult.Accepted);
+        a.Host.SetIdentity("G4ABC").Should().Be(Packet.ModemHost.IdentityResult.Accepted);
         a.StartTransmitter();
         byte[] payload = new byte[200];
         new Random(5).NextBytes(payload);
 
         a.Host.Send(payload, LinkAddress.Everyone, LinkAddress.FromAscii("G4ABC-1"), LinkProtocol.NoLayer3, new HostTag(1))
-            .Should().Be(M0LTE.OfdmFm.SendResult.Accepted);
+            .Should().Be(Packet.ModemHost.SendResult.Accepted);
         await StationRig.PumpAsync(
             () => notices.Any(n => n.Contains("key-up bound", StringComparison.Ordinal)),
             "the key-up bound to refuse the burst", a);

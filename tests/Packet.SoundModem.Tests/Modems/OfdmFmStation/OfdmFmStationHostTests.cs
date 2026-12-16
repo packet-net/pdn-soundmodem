@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using AwesomeAssertions;
 using M0LTE.OfdmFm;
 using Packet.SoundModem.Channel;
@@ -305,6 +306,187 @@ public class OfdmFmStationHostTests
         using OfdmFmStationHost host = Inline(Channel());
 
         host.BurstsDropped.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Two_stations_exchange_datagrams_through_the_host_interface()
+    {
+        await using var a = new StationRig(seed: 11);
+        await using var b = new StationRig(seed: 12);
+        var timeline = new Lock();
+        a.Air.Timeline = timeline;
+        b.Air.Timeline = timeline;
+        a.Air.Radiated = chunk => b.Channel.ProcessReceive(chunk);
+        b.Air.Radiated = chunk => a.Channel.ProcessReceive(chunk);
+        IPacketModem aModem = a.Host;
+        IPacketModem bModem = b.Host;
+        aModem.Capabilities.Should().Be(ModemCapabilities.AdaptiveModem);
+        aModem.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+        bModem.SetIdentity("M0XYZ").Should().Be(IdentityResult.Accepted);
+        a.StartTransmitter();
+        b.StartTransmitter();
+        LinkAddress addressA = LinkAddress.FromAscii("G4ABC-1");
+        LinkAddress addressB = LinkAddress.FromAscii("M0XYZ-1");
+
+        var heardByB = new ConcurrentQueue<(byte[] Datagram, LinkAddress? From, LinkAddress? For, byte Protocol, Addressing Addressing)>();
+        double clockInHandler = -1;
+        long samplesInHandler = -1;
+        bModem.Received += e =>
+        {
+            // Both read inside the handler, where the host's lock is held, so the clock cannot move between them.
+            clockInHandler = bModem.NowSeconds;
+            samplesInHandler = b.Host.SampleCount;
+            heardByB.Enqueue((e.Datagram.ToArray(), e.From, e.For, e.Protocol, e.Addressing));
+        };
+        var heardByA = new ConcurrentQueue<(byte[] Datagram, LinkAddress? From, Addressing Addressing)>();
+        aModem.Received += e => heardByA.Enqueue((e.Datagram.ToArray(), e.From, e.Addressing));
+        var bSent = new ConcurrentQueue<TransmittedEvent>();
+        bModem.Transmitted += bSent.Enqueue;
+        double startsAt = aModem.NowSeconds;
+
+        byte[] hello = new byte[48];
+        new Random(21).NextBytes(hello);
+        aModem.Send(hello, addressB, addressA, LinkProtocol.NoLayer3, new HostTag(1)).Should().Be(SendResult.Accepted);
+        aModem.Snapshot().Should().ContainSingle("the interface Send reached the station").Which.Address.Key.Should().Be(addressB.Key);
+        await StationRig.PumpAsync(() => !heardByB.IsEmpty, "the datagram to reach the other station through the interface", a, b);
+
+        (byte[] Datagram, LinkAddress? From, LinkAddress? For, byte Protocol, Addressing Addressing) heard = heardByB.Should().ContainSingle().Subject;
+        heard.Datagram.Should().Equal(hello);
+        heard.Protocol.Should().Be(LinkProtocol.NoLayer3);
+        heard.Addressing.Should().Be(Addressing.ForAddressNotYetLocated);
+        heard.From.Should().NotBeNull();
+        heard.From!.Value.Key.Should().Be(addressA.Key, "the datagram says who it is from");
+        heard.For.Should().NotBeNull();
+        heard.For!.Value.Key.Should().Be(addressB.Key, "the datagram says who it is for");
+        clockInHandler.Should().BeGreaterThanOrEqualTo(0, "NowSeconds is safe to call from inside a handler");
+        aModem.NowSeconds.Should().BeGreaterThan(startsAt, "the interface exposes the station's clock");
+        clockInHandler.Should().Be(samplesInHandler / 48000.0, "the interface clock is the station's sample count over 48000");
+
+        byte[] reply = new byte[36];
+        new Random(22).NextBytes(reply);
+        var replyTag = new HostTag(2);
+        bModem.Send(reply, heard.From!.Value, addressB, LinkProtocol.NoLayer3, replyTag).Should().Be(SendResult.Accepted);
+        await StationRig.PumpAsync(() => !heardByA.IsEmpty && bSent.Any(e => e.Tag == replyTag), "the reply to reach the first station", a, b);
+
+        (byte[] Datagram, LinkAddress? From, Addressing Addressing) answered = heardByA.Should().ContainSingle().Subject;
+        answered.Datagram.Should().Equal(reply);
+        answered.From.Should().NotBeNull();
+        answered.From!.Value.Key.Should().Be(addressB.Key);
+        answered.Addressing.Should().NotBe(Addressing.ToEveryone, "the reply is addressed, not a broadcast");
+        bSent.Should().Contain(e => e.Tag == replyTag);
+
+        var droppedByB = new List<DroppedEvent>();
+        bModem.Dropped += droppedByB.Add;
+        b.Host.Dispose();
+        droppedByB.Should().NotContain(e => e.Tag == replyTag, "a datagram already transmitted has had its one outcome");
+    }
+
+    [Fact]
+    public void Disposing_the_host_drops_a_queued_datagram_with_LinkClosed_exactly_once_and_raises_nothing_after()
+    {
+        SoundModemChannel channel = Channel();
+        OfdmFmStationHost host = Inline(channel);
+        host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+        var dropped = new List<DroppedEvent>();
+        int raised = 0;
+        void Count() => Interlocked.Increment(ref raised);
+        host.Dropped += e =>
+        {
+            dropped.Add(e);
+            Count();
+        };
+        host.Received += _ => Count();
+        host.Receiving += _ => Count();
+        host.BurstFinished += _ => Count();
+        host.LinkState += _ => Count();
+        host.PathReport += _ => Count();
+        host.Identified += _ => Count();
+        host.ChannelBusy += _ => Count();
+        host.ChannelOccupancyReported += _ => Count();
+        host.Transmitted += _ => Count();
+        host.ModemSent += _ => Count();
+        host.BurstNotDecoded += _ => Count();
+        host.Congestion += _ => Count();
+        host.MorseIdentSent += _ => Count();
+        host.IdentificationStarted += _ => Count();
+        host.Notice += _ => Count();
+
+        var tag = new HostTag(7);
+        host.Send(new byte[40], LinkAddress.FromAscii("M0XYZ-1"), LinkAddress.FromAscii("G4ABC-1"), LinkProtocol.NoLayer3, tag).Should().Be(SendResult.Accepted);
+        int before = Volatile.Read(ref raised);
+
+        host.Dispose();
+
+        dropped.Should().Equal([new DroppedEvent(tag, DropReason.LinkClosed)]);
+        Volatile.Read(ref raised).Should().Be(before + 1, "disposing raises the one drop and nothing else");
+        int atDispose = Volatile.Read(ref raised);
+
+        Feed(channel, Burst(Datagram(1, 30)));
+        Quiet(channel, 20);
+        host.Dispose();
+        Volatile.Read(ref raised).Should().Be(atDispose, "nothing is raised once Dispose has returned");
+    }
+
+    [Fact]
+    public async Task Disposing_the_host_drops_a_datagram_in_a_built_burst_with_LinkClosed_exactly_once()
+    {
+        await using var rig = new StationRig();
+        rig.WaitForTransmitter = false;
+        rig.Host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+        var dropped = new List<DroppedEvent>();
+        rig.Host.Dropped += dropped.Add;
+        var tag = new HostTag(17);
+        rig.Host.Send(new byte[40], LinkAddress.FromAscii("M0XYZ-1"), LinkAddress.FromAscii("G4ABC-1"), LinkProtocol.NoLayer3, tag).Should().Be(SendResult.Accepted);
+        await rig.PumpAsync(() => rig.Channel.TransmitQueued, "the datagram to be handed to the audio layer in a built burst");
+        rig.Transmitted.Should().BeEmpty("the burst has not been transmitted");
+        rig.Channel.TransmitQueued.Should().BeTrue();
+
+        rig.Host.Dispose();
+
+        dropped.Should().Equal([new DroppedEvent(tag, DropReason.LinkClosed)]);
+    }
+
+    [Fact]
+    public void Disposing_from_inside_a_handler_drops_what_is_outstanding_once()
+    {
+        SoundModemChannel channel = Channel();
+        OfdmFmStationHost host = Inline(channel);
+        host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+        var dropped = new List<DroppedEvent>();
+        host.Dropped += dropped.Add;
+        var tag = new HostTag(18);
+        host.Send(new byte[40], LinkAddress.FromAscii("M0XYZ-1"), LinkAddress.FromAscii("G4ABC-1"), LinkProtocol.NoLayer3, tag).Should().Be(SendResult.Accepted);
+        host.ChannelBusy += _ => host.Dispose();
+
+        Feed(channel, Burst(Datagram(6, 30)));
+
+        dropped.Should().Equal([new DroppedEvent(tag, DropReason.LinkClosed)]);
+    }
+
+    [Fact]
+    public async Task A_throwing_Dropped_subscriber_does_not_stop_Dispose_teardown()
+    {
+        await using var rig = new StationRig();
+        rig.WaitForTransmitter = false;
+        rig.Host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+        int dropped = 0;
+        rig.Host.Dropped += _ =>
+        {
+            dropped++;
+            throw new InvalidOperationException("subscriber failed");
+        };
+        LinkAddress peer = LinkAddress.FromAscii("M0XYZ-1");
+        LinkAddress me = LinkAddress.FromAscii("G4ABC-1");
+        rig.Host.Send(new byte[40], peer, me, LinkProtocol.NoLayer3, new HostTag(21)).Should().Be(SendResult.Accepted);
+        await rig.PumpAsync(() => rig.Channel.TransmitQueued, "the first datagram to be handed to the audio layer in a built burst");
+        rig.Host.Send(new byte[40], peer, me, LinkProtocol.NoLayer3, new HostTag(22)).Should().Be(SendResult.Accepted);
+        rig.Channel.TransmitQueued.Should().BeTrue("the built burst is still waiting in the channel");
+
+        Action dispose = () => rig.Host.Dispose();
+
+        dispose.Should().Throw<InvalidOperationException>().WithMessage("subscriber failed");
+        dropped.Should().Be(2, "both the queued and the built datagram were dropped despite the subscriber throwing");
+        rig.Channel.TransmitQueued.Should().BeFalse("the teardown cancelled the waiting channel request after the subscriber threw");
     }
 
     [Theory]
