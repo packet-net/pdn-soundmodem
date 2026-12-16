@@ -330,9 +330,12 @@ public class OfdmFmStationHostTests
 
         var heardByB = new ConcurrentQueue<(byte[] Datagram, LinkAddress? From, LinkAddress? For, byte Protocol, Addressing Addressing)>();
         double clockInHandler = -1;
+        long samplesInHandler = -1;
         bModem.Received += e =>
         {
+            // Both read inside the handler, where the host's lock is held, so the clock cannot move between them.
             clockInHandler = bModem.NowSeconds;
+            samplesInHandler = b.Host.SampleCount;
             heardByB.Enqueue((e.Datagram.ToArray(), e.From, e.For, e.Protocol, e.Addressing));
         };
         var heardByA = new ConcurrentQueue<(byte[] Datagram, LinkAddress? From, Addressing Addressing)>();
@@ -357,7 +360,7 @@ public class OfdmFmStationHostTests
         heard.For!.Value.Key.Should().Be(addressB.Key, "the datagram says who it is for");
         clockInHandler.Should().BeGreaterThanOrEqualTo(0, "NowSeconds is safe to call from inside a handler");
         aModem.NowSeconds.Should().BeGreaterThan(startsAt, "the interface exposes the station's clock");
-        aModem.NowSeconds.Should().Be(a.Host.SampleCount / 48000.0, "the interface clock is the station's sample count over 48000");
+        clockInHandler.Should().Be(samplesInHandler / 48000.0, "the interface clock is the station's sample count over 48000");
 
         byte[] reply = new byte[36];
         new Random(22).NextBytes(reply);
@@ -371,6 +374,11 @@ public class OfdmFmStationHostTests
         answered.From!.Value.Key.Should().Be(addressB.Key);
         answered.Addressing.Should().NotBe(Addressing.ToEveryone, "the reply is addressed, not a broadcast");
         bSent.Should().Contain(e => e.Tag == replyTag);
+
+        var droppedByB = new List<DroppedEvent>();
+        bModem.Dropped += droppedByB.Add;
+        b.Host.Dispose();
+        droppedByB.Should().NotContain(e => e.Tag == replyTag, "a datagram already transmitted has had its one outcome");
     }
 
     [Fact]
