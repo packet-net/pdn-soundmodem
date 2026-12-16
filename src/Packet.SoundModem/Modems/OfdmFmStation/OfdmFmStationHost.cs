@@ -321,6 +321,12 @@ public sealed class OfdmFmStationHost : IDisposable
         }
 
         int workers = options.RunJobsInline ? 0 : options.WorkerCount > 0 ? options.WorkerCount : Math.Clamp(Environment.ProcessorCount - 1, 2, 3);
+        if (workers > 0)
+        {
+            // The station bounds how many bursts it streams at once, and the receivers it keeps, by the threads that run its work.
+            _station.WorkerCount = workers;
+        }
+
         _workers = new Thread[workers];
         if (workers > 0)
         {
