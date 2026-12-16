@@ -7,7 +7,7 @@ using Packet.Core;
 using Packet.SoundModem.OfdmFmTool;
 using Packet.SoundModem.OfdmFmTool.Ax25;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
-using OfdmFmAx25Transport = Packet.Ax25.OfdmFm.OfdmFmAx25Transport;
+using Packet.Ax25.OfdmFm;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 
@@ -535,7 +535,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
             Log = new StampedLog(Clock, line => { lock (_lines) { _lines.Add(line); } });
             Session = new ToolSession(Rig.Host, call, null, false, true, Log, Clock) { Ax25Mode = true };
             Session.Start().Should().BeNull();
-            Link = new Ax25Link(Rig.Host, Rig.Channel, call, LinkTime, Log) { T1FromReplyWait = t1FromReplyWait };
+            Link = new Ax25Link(Rig.Host, call, LinkTime, Log) { T1FromReplyWait = t1FromReplyWait };
 
             // Two sources, not one combined: each signal is awaited on its own, so none collects a continuation at every look.
             Rests = [new RestSource(() => Link.Transport.AtRest, Link.Transport.Changed), new RestSource(() => Session.AtRest, Session.Changed)];

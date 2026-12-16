@@ -314,7 +314,7 @@ internal static class Runner
             switch (options.Verb)
             {
                 case Verb.Answer or Verb.Call:
-                    ax25 = new Ax25Link(host, channel, options.Call, time, log);
+                    ax25 = new Ax25Link(host, options.Call, time, log);
                     await ax25.StartAsync();
                     code = options.Verb == Verb.Answer
                         ? await ax25.AnswerAsync(cancellation.Token, options.Once, stopping.AtOnce)

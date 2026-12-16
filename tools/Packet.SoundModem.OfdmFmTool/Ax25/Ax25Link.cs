@@ -9,12 +9,9 @@ using SdlAx25Event = Packet.Ax25.Sdl.Ax25Event;
 using Packet.Core;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems.OfdmFmStation;
-using LinkTuner = M0LTE.OfdmFm.Hosting.LinkTuner;
-using OfdmFmAx25Transport = Packet.Ax25.OfdmFm.OfdmFmAx25Transport;
+using M0LTE.OfdmFm.Hosting;
+using Packet.Ax25.OfdmFm;
 using OfdmFmFramePort = Packet.Ax25.OfdmFm.OfdmFmFramePort;
-using OfdmFmLinkTuning = Packet.Ax25.OfdmFm.OfdmFmLinkTuning;
-using T1ExpiryFacts = Packet.Ax25.OfdmFm.T1ExpiryFacts;
-using Tuning = M0LTE.OfdmFm.Hosting.Tuning;
 
 namespace Packet.SoundModem.OfdmFmTool.Ax25;
 
@@ -53,11 +50,10 @@ internal sealed class Ax25Link : IAsyncDisposable
     internal long Polls => Interlocked.Read(ref _polls);
 
     /// <param name="host">The station host, already given its identity.</param>
-    /// <param name="channel">The channel the host listens on.</param>
     /// <param name="call">This station's callsign, as the stack and the modem both spell it.</param>
     /// <param name="time">The clock the stack's timers and the transfer are timed on.</param>
     /// <param name="log">Where lines go.</param>
-    public Ax25Link(OfdmFmStationHost host, SoundModemChannel channel, string call, TimeProvider time, StampedLog log)
+    public Ax25Link(OfdmFmStationHost host, string call, TimeProvider time, StampedLog log)
     {
         _log = log;
         _time = time;
