@@ -1,6 +1,8 @@
 using Packet.Ax25.Session;
 using Packet.Core;
 using Packet.SoundModem.Modems.OfdmFmStation;
+using LinkTuner = M0LTE.OfdmFm.Hosting.LinkTuner;
+using OfdmFmLinkTuning = Packet.Ax25.OfdmFm.OfdmFmLinkTuning;
 
 namespace Packet.SoundModem.OfdmFmTool.Ax25;
 
@@ -22,7 +24,7 @@ internal static class LinkSettings
     public const int FirstContactWindow = 1;
 
     /// <summary>The largest information field the stack is held to, and so the most one I frame carries. It stays well inside the 331 bytes one burst carries at the slowest rate.</summary>
-    public const int Paclen = LinkTuner.Paclen;
+    public const int Paclen = OfdmFmLinkTuning.Paclen;
 
     public static Ax25ListenerOptions Options(Callsign call, Action<Ax25Session> configure) => new()
     {

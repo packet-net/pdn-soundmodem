@@ -5,6 +5,11 @@ using Packet.SoundModem.Modems.OfdmFmStation;
 using Packet.SoundModem.OfdmFmTool;
 using Packet.SoundModem.OfdmFmTool.Ax25;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
+using LinkTuner = M0LTE.OfdmFm.Hosting.LinkTuner;
+using OfdmFmAx25Transport = Packet.Ax25.OfdmFm.OfdmFmAx25Transport;
+using OfdmFmFramePort = Packet.Ax25.OfdmFm.OfdmFmFramePort;
+using OfdmFmLinkTuning = Packet.Ax25.OfdmFm.OfdmFmLinkTuning;
+using Tuning = M0LTE.OfdmFm.Hosting.Tuning;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 
@@ -262,7 +267,7 @@ public class Ax25LinkTests
         // wait, as low as 10.7 s, 0.7 s longer than the grace. Only what falls inside the grace is this test's subject, so the
         // timer is pinned at first contact, well outside it, and no retry can land inside however long a thread takes.
         bench.Caller.Link.TuningOverride = state =>
-            (state is { } known ? LinkTuner.Compute(known) : new Tuning(1, LinkTuner.FirstContactT1)) with { T1V = LinkTuner.FirstContactT1 };
+            (state is { } known ? LinkTuner.Compute(known, OfdmFmLinkTuning.FrameBytes) : new Tuning(1, LinkTuner.FirstContactT1)) with { T1V = LinkTuner.FirstContactT1 };
         await bench.StartAsync();
         using var answererStop = new CancellationTokenSource();
         using var callerStop = new CancellationTokenSource();
@@ -407,8 +412,8 @@ public class Ax25LinkTests
     {
         await using var rig = new StationRig();
         rig.Host.SetIdentity("G4ABC");
-        using var port = OfdmFmFramePort.Attach(rig.Channel, 0, rig.Host);
-        var transport = new OfdmFmAx25Transport(port, rig.Host, rig.Channel, 0, rig.Clock);
+        using var port = OfdmFmFramePort.Attach(rig.Host);
+        var transport = new OfdmFmAx25Transport(port, rig.Host, rig.Clock);
         byte[] frame = Ax25Frame.Ui(new Callsign("M0XYZ", 1), new Callsign("G4ABC", 1), "x"u8, Ax25Frame.PidNoLayer3).ToBytes();
         rig.StartTransmitter();
 
@@ -434,8 +439,8 @@ public class Ax25LinkTests
     {
         await using var rig = new StationRig();
         rig.Host.SetIdentity("G4ABC");
-        using var port = OfdmFmFramePort.Attach(rig.Channel, 0, rig.Host);
-        var transport = new OfdmFmAx25Transport(port, rig.Host, rig.Channel, 0, rig.Clock);
+        using var port = OfdmFmFramePort.Attach(rig.Host);
+        var transport = new OfdmFmAx25Transport(port, rig.Host, rig.Clock);
         var reasons = new List<string>();
         transport.Refused += reasons.Add;
         byte[] tooBig = Ax25Frame.Ui(new Callsign("M0XYZ", 1), new Callsign("G4ABC", 1), new byte[600], Ax25Frame.PidNoLayer3).ToBytes();
@@ -452,8 +457,8 @@ public class Ax25LinkTests
     {
         await using var rig = new StationRig();
         rig.Host.SetIdentity("G4ABC");
-        var port = OfdmFmFramePort.Attach(rig.Channel, 0, rig.Host);
-        var transport = new OfdmFmAx25Transport(port, rig.Host, rig.Channel, 0, rig.Clock);
+        var port = OfdmFmFramePort.Attach(rig.Host);
+        var transport = new OfdmFmAx25Transport(port, rig.Host, rig.Clock);
         byte[] frame = Ax25Frame.Ui(new Callsign("M0XYZ", 1), new Callsign("G4ABC", 1), "x"u8, Ax25Frame.PidNoLayer3).ToBytes();
 
         Task<Packet.Ax25.Transport.TxCompletion> first = transport.SendAwaitingCompletionAsync(frame);

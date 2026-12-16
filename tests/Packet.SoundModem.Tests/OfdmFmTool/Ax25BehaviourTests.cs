@@ -4,6 +4,7 @@ using Microsoft.Extensions.Time.Testing;
 using Packet.SoundModem.Modems.OfdmFmStation;
 using Packet.SoundModem.OfdmFmTool;
 using Packet.SoundModem.OfdmFmTool.Ax25;
+using LinkTuner = M0LTE.OfdmFm.Hosting.LinkTuner;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 
