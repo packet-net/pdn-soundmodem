@@ -4,20 +4,24 @@ using M0LTE.OfdmFm;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Kiss;
 using Packet.SoundModem.Waterfall;
+using SharedFramePort = Packet.Ax25.OfdmFm.OfdmFmFramePort;
+using SharedNoIdentityException = Packet.Ax25.OfdmFm.OfdmFmNoIdentityException;
 
 namespace Packet.SoundModem.Modems.OfdmFmStation;
 
 /// <summary>
 /// The AX.25 frame port of the adaptive OFDM-FM station: a whole AX.25 frame in, sent as a datagram of protocol 0x00 through an <see cref="OfdmFmStationHost"/>, and every received datagram
-/// of that protocol handed up to the channel as a received frame. A program makes one with <see cref="Attach"/>.
+/// of that protocol handed up to the channel as a received frame. A program makes one with <see cref="Attach"/>. The frame-to-datagram work is the shared <see cref="SharedFramePort"/> in
+/// Packet.Ax25.OfdmFm; this class is the KISS side of it: the identity frame, SETHW, the ignored KISS settings and the delivery thread to the channel.
 /// </summary>
 /// <remarks>
-/// <para><b>Sending.</b> The link addresses come from the frame's header through <see cref="Ax25Header"/> (the packet.net library reads the frame; nothing here looks inside it): the datagram goes to the next hop,
+/// <para><b>Sending.</b> The reserved identity frame (<see cref="Ax25Header.IdentityDestination"/>) is consumed here and never reaches the shared port. Every other frame is handed to the shared
+/// port: the link addresses come from its header through <see cref="Packet.Ax25.OfdmFm.Ax25Hops"/> (the packet.net library reads the frame; nothing here looks inside it): the datagram goes to the next hop,
 /// as the station the frame is being transmitted as; a UI frame with no digipeater still to repeat it goes to everyone. Spelled as ASCII <c>CALL-SSID</c>, upper case, SSID 0 bare. An acknowledgement
 /// or response (RR, RNR, REJ, SREJ, UA, DM) is expedited, the rest ordinary, except that one is sent as ordinary while an ordinary frame to the same station is still waiting: the link needs its frames in order. No report is asked for: AX.25 acknowledges for itself. One tag per frame, from a counter; the task completes when the host raises
 /// <see cref="OfdmFmStationHost.Transmitted"/> for it and faults when it raises <see cref="OfdmFmStationHost.Dropped"/>. A frame the station refuses, or whose header does not read, faults the task and sends nothing.</para>
-/// <para><b>Threads.</b> The host raises its events on the receive thread inside its lock. The handlers here only complete tasks (with continuations run asynchronously, so no caller's code runs there) or queue a copy of
-/// a received frame; they never call the host. Received frames are handed to <see cref="SoundModemChannel.DeliverReceived"/> from a thread of this port's own, one at a time in arrival order, because the channel's
+/// <para><b>Threads.</b> The host raises its events on the receive thread inside its lock. The shared port hands a received frame to this class on that thread; this class only queues
+/// the frame and never calls the host. Received frames are handed to <see cref="SoundModemChannel.DeliverReceived"/> from a thread of this port's own, one at a time in arrival order, because the channel's
 /// listeners (the in-process transport, a KISS server) may answer at once by sending, which calls the host, and the host refuses calls from inside its own events.</para>
 /// </remarks>
 public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, IDisposable
@@ -32,18 +36,12 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
     private readonly SoundModemChannel _channel;
     private readonly int _subChannel;
     private readonly Lock _gate = new();
-    private readonly Dictionary<long, TaskCompletionSource<TransmittedEvent?>> _outstanding = [];
-    private readonly Dictionary<long, LinkAddress> _ordinaryTo = [];
-    private readonly Dictionary<LinkAddress, int> _ordinaryAhead = [];
     private readonly Channel<(byte[] Frame, FrameQuality Quality)> _received =
         ThreadingChannel.CreateBounded<(byte[], FrameQuality)>(new BoundedChannelOptions(ReceiveQueueLimit) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
     private readonly Thread _delivery;
-    private readonly Action<ReceivedEvent> _onReceived;
-    private readonly Action<TransmittedEvent> _onTransmitted;
-    private readonly Action<DroppedEvent> _onDropped;
+    private readonly Action<byte[]> _onFrameReceived;
     private readonly Dictionary<string, int> _ignoredKiss = new(StringComparer.Ordinal);
-    private long _nextTag;
-    private long _nonAx25;
+    private SharedFramePort _shared = null!;
     private long _lostOnReceive;
     private long _deliveryFaults;
     private bool _disposed;
@@ -53,9 +51,7 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
         _host = host;
         _channel = channel;
         _subChannel = subChannel;
-        _onReceived = OnReceived;
-        _onTransmitted = OnTransmitted;
-        _onDropped = OnDropped;
+        _onFrameReceived = OnFrameReceived;
         _delivery = new Thread(DeliverLoop) { IsBackground = true, Name = "ofdm-fm frame port delivery" };
     }
 
@@ -69,11 +65,22 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
         ArgumentNullException.ThrowIfNull(channel);
         ArgumentNullException.ThrowIfNull(host);
         var port = new OfdmFmFramePort(host, channel, subChannel);
-        channel.AddPort(subChannel, port);
+
+        // The shared port exists before the port is published on the channel, so a KISS client or the status page never finds it half made.
+        port._shared = SharedFramePort.Attach(host);
+        port._shared.FrameReceived += port._onFrameReceived;
+        port._shared.NonAx25Counted += port.OnSharedNonAx25Counted;
+        try
+        {
+            channel.AddPort(subChannel, port);
+        }
+        catch
+        {
+            port._shared.Dispose();
+            throw;
+        }
+
         port._delivery.Start();
-        host.Received += port._onReceived;
-        host.Transmitted += port._onTransmitted;
-        host.Dropped += port._onDropped;
         return port;
     }
 
@@ -84,7 +91,7 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
     public bool ModemDriven => true;
 
     /// <summary>Datagrams heard whose protocol byte is not 0x00 (a whole AX.25 frame). They are not delivered as frames.</summary>
-    public long NonAx25Datagrams => Interlocked.Read(ref _nonAx25);
+    public long NonAx25Datagrams => _shared.NonAx25Datagrams;
 
     /// <summary>Raised after <see cref="NonAx25Datagrams"/> has moved, on the thread that heard it. For tests, which wait on it instead of looking again after a pause.</summary>
     internal event Action? NonAx25Counted;
@@ -143,52 +150,25 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
     public event Action<string, IdentityResult>? HardwareIdentityRead;
 
     /// <summary>How many frames accepted as ordinary, an acknowledgement held to the order of its station's frames among them, have not yet been reported transmitted or dropped.</summary>
-    internal int OrdinaryWaiting
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _ordinaryTo.Count;
-            }
-        }
-    }
+    internal int OrdinaryWaiting => _shared.OrdinaryWaiting;
 
     /// <summary>How many frames have been accepted by the host and not yet reported transmitted or dropped.</summary>
-    public int Outstanding
-    {
-        get
-        {
-            lock (_gate)
-            {
-                return _outstanding.Count;
-            }
-        }
-    }
+    public int Outstanding => _shared.Outstanding;
 
     /// <summary>The choice of link addresses and urgency for a frame, or null when its header does not read. The first element is where the datagram goes, the second who it is from.</summary>
-    internal static (LinkAddress To, LinkAddress From, SendPriority Priority)? Plan(byte[] frame)
-    {
-        if (Ax25Header.NextHop(frame) is not { } nextHop || Ax25Header.HeardStation(frame) is not { } from)
-        {
-            return null;
-        }
-
-        LinkAddress to = Ax25Header.IsUiWithNoDigipeaterPending(frame) ? LinkAddress.Everyone : LinkAddress.FromAscii(nextHop);
-        return (to, LinkAddress.FromAscii(from), Ax25Header.IsExpedited(frame) ? SendPriority.Expedited : SendPriority.Ordinary);
-    }
+    internal static (LinkAddress To, LinkAddress From, SendPriority Priority)? Plan(byte[] frame) => SharedFramePort.Plan(frame);
 
     /// <inheritdoc />
     public Task Transmit(byte[] frame) => TransmitReporting(frame);
 
-    /// <summary>As <see cref="Transmit"/>, and the tasks result is the hosts report of the transmission (its upper reply wait among it), or null when the frame was consumed without going on air.</summary>
+    /// <summary>As <see cref="Transmit"/>, and the tasks result is the hosts report of the transmission (its upper reply wait among it), or null when the frame was consumed without going on air. Kept for the old transport until it is removed; forwards to the shared port.</summary>
     internal Task<TransmittedEvent?> TransmitReporting(byte[] frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
 
-        // The reserved identity frame is for this station only and never goes on air. It must not
-        // be announced as transmitted, written down or answered by ACKMODE, and a refused callsign
-        // faults the frame.
+        // The reserved identity frame is for this station only and never reaches the shared
+        // port: it must not be announced as transmitted, written down or answered by ACKMODE, and
+        // a refused callsign faults the frame.
         if (Ax25Header.TryReadIdentityFrame(frame, out string callsign))
         {
             IdentityResult verdict = _host.SetIdentity(callsign);
@@ -198,62 +178,13 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
                 : "identity frame refused, nothing transmitted"));
         }
 
-        if (Plan(frame) is not { } plan)
+        Task<TransmittedEvent?> sent = _shared.TransmitReporting(frame);
+        if (sent.IsFaulted && sent.Exception?.GetBaseException() is SharedNoIdentityException noIdentity)
         {
-            return Task.FromException<TransmittedEvent?>(new InvalidOperationException("frame addresses unreadable, not sent"));
+            return Task.FromException<TransmittedEvent?>(new NoIdentityException(noIdentity.Message));
         }
 
-        var done = new TaskCompletionSource<TransmittedEvent?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        long tag = Interlocked.Increment(ref _nextTag);
-        SendPriority priority = plan.Priority;
-
-        // Registered before the call: the host may report the datagram's fate as soon as it has released its lock.
-        lock (_gate)
-        {
-            if (_disposed)
-            {
-                return Task.FromException<TransmittedEvent?>(new InvalidOperationException("frame port closed"));
-            }
-
-            _outstanding.Add(tag, done);
-
-            // AX.25 relies on frames arriving in the order they were sent. The modem sends an expedited datagram ahead of ordinary ones, so an acknowledgement sent after an I frame that is still queued
-            // for the same station would arrive first, with an N(R) that the I frame then appears to take back: the receiver resets the link. An acknowledgement goes first only when nothing ordinary is ahead of it.
-            if (priority == SendPriority.Expedited && _ordinaryAhead.TryGetValue(plan.To, out int ahead) && ahead > 0)
-            {
-                priority = SendPriority.Ordinary;
-            }
-
-            if (priority == SendPriority.Ordinary)
-            {
-                _ordinaryTo[tag] = plan.To;
-                _ordinaryAhead[plan.To] = _ordinaryAhead.GetValueOrDefault(plan.To) + 1;
-            }
-        }
-
-        SendResult result;
-        try
-        {
-            result = _host.Send(frame, plan.To, plan.From, LinkProtocol.Ax25Frame, new HostTag(tag), reportWanted: false, priority);
-        }
-        catch
-        {
-            Forget(tag);
-            throw;
-        }
-
-        if (result != SendResult.Accepted)
-        {
-            Forget(tag);
-            if (result == SendResult.NoIdentity)
-            {
-                return Task.FromException<TransmittedEvent?>(new NoIdentityException(Refusal(result, plan.To)));
-            }
-
-            return Task.FromException<TransmittedEvent?>(new InvalidOperationException(Refusal(result, plan.To)));
-        }
-
-        return done.Task;
+        return sent;
     }
 
     /// <summary>
@@ -299,86 +230,15 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
         return Ax25UiFrame.Build(Ax25Header.IdentityDestination, sender, text);
     }
 
-    private string Refusal(SendResult result, LinkAddress to) => result switch
+    // Shared port's NonAx25Counted is raised on the thread that heard the datagram.
+    private void OnSharedNonAx25Counted() => NonAx25Counted?.Invoke();
+
+    // Runs on the receive thread inside the host's lock, from the shared port's FrameReceived:
+    // no host calls, no caller's code, only a queue write.
+    private void OnFrameReceived(byte[] frame)
     {
-        SendResult.NoIdentity => "no callsign set, not sent",
-        SendResult.QueueFull => $"queue to {Name(to)} full, not sent",
-        SendResult.TooLarge => $"frame too large for one burst to {Name(to)} now{RoomNote(to)}, not sent",
-        _ => $"refused ({result}), not sent",
-    };
-
-    private string RoomNote(LinkAddress to)
-    {
-        foreach (LinkStateEvent state in _host.Snapshot())
-        {
-            if (state.Address.Equals(to))
-            {
-                return $" ({state.DatagramRoom} bytes room)";
-            }
-        }
-
-        return string.Empty;
-    }
-
-    private static string Name(LinkAddress address) => address.IsEveryone ? "everyone" : System.Text.Encoding.ASCII.GetString(address.Bytes);
-
-    private void Forget(long tag)
-    {
-        lock (_gate)
-        {
-            _outstanding.Remove(tag);
-            ReleaseOrdinary(tag);
-        }
-    }
-
-    private TaskCompletionSource<TransmittedEvent?>? Take(long tag)
-    {
-        lock (_gate)
-        {
-            ReleaseOrdinary(tag);
-            return _outstanding.Remove(tag, out TaskCompletionSource<TransmittedEvent?>? done) ? done : null;
-        }
-    }
-
-    /// <summary>Under the gate: an ordinary frame is no longer ahead of the acknowledgements that follow it.</summary>
-    private void ReleaseOrdinary(long tag)
-    {
-        if (_ordinaryTo.Remove(tag, out LinkAddress to) && _ordinaryAhead.TryGetValue(to, out int count))
-        {
-            if (count <= 1)
-            {
-                _ordinaryAhead.Remove(to);
-            }
-            else
-            {
-                _ordinaryAhead[to] = count - 1;
-            }
-        }
-    }
-
-    // The three handlers run on the receive thread inside the host's lock: no host calls, no caller's code.
-    private void OnTransmitted(TransmittedEvent e) => Take(e.Tag.Value)?.TrySetResult(e);
-
-    private void OnDropped(DroppedEvent e) => Take(e.Tag.Value)?.TrySetException(new InvalidOperationException(e.Reason switch
-    {
-        DropReason.Cancelled => "frame cancelled before it was sent",
-        DropReason.Expired => "frame expired in the queue",
-        DropReason.NoLongerFits => "frame no longer fits one burst at the link's present format",
-        _ => $"frame dropped ({e.Reason})",
-    }));
-
-    private void OnReceived(ReceivedEvent e)
-    {
-        if (e.Protocol != LinkProtocol.Ax25Frame)
-        {
-            Interlocked.Increment(ref _nonAx25);
-            NonAx25Counted?.Invoke();
-            return;
-        }
-
         // CrcValid: the station delivers a datagram only after the burst's payload checks. Nothing else the modem reports maps onto a field here:
         // its quality figure is not an SNR on the 3 kHz reference, and there is no correction count, frequency offset or level for the frame.
-        byte[] frame = e.Datagram.ToArray();
         var quality = new FrameQuality(ModeName, frame.Length, CorrectedBytes: null, CrcValid: true);
         if (!_received.Writer.TryWrite((frame, quality)))
         {
@@ -408,7 +268,6 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
     /// <summary>Stops listening to the host, ends the delivery thread once the frames already queued are handed up, and faults every frame still waiting to go. Safe to call twice.</summary>
     public void Dispose()
     {
-        TaskCompletionSource<TransmittedEvent?>[] pending;
         lock (_gate)
         {
             if (_disposed)
@@ -417,21 +276,12 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
             }
 
             _disposed = true;
-            pending = [.. _outstanding.Values];
-            _outstanding.Clear();
-            _ordinaryTo.Clear();
-            _ordinaryAhead.Clear();
         }
 
-        _host.Received -= _onReceived;
-        _host.Transmitted -= _onTransmitted;
-        _host.Dropped -= _onDropped;
+        _shared.FrameReceived -= _onFrameReceived;
+        _shared.NonAx25Counted -= OnSharedNonAx25Counted;
+        _shared.Dispose();
         _received.Writer.TryComplete();
-        foreach (TaskCompletionSource<TransmittedEvent?> done in pending)
-        {
-            done.TrySetException(new InvalidOperationException("frame port closed"));
-        }
-
         if (_delivery.ManagedThreadId != Environment.CurrentManagedThreadId && _delivery.IsAlive)
         {
             _delivery.Join();
