@@ -379,8 +379,9 @@ public class StationTests : IDisposable
             [
                 () =>
                 {
+                    string? drops = logDrops;
                     checks.Increment();
-                    return logDrops;
+                    return drops;
                 },
             ],
         };
@@ -392,11 +393,12 @@ public class StationTests : IDisposable
         await input.WhenReadsAsync(2, "the loop is turning");
 
         // The loop notices the clock on its next turn, not at once, so moving it does not mean the
-        // poll has happened: after each move it is given the reads for a turn or two. The host's check is the last thing a poll reads: once it has run, that
-        // poll has read every counter it is going to, and the next one needs the clock moved again.
-        // Changing the counters before then lets a poll that is half way through read the audio
-        // counters before the change and the host's check after it, which reports the two the
-        // wrong way round (and the audio at the poll after).
+        // poll has happened: after each move it is given the reads for a turn or two. The host's
+        // check is the last thing a poll reads, and it takes its logDrops snapshot before
+        // signalling: once it has run, that poll has read every counter it is going to, and the
+        // next one needs the clock moved again. Changing the counters before then lets a poll that
+        // is half way through read the audio counters before the change and the host's check after
+        // it, which reports the two the wrong way round (and the audio at the poll after).
         clock.Advance(TimeSpan.FromSeconds(10));
         input.Feed(2);
         await checks.WhenAsync(c => c >= 1, "the first poll has run to its end");
