@@ -3,7 +3,7 @@ using M0LTE.OfdmFm;
 using Packet.Ax25.Transport;
 using Packet.SoundModem.Channel;
 using FacetPathState = Packet.Ax25.Transport.LinkPathState;
-using ModemPathState = M0LTE.OfdmFm.LinkPathState;
+using ModemPathState = Packet.ModemHost.LinkPathState;
 
 namespace Packet.SoundModem.Modems.OfdmFmStation;
 

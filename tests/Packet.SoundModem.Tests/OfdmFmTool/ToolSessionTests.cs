@@ -458,7 +458,7 @@ public class ToolSessionTests
         {
             lock (formats)
             {
-                formats.Add(e.Format);
+                formats.Add(e.Format!.Value);
             }
         };
 

@@ -470,13 +470,13 @@ internal sealed class ToolSession : IAsyncDisposable
             // A request carries the sender's own address, so the listener can name a station it has only heard a ping from. The library's trace lines still use the library's own names.
             if (sender is not null)
             {
-                _names[e.FromKey] = sender;
+                _names[e.From?.Key ?? 0] = sender;
             }
 
-            string who = Name(e.FromKey);
+            string who = Name(e.From?.Key ?? 0);
             if (kind == Echo.Reply)
             {
-                if (_to is { } to && e.FromKey == to.Key && _answers.TryRemove(sequence, out Action<long>? deliver))
+                if (_to is { } to && e.From?.Key == to.Key && _answers.TryRemove(sequence, out Action<long>? deliver))
                 {
                     deliver(_time.GetTimestamp());
                 }
@@ -484,7 +484,7 @@ internal sealed class ToolSession : IAsyncDisposable
                 return;
             }
 
-            bool forUs = e.Addressing == Addressing.ToThisStation || (e.Addressing == Addressing.ForAddressNotYetLocated && e.ForKey == _from.Key);
+            bool forUs = e.Addressing == Addressing.ToThisStation || (e.Addressing == Addressing.ForAddressNotYetLocated && e.For?.Key == _from.Key);
             if (!forUs)
             {
                 _log.Write($"Ping {sequence} from {who}: not for this station");
@@ -497,7 +497,7 @@ internal sealed class ToolSession : IAsyncDisposable
             {
                 _log.Write($"Ping {sequence} from {who}, {Bytes(datagram.Length)}: answering");
                 Owe(ref _repliesOwed, 1);
-                if (!_replies.Writer.TryWrite((Echo.MakeReply(datagram), e.FromKey, sequence)))
+                if (!_replies.Writer.TryWrite((Echo.MakeReply(datagram), e.From?.Key ?? 0, sequence)))
                 {
                     Owe(ref _repliesOwed, -1);
                 }
@@ -506,7 +506,7 @@ internal sealed class ToolSession : IAsyncDisposable
             return;
         }
 
-        _log.Write($"Received {Bytes(datagram.Length)} from {Name(e.FromKey)}{PrintableText(datagram)}");
+        _log.Write($"Received {Bytes(datagram.Length)} from {Name(e.From?.Key ?? 0)}{PrintableText(datagram)}");
     }
 
     private string Name(uint key) => _names.TryGetValue(key, out string? name) ? name : $"address {key.ToString("x8", CultureInfo.InvariantCulture)}";

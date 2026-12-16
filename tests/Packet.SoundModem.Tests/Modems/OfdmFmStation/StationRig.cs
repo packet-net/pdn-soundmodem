@@ -254,7 +254,7 @@ internal sealed class StationRig : IAsyncDisposable
         {
             lock (_gate)
             {
-                _received.Add((e.Datagram.ToArray(), e.FromKey, e.Addressing));
+                _received.Add((e.Datagram.ToArray(), e.From?.Key ?? 0, e.Addressing));
             }
         };
         Host.ChannelBusy += e => Volatile.Write(ref _busy, e.Busy ? 1 : 0);
