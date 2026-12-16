@@ -37,6 +37,10 @@
          `-p:Ax25SourcePath=/path/to/packet.net/src/Packet.Ax25/Packet.Ax25.csproj`, the
          same pattern as FlexSourcePath, while the two are developed together. -->
     <PackageReference Include="Packet.Ax25" Condition="'$(Ax25SourcePath)' == ''" />
+    <!-- The shared OFDM-FM AX.25 helpers: header questions, link tuning, frame port and
+         transport. Same local-checkout override as Ax25SourcePath:
+         `-p:Ax25OfdmFmSourcePath=/path/to/packet.net/src/Packet.Ax25.OfdmFm/Packet.Ax25.OfdmFm.csproj`. -->
+    <PackageReference Include="Packet.Ax25.OfdmFm" Condition="'$(Ax25OfdmFmSourcePath)' == ''" />
     <!-- The audio, PTT and IQ source interfaces. Build against a local checkout with
          `-p:RadioAudioSourcePath=/path/to/M0LTE.Radio.Audio/src/M0LTE.Radio.Audio/M0LTE.Radio.Audio.csproj`,
          the same pattern as FlexSourcePath, while the interfaces move between the two repos. -->
@@ -72,6 +76,10 @@
 
   <ItemGroup Condition="'$(Ax25SourcePath)' != ''">
     <ProjectReference Include="$(Ax25SourcePath)" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(Ax25OfdmFmSourcePath)' != ''">
+    <ProjectReference Include="$(Ax25OfdmFmSourcePath)" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(Il2pSourcePath)' != ''">

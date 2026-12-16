@@ -1,4 +1,5 @@
 using Packet.Ax25;
+using Packet.Ax25.OfdmFm;
 using Packet.Core;
 
 namespace Packet.SoundModem.Kiss;
@@ -7,7 +8,8 @@ namespace Packet.SoundModem.Kiss;
 /// Questions about an AX.25 frame's header that the polyglot router and the host-interface
 /// adapters ask: which station a frame was heard from, which it is for next, whether it is a UI
 /// frame for everyone, and whether it is expedited. Shared by <see cref="PolyglotRouter"/> and
-/// anything else that must read a header the same way.
+/// anything else that must read a header the same way. The four header questions forward to
+/// <see cref="Ax25Hops"/> in Packet.Ax25.OfdmFm; the identity-frame members stay here.
 /// </summary>
 /// <remarks>
 /// <para><b>It parses nothing itself.</b> <see cref="Ax25Frame"/> from packet.net reads the frame;
@@ -27,54 +29,18 @@ internal static class Ax25Header
 
     /// <summary>The station whose transmitter a received frame came from: the last digipeater
     /// that has repeated it, else the source. Null when the frame does not parse.</summary>
-    internal static string? HeardStation(ReadOnlySpan<byte> frame)
-    {
-        if (Parse(frame) is not { } parsed)
-        {
-            return null;
-        }
-
-        // Latest repeater first: the last digipeater with its repeated bit set is the one on the air.
-        for (int n = parsed.Digipeaters.Count - 1; n >= 0; n--)
-        {
-            if (parsed.Digipeaters[n].CrhBit)
-            {
-                return Station(parsed.Digipeaters[n]);
-            }
-        }
-
-        return Station(parsed.Source);
-    }
+    internal static string? HeardStation(ReadOnlySpan<byte> frame) => Ax25Hops.HeardStation(frame);
 
     /// <summary>The station a frame to be sent must reach first: the first digipeater that has not
     /// repeated it, else the destination. Null when the frame does not parse.</summary>
-    internal static string? NextHop(ReadOnlySpan<byte> frame)
-    {
-        if (Parse(frame) is not { } parsed)
-        {
-            return null;
-        }
-
-        foreach (Ax25Address digipeater in parsed.Digipeaters)
-        {
-            if (!digipeater.CrhBit)
-            {
-                return Station(digipeater);
-            }
-        }
-
-        return Station(parsed.Destination);
-    }
+    internal static string? NextHop(ReadOnlySpan<byte> frame) => Ax25Hops.NextHop(frame);
 
     /// <summary>True for a UI frame with no digipeater still to repeat it, so it is for everyone.</summary>
-    internal static bool IsUiWithNoDigipeaterPending(ReadOnlySpan<byte> frame) =>
-        Parse(frame) is { IsUi: true } parsed && parsed.Digipeaters.All(d => d.CrhBit);
+    internal static bool IsUiWithNoDigipeaterPending(ReadOnlySpan<byte> frame) => Ax25Hops.IsUiWithNoDigipeaterPending(frame);
 
     /// <summary>True for a frame that should not queue behind data: RR, RNR, REJ, SREJ, UA and DM.
     /// False for everything else, and for a frame that does not parse.</summary>
-    internal static bool IsExpedited(ReadOnlySpan<byte> frame) =>
-        Parse(frame)?.FrameType is Ax25FrameType.Rr or Ax25FrameType.Rnr or Ax25FrameType.Rej
-            or Ax25FrameType.Srej or Ax25FrameType.Ua or Ax25FrameType.Dm;
+    internal static bool IsExpedited(ReadOnlySpan<byte> frame) => Ax25Hops.IsExpedited(frame);
 
     /// <summary>An address as text: upper case <c>CALL-SSID</c>, SSID 0 written bare.</summary>
     internal static string Station(Ax25Address address) => address.Callsign.ToString();
