@@ -2,6 +2,8 @@
 
 Status: a design, decided 2026-11-26 (the choices under Decided) and amended 2026-11-27 (identity, link addresses and station numbers, at the end); built in process as the `Station` class of M0LTE.OfdmFm, with nothing yet over a socket. For #822 (the generic host interface) and #841 (the AX.25 engine using it directly). Every name marked "proposed" is a suggestion, not an existing API. The protocol it serves is [adaptation-protocol.md](https://github.com/M0LTE/M0LTE.OfdmFm/blob/main/docs/adaptation-protocol.md), in the M0LTE.OfdmFm repository.
 
+Where it lives now (2026-12-16): the host interface is `Packet.ModemHost` (packet-net/modem-host, `docs/contract.md`), which is the reference; this page is the design history. The AX.25 engine's side of it is packet.net's `Packet.Ax25.OfdmFm`, and `LinkTuner` is M0LTE.OfdmFm's `M0LTE.OfdmFm.Hosting`. pdn-soundmodem keeps the station host (`OfdmFmStationHost`) and the daemon's KISS wrapper.
+
 ## What exists today
 
 The node does not use KISS in process. packet.net is the node's repository; in packet.net, `src/Packet.Node.Core/Transports/SoundModemFrameTransport.cs` runs a `SoundModemChannel` (`src/Packet.SoundModem/Channel/SoundModemChannel.cs` here) and presents it to the AX.25 engine as an `IAx25Transport` (`src/Packet.Ax25.Transport.Abstractions/`) with three optional facets:

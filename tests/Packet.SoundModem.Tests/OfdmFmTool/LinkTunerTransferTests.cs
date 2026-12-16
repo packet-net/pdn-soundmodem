@@ -2,8 +2,7 @@ using AwesomeAssertions;
 using M0LTE.OfdmFm;
 using Packet.SoundModem.Modems.OfdmFmStation;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
-using LinkTuner = M0LTE.OfdmFm.Hosting.LinkTuner;
-using Tuning = M0LTE.OfdmFm.Hosting.Tuning;
+using M0LTE.OfdmFm.Hosting;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 

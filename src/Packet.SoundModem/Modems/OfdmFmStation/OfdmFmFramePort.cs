@@ -159,10 +159,7 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
     internal static (LinkAddress To, LinkAddress From, SendPriority Priority)? Plan(byte[] frame) => SharedFramePort.Plan(frame);
 
     /// <inheritdoc />
-    public Task Transmit(byte[] frame) => TransmitReporting(frame);
-
-    /// <summary>As <see cref="Transmit"/>, and the tasks result is the hosts report of the transmission (its upper reply wait among it), or null when the frame was consumed without going on air. Kept for the old transport until it is removed; forwards to the shared port.</summary>
-    internal Task<TransmittedEvent?> TransmitReporting(byte[] frame)
+    public Task Transmit(byte[] frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
 
@@ -173,7 +170,7 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
         {
             IdentityResult verdict = _host.SetIdentity(callsign);
             IdentityFrameRead?.Invoke(callsign, verdict);
-            return Task.FromException<TransmittedEvent?>(new FrameConsumedException(verdict == IdentityResult.Accepted
+            return Task.FromException(new FrameConsumedException(verdict == IdentityResult.Accepted
                 ? "identity frame consumed, nothing transmitted"
                 : "identity frame refused, nothing transmitted"));
         }
@@ -181,7 +178,7 @@ public sealed class OfdmFmFramePort : ISubChannelPort, IHardwareControllable, ID
         Task<TransmittedEvent?> sent = _shared.TransmitReporting(frame);
         if (sent.IsFaulted && sent.Exception?.GetBaseException() is SharedNoIdentityException noIdentity)
         {
-            return Task.FromException<TransmittedEvent?>(new NoIdentityException(noIdentity.Message));
+            return Task.FromException(new NoIdentityException(noIdentity.Message));
         }
 
         return sent;

@@ -1,8 +1,8 @@
 using Packet.Ax25.Session;
 using Packet.Core;
 using Packet.SoundModem.Modems.OfdmFmStation;
-using LinkTuner = M0LTE.OfdmFm.Hosting.LinkTuner;
-using OfdmFmLinkTuning = Packet.Ax25.OfdmFm.OfdmFmLinkTuning;
+using M0LTE.OfdmFm.Hosting;
+using Packet.Ax25.OfdmFm;
 
 namespace Packet.SoundModem.OfdmFmTool.Ax25;
 

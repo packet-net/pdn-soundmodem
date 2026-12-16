@@ -5,11 +5,9 @@ using Packet.SoundModem.Modems.OfdmFmStation;
 using Packet.SoundModem.OfdmFmTool;
 using Packet.SoundModem.OfdmFmTool.Ax25;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
-using LinkTuner = M0LTE.OfdmFm.Hosting.LinkTuner;
-using OfdmFmAx25Transport = Packet.Ax25.OfdmFm.OfdmFmAx25Transport;
+using M0LTE.OfdmFm.Hosting;
+using Packet.Ax25.OfdmFm;
 using OfdmFmFramePort = Packet.Ax25.OfdmFm.OfdmFmFramePort;
-using OfdmFmLinkTuning = Packet.Ax25.OfdmFm.OfdmFmLinkTuning;
-using Tuning = M0LTE.OfdmFm.Hosting.Tuning;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 
@@ -393,7 +391,7 @@ public class Ax25LinkTests
         await using var rig = new StationRig();
         rig.Host.SetIdentity("G4ABC-1");
         await using var log = new StampedLog(rig.Clock, _ => { });
-        var link = new Ax25Link(rig.Host, rig.Channel, "G4ABC-1", rig.Clock, log);
+        var link = new Ax25Link(rig.Host, "G4ABC-1", rig.Clock, log);
         await link.StartAsync();
         var refused = new TaskCompletionSource();
         link.Transport.Refused += _ => refused.TrySetResult();
