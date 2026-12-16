@@ -3,6 +3,10 @@ using AwesomeAssertions;
 using M0LTE.OfdmFm;
 using Packet.SoundModem.Modems.OfdmFmStation;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
+using LinkTuner = M0LTE.OfdmFm.Hosting.LinkTuner;
+using LinkView = M0LTE.OfdmFm.Hosting.LinkView;
+using OfdmFmLinkTuning = Packet.Ax25.OfdmFm.OfdmFmLinkTuning;
+using Tuning = M0LTE.OfdmFm.Hosting.Tuning;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 
@@ -10,17 +14,17 @@ namespace Packet.SoundModem.Tests.OfdmFmTool;
 public class LinkTunerTests
 {
     private static Tuning At(double outKbit, double backKbit, int burstRoomBytes = 4096, double replyUpper = 2.203, bool located = true) =>
-        LinkTuner.Compute(new LinkView(located, outKbit * 1000, backKbit * 1000, burstRoomBytes, replyUpper));
+        LinkTuner.Compute(new LinkView(located, outKbit * 1000, backKbit * 1000, burstRoomBytes, replyUpper), OfdmFmLinkTuning.FrameBytes);
 
     [Fact]
     public void Until_the_link_is_located_and_both_rates_are_known_it_is_one_frame_and_thirty_seconds()
     {
-        LinkTuner.Compute(new LinkView(false, null, null, 0, null)).Should().Be(new Tuning(1, TimeSpan.FromSeconds(30)));
-        LinkTuner.Compute(new LinkView(false, 70400, 70400, 4096, 2.203)).Should().Be(new Tuning(1, TimeSpan.FromSeconds(30)), "not located: the rates are not about this peer yet");
-        LinkTuner.Compute(new LinkView(true, 70400, null, 4096, 2.203)).Should().Be(new Tuning(1, TimeSpan.FromSeconds(30)), "the way back is not known");
-        LinkTuner.Compute(new LinkView(true, null, 70400, 4096, 2.203)).Should().Be(new Tuning(1, TimeSpan.FromSeconds(30)));
-        LinkTuner.Compute(new LinkView(true, 0, 70400, 4096, 2.203)).Should().Be(new Tuning(1, TimeSpan.FromSeconds(30)));
-        LinkTuner.Compute(new LinkView(true, 70400, 70400, 4096, null)).Should().Be(new Tuning(1, TimeSpan.FromSeconds(30)), "no reply wait: no path to time yet");
+        LinkTuner.Compute(new LinkView(false, null, null, 0, null), OfdmFmLinkTuning.FrameBytes).Should().Be(new Tuning(1, TimeSpan.FromSeconds(30)));
+        LinkTuner.Compute(new LinkView(false, 70400, 70400, 4096, 2.203), OfdmFmLinkTuning.FrameBytes).Should().Be(new Tuning(1, TimeSpan.FromSeconds(30)), "not located: the rates are not about this peer yet");
+        LinkTuner.Compute(new LinkView(true, 70400, null, 4096, 2.203), OfdmFmLinkTuning.FrameBytes).Should().Be(new Tuning(1, TimeSpan.FromSeconds(30)), "the way back is not known");
+        LinkTuner.Compute(new LinkView(true, null, 70400, 4096, 2.203), OfdmFmLinkTuning.FrameBytes).Should().Be(new Tuning(1, TimeSpan.FromSeconds(30)));
+        LinkTuner.Compute(new LinkView(true, 0, 70400, 4096, 2.203), OfdmFmLinkTuning.FrameBytes).Should().Be(new Tuning(1, TimeSpan.FromSeconds(30)));
+        LinkTuner.Compute(new LinkView(true, 70400, 70400, 4096, null), OfdmFmLinkTuning.FrameBytes).Should().Be(new Tuning(1, TimeSpan.FromSeconds(30)), "no reply wait: no path to time yet");
     }
 
     [Fact]
@@ -50,11 +54,11 @@ public class LinkTunerTests
         for (int format = 0; format < StandardFormats.Count; format++)
         {
             int room = BurstRoomFor(format);
-            int expected = Math.Clamp(room / (LinkTuner.FrameBytes + 2), 1, LinkTuner.MostFrames);
+            int expected = Math.Clamp(room / (OfdmFmLinkTuning.FrameBytes + 2), 1, LinkTuner.MostFrames);
             double rate = StandardFormats.Rate(format) * 1000;
             rate.Should().BeGreaterThan(0);
 
-            LinkTuner.Compute(new LinkView(true, rate, rate, room, 2.203)).K.Should().Be(
+            LinkTuner.Compute(new LinkView(true, rate, rate, room, 2.203), OfdmFmLinkTuning.FrameBytes).K.Should().Be(
                 expected, $"format {format} carries {room} bytes a burst");
         }
     }
@@ -85,16 +89,16 @@ public class LinkTunerTests
     [Fact]
     public void The_timer_for_the_burst_that_just_went_is_its_own_upper_wait_plus_a_full_reply_burst_and_our_decode()
     {
-        LinkTuner.Timer(5.0, 70400).Should().Be(ExpectedTimer(5.0, 70400));
-        LinkTuner.Timer(5.0, 250).Should().Be(ExpectedTimer(5.0, 250));
-        LinkTuner.Timer(-1, 70400).Should().Be(ExpectedTimer(0, 70400), "a nonsensical figure is held at no wait");
-        Action nullBack = () => LinkTuner.Timer(5.0, null);
+        LinkTuner.Timer(5.0, 70400, OfdmFmLinkTuning.FrameBytes).Should().Be(ExpectedTimer(5.0, 70400));
+        LinkTuner.Timer(5.0, 250, OfdmFmLinkTuning.FrameBytes).Should().Be(ExpectedTimer(5.0, 250));
+        LinkTuner.Timer(-1, 70400, OfdmFmLinkTuning.FrameBytes).Should().Be(ExpectedTimer(0, 70400), "a nonsensical figure is held at no wait");
+        Action nullBack = () => LinkTuner.Timer(5.0, null, OfdmFmLinkTuning.FrameBytes);
         nullBack.Should().Throw<ArgumentOutOfRangeException>("a timer for an unknown back rate would cover the wrong burst");
     }
 
     private static TimeSpan ExpectedTimer(double upperSeconds, double backBitsPerSecond)
     {
-        double fullBurst = Math.Max(2.5, ((LinkTuner.FrameBytes + 2) * 8 / backBitsPerSecond) + 0.5);
+        double fullBurst = Math.Max(2.5, ((OfdmFmLinkTuning.FrameBytes + 2) * 8 / backBitsPerSecond) + 0.5);
         return TimeSpan.FromSeconds(upperSeconds + fullBurst + (ReplyWait.PeerDecodeFactor * fullBurst));
     }
 
@@ -127,9 +131,9 @@ public class LinkTunerTests
         rig.StartTransmitter();
 
         int room = BurstRoomFor(format);
-        int roomFrames = Math.Max(1, room / (LinkTuner.FrameBytes + 2));
+        int roomFrames = Math.Max(1, room / (OfdmFmLinkTuning.FrameBytes + 2));
         int k = Math.Clamp(roomFrames, 1, LinkTuner.MostFrames);
-        LinkTuner.Compute(new LinkView(true, StandardFormats.Rate(format) * 1000, StandardFormats.Rate(format) * 1000, room, 2.203)).K.Should().Be(k, $"the tuner's {k} frames are the room's {roomFrames}, capped at {LinkTuner.MostFrames}");
+        LinkTuner.Compute(new LinkView(true, StandardFormats.Rate(format) * 1000, StandardFormats.Rate(format) * 1000, room, 2.203), OfdmFmLinkTuning.FrameBytes).K.Should().Be(k, $"the tuner's {k} frames are the room's {roomFrames}, capped at {LinkTuner.MostFrames}");
 
         for (int i = 1; i <= roomFrames + 1; i++)
         {

@@ -9,6 +9,12 @@ using SdlAx25Event = Packet.Ax25.Sdl.Ax25Event;
 using Packet.Core;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems.OfdmFmStation;
+using LinkTuner = M0LTE.OfdmFm.Hosting.LinkTuner;
+using OfdmFmAx25Transport = Packet.Ax25.OfdmFm.OfdmFmAx25Transport;
+using OfdmFmFramePort = Packet.Ax25.OfdmFm.OfdmFmFramePort;
+using OfdmFmLinkTuning = Packet.Ax25.OfdmFm.OfdmFmLinkTuning;
+using T1ExpiryFacts = Packet.Ax25.OfdmFm.T1ExpiryFacts;
+using Tuning = M0LTE.OfdmFm.Hosting.Tuning;
 
 namespace Packet.SoundModem.OfdmFmTool.Ax25;
 
@@ -64,8 +70,8 @@ internal sealed class Ax25Link : IAsyncDisposable
         _tuning.Applied += (_, peer, tuning) =>
             Say($"Link to {peer}: window {tuning.K}, acknowledgement timer {tuning.T1V.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s");
         host.Transmitted += OnTransmitted;
-        _port = OfdmFmFramePort.Attach(channel, 0, host);
-        Transport = new OfdmFmAx25Transport(_port, host, channel, 0, time);
+        _port = OfdmFmFramePort.Attach(host);
+        Transport = new OfdmFmAx25Transport(_port, host, time);
         Transport.Refused += reason =>
         {
             // A port that is being closed refuses whatever was still waiting for the air. That is the end of the run, not news about the link.

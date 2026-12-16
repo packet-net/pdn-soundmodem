@@ -7,6 +7,7 @@ using Packet.Core;
 using Packet.SoundModem.OfdmFmTool;
 using Packet.SoundModem.OfdmFmTool.Ax25;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
+using OfdmFmAx25Transport = Packet.Ax25.OfdmFm.OfdmFmAx25Transport;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 
