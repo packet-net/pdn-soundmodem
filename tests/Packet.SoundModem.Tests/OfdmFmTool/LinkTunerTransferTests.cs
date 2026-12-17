@@ -8,7 +8,7 @@ namespace Packet.SoundModem.Tests.OfdmFmTool;
 
 /// <summary>
 /// The tool's simulated AX.25 transfers with the tuner using the modem's burst room and reply wait against the arithmetic it replaced. The seed drives the station's own randomness through the bench's
-/// station seed; every seed is reported. The one-way transfer uses the bench's own ledger for T1 expiries, wrong expiries, retransmissions and polls; the two-way transfer has both ends sending I frames
+/// station seed; every seed is reported. The one-way transfer uses the bench's own ledger for T1 expiries, wrong expiries (before a reply on its way), retransmissions and polls; the two-way transfer has both ends sending I frames
 /// while the answerer sends 20000 bytes and the caller sends long lines.
 /// </summary>
 [Collection(nameof(LinkTunerTransferTests))]
@@ -34,8 +34,13 @@ public class LinkTunerTransferTests
         }
     }
 
+    /// <summary>
+    /// The answerer's fourth key-up and later are heard through noise. Since M0LTE.OfdmFm 0.8.2 holds a reply turn for the host's datagrams (M0LTE.OfdmFm#106), that fourth key-up carries the first full window, so on most seeds
+    /// the window is lost with either tuning, and which end's T1 runs out first after it decides whether recovery takes one expiry or two. Expiry and poll counts per seed follow that race, not the timer's length, and are reported,
+    /// not compared. What the tuner owns is compared: per seed, no expiry before a reply that was on its way and no more collisions; over the 32 seeds, the delivered total and the frames sent twice.
+    /// </summary>
     [Fact]
-    public async Task A_path_that_steps_down_over_the_32_seed_grid_has_no_more_wrong_or_total_expiries_and_keeps_the_total_within_one_percent()
+    public async Task A_path_that_steps_down_over_the_32_seed_grid_never_expires_before_a_reply_on_its_way_and_keeps_the_total_and_the_repeats()
     {
         var results = new List<(int Seed, TransferResult Before, TransferResult After)>();
         for (int seed = 1; seed <= 32; seed++)
@@ -48,18 +53,44 @@ public class LinkTunerTransferTests
 
         double beforeTotal = results.Sum(r => r.Before.BytesPerSecond);
         double afterTotal = results.Sum(r => r.After.BytesPerSecond);
-        Console.WriteLine($"stepped total: before {beforeTotal:0.00} B/s, after {afterTotal:0.00} B/s, collisions before {results.Sum(r => r.Before.Collisions)} after {results.Sum(r => r.After.Collisions)}");
+        long beforeRepeats = results.Sum(r => r.Before.Retransmissions);
+        long afterRepeats = results.Sum(r => r.After.Retransmissions);
+        Console.WriteLine(
+            $"stepped total: before {beforeTotal:0.00} B/s, {results.Sum(r => r.Before.T1Expiries)} T1 ({results.Sum(r => r.Before.WrongT1Expiries)} wrong), {beforeRepeats} repeats, {results.Sum(r => r.Before.Polls)} polls, {results.Sum(r => r.Before.Collisions)} collisions; "
+            + $"after {afterTotal:0.00} B/s, {results.Sum(r => r.After.T1Expiries)} T1 ({results.Sum(r => r.After.WrongT1Expiries)} wrong), {afterRepeats} repeats, {results.Sum(r => r.After.Polls)} polls, {results.Sum(r => r.After.Collisions)} collisions");
         foreach ((int seed, TransferResult before, TransferResult after) in results)
         {
             after.Completed.Should().BeTrue($"stepped seed {seed}: every byte arrived");
             after.Collisions.Should().BeLessThanOrEqualTo(before.Collisions, $"stepped seed {seed} collides no more than the old guess");
-            after.WrongT1Expiries.Should().BeLessThanOrEqualTo(before.WrongT1Expiries, $"stepped seed {seed} has no more wrong T1 expiries than the old guess");
-            after.T1Expiries.Should().BeLessThanOrEqualTo(before.T1Expiries, $"stepped seed {seed} expires no more than the old guess");
-            after.Retransmissions.Should().BeLessThanOrEqualTo(before.Retransmissions, $"stepped seed {seed} sends no more frames twice than the old guess");
-            after.Polls.Should().BeLessThanOrEqualTo(before.Polls, $"stepped seed {seed} polls no more than the old guess");
+            after.WrongT1Expiries.Should().Be(0, $"stepped seed {seed}: no timer expires before a reply that was on its way");
         }
 
         afterTotal.Should().BeGreaterThanOrEqualTo(beforeTotal * 0.99, "the 32-seed delivered total is within 1 percent of the old guess");
+        afterRepeats.Should().BeLessThanOrEqualTo(beforeRepeats, "over the 32 seeds the tuner sends no more frames twice than the old guess");
+    }
+
+    /// <summary>
+    /// The wrong-expiry count catches a timer that is too short. On the clean path a 2 s T1 runs out while the peer's acknowledgement is still to come or on the air, which the tuner's timer never does (see the clean test above).
+    /// </summary>
+    [Fact]
+    public async Task A_T1_too_short_for_the_turn_is_counted_as_expiring_before_a_reply_on_its_way()
+    {
+        await using var bench = new Ax25Bench(noiseSeed: 1, stationSeed: 1);
+        await bench.StartAsync();
+        bench.Caller.Link.TuningOverride = TooShort;
+        bench.Answerer.Link.TuningOverride = TooShort;
+        TransferResult run = await bench.TransferAsync(5000);
+        Report("too-short T1, clean seed 1", run, run);
+
+        run.T1Expiries.Should().BeGreaterThan(0, "a 2 s timer runs out inside one turn");
+        run.WrongT1Expiries.Should().BeGreaterThan(0, "a timer that runs out while the reply is coming is counted wrong");
+    }
+
+    /// <summary>The old guess's window with a 2 s T1 once the link is located: shorter than any turn on this path.</summary>
+    private static Tuning TooShort(LinkStateEvent? state)
+    {
+        Tuning guess = OldGuess(state);
+        return guess.T1V == LinkTuner.FirstContactT1 ? guess : guess with { T1V = TimeSpan.FromSeconds(2) };
     }
 
     [Fact]
