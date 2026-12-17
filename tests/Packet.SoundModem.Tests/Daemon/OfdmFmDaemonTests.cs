@@ -123,6 +123,20 @@ public class OfdmFmDaemonTests : IDisposable
     }
 
     [Fact]
+    public void A_Run_Log_Path_Loads_On_An_Ofdm_Fm_Entry_And_Is_Refused_On_Another_Mode()
+    {
+        (DaemonConfig? config, string error) = Load("""{"subChannel":0,"mode":"ofdm-fm","runLog":"/tmp/run.jsonl"}""");
+
+        error.Should().BeEmpty();
+        config!.Modems[0].RunLog.Should().Be("/tmp/run.jsonl");
+
+        (DaemonConfig? other, string refused) = Load("""{"subChannel":0,"mode":"afsk1200","runLog":"/tmp/run.jsonl"}""");
+
+        other.Should().BeNull();
+        refused.Should().Contain("\"runLog\"").And.Contain("only an \"ofdm-fm\" entry takes one");
+    }
+
+    [Fact]
     public async Task The_Station_Is_A_Modem_Driven_Port_And_Transmits_Nothing_Without_A_Callsign()
     {
         var channel = new SoundModemChannel(48000);

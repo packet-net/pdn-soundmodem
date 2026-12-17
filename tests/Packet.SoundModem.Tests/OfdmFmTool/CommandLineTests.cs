@@ -60,6 +60,15 @@ public class CommandLineTests
     }
 
     [Fact]
+    public void The_run_log_file_is_read()
+    {
+        ParseResult result = CommandLine.Parse(["listen", "--device", "d", "--call", "G4ABC", "--run-log", "run.jsonl"]);
+
+        result.Options!.RunLogFile.Should().Be("run.jsonl");
+        CommandLine.Parse(["listen", "--device", "d", "--call", "G4ABC"]).Options!.RunLogFile.Should().BeNull();
+    }
+
+    [Fact]
     public void The_lead_in_is_none_unless_a_bench_run_asks_for_one()
     {
         CommandLine.Parse(["ping", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--to", "M0XYZ"]).Options!.LeadInMilliseconds.Should().Be(0);
@@ -172,7 +181,7 @@ public class CommandLineTests
     public void The_usage_text_is_plain_ascii_and_names_every_option()
     {
         Usage.Text.Should().MatchRegex("^[\\x20-\\x7e\\n]+$");
-        foreach (string option in new[] { "--device", "--ptt", "--call", "--to", "--count", "--size", "--once", "--detail", "--log", "--record", "--txdelay", "--format", "--version", "formats" })
+        foreach (string option in new[] { "--device", "--ptt", "--call", "--to", "--count", "--size", "--once", "--detail", "--log", "--record", "--run-log", "--txdelay", "--format", "--version", "formats" })
         {
             Usage.Text.Should().Contain(option);
         }

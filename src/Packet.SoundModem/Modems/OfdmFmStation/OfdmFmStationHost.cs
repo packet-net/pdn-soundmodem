@@ -8,6 +8,9 @@ using OfdmStation = M0LTE.OfdmFm.Station;
 
 namespace Packet.SoundModem.Modems.OfdmFmStation;
 
+/// <summary>A datagram the host accepted for sending: what the caller asked for, as <see cref="OfdmFmStationHost.Send"/> was given it.</summary>
+public readonly record struct SendAcceptedEvent(HostTag Tag, LinkAddress To, byte Protocol, int Bytes, bool ReportWanted, SendPriority Priority, int? Format);
+
 /// <summary>Settings of an <see cref="OfdmFmStationHost"/> that only tests need.</summary>
 public sealed class OfdmFmStationHostOptions
 {
@@ -412,6 +415,11 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     /// <summary>A burst addressed to this station was heard and not decoded. Same rules as <see cref="Received"/>.</summary>
     public event Action<BurstNotDecodedEvent>? BurstNotDecoded;
 
+    /// <summary>
+    /// A datagram was accepted by <see cref="Send"/>. Raised on the calling thread, inside the host's lock: return promptly and do not call the host. For the run log, which records whether a path report was asked for.
+    /// </summary>
+    public event Action<SendAcceptedEvent>? SendAccepted;
+
     /// <summary>The queue to a station became full or has drained enough to take datagrams again. Same rules as <see cref="Received"/>.</summary>
     public event Action<CongestionEvent>? Congestion;
 
@@ -551,6 +559,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
             if (result == SendResult.Accepted)
             {
                 _outstanding[tag] = _outstanding.TryGetValue(tag, out int count) ? count + 1 : 1;
+                SendAccepted?.Invoke(new SendAcceptedEvent(tag, to, protocol, datagram.Length, reportWanted, priority, format));
             }
 
             return result;

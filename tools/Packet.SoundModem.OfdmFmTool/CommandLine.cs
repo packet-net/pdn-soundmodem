@@ -65,6 +65,8 @@ internal sealed record ToolOptions
 
     public string? RecordFile { get; init; }
 
+    public string? RunLogFile { get; init; }
+
     public const int DefaultCount = 5;
 
     public const int DefaultSize = 32;
@@ -87,7 +89,7 @@ internal static class CommandLine
 {
     private const string SeeHelp = ": see pdn-ofdm --help";
 
-    private static readonly string[] ValueOptions = ["--device", "--ptt", "--call", "--to", "--count", "--size", "--get", "--carrier", "--txdelay", "--log", "--record", "--format", "--level", "--occupied-bandwidth-khz"];
+    private static readonly string[] ValueOptions = ["--device", "--ptt", "--call", "--to", "--count", "--size", "--get", "--carrier", "--txdelay", "--log", "--run-log", "--record", "--format", "--level", "--occupied-bandwidth-khz"];
 
     public static ParseResult Parse(IReadOnlyList<string> args)
     {
@@ -364,6 +366,7 @@ internal static class CommandLine
             Detail = detail,
             LogFile = values.GetValueOrDefault("--log"),
             RecordFile = values.GetValueOrDefault("--record"),
+            RunLogFile = values.GetValueOrDefault("--run-log"),
         });
     }
 

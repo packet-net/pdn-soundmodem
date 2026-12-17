@@ -31,6 +31,7 @@ internal sealed class OfdmFmStationService : IDisposable
     private readonly TimeProvider _time;
     private readonly Lock _peersGate = new();
     private readonly Dictionary<string, OfdmPeerState> _peers = [];
+    private readonly OfdmFmRunLog? _runLog;
     private volatile string? _callsign;
     private bool _disposed;
 
@@ -99,6 +100,28 @@ internal sealed class OfdmFmStationService : IDisposable
         IdentificationNote? note = identificationNotePath is null
             ? null
             : new IdentificationNote(identificationNotePath, _time, _journal.WriteError);
+
+        if (config.RunLog is { } runLogPath)
+        {
+            try
+            {
+                _runLog = OfdmFmRunLog.OpenFile(runLogPath, _time, line => _journal.Write($"ofdm-fm: {line}"));
+                _runLog.Attach(_host, new OfdmFmRunInfo(
+                    "pdn-soundmodem",
+                    typeof(OfdmFmStationService).Assembly.GetName().Version?.ToString(),
+                    Settings:
+                    [
+                        new("sub_channel", _subChannel.ToString(CultureInfo.InvariantCulture)),
+                        new("occupied_bandwidth_khz", config.OccupiedBandwidthKhz?.ToString(CultureInfo.InvariantCulture) ?? "none"),
+                    ]));
+                _journal.Write($"ofdm-fm: run log {runLogPath}");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                _journal.Write($"ofdm-fm: cannot open the run log {runLogPath}: {e.Message}");
+                _runLog = null;
+            }
+        }
 
         _host.Notice += line => _journal.Write($"ofdm-fm: {line}");
         _host.Identified += e => _journal.Write($"ofdm-fm: heard {e.Callsign} identify");
@@ -368,5 +391,6 @@ internal sealed class OfdmFmStationService : IDisposable
         _disposed = true;
         _port.Dispose();
         _host.Dispose();
+        _runLog?.Dispose();
     }
 }
