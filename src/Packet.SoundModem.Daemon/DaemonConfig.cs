@@ -121,6 +121,17 @@ public sealed class ModemConfig
     public double? OccupiedBandwidthKhz { get; set; }
 
     /// <summary>
+    /// <c>ofdm-fm</c> only: a file the station appends a JSON Lines record of every burst and change of
+    /// link state to, for working out afterwards how a run went. Omit (the default) for no run log.
+    /// </summary>
+    /// <remarks>
+    /// The same log as <c>pdn-ofdm --run-log</c>; the records are described in
+    /// docs/17-ofdm-fm-run-log.md. The file is opened for appending when the daemon starts. A file
+    /// that cannot be opened is reported in the journal and the station runs without a log.
+    /// </remarks>
+    public string? RunLog { get; set; }
+
+    /// <summary>
     /// Watch this ARDOP modem's own slot and tell the TNC when somebody else is using it
     /// (<c>BUSY TRUE</c>/<c>BUSY FALSE</c>, and <c>ConRejBusy</c> under <c>BUSYBLOCK</c>).
     /// <b>Off by default</b>, and meaningful only on an <c>ardop</c> entry.
@@ -2120,6 +2131,13 @@ public sealed class DaemonConfig
         {
             throw new InvalidDataException(
                 "two modems have \"mode\": \"ofdm-fm\": only one per channel; remove one.");
+        }
+
+        foreach (ModemConfig other in config.Modems.Where(m => m.RunLog is not null && !IsOfdmFm(m.Mode)))
+        {
+            throw new InvalidDataException(
+                $"modem {other.SubChannel} is \"mode\": \"{other.Mode}\" with \"runLog\": "
+                + "only an \"ofdm-fm\" entry takes one; remove it.");
         }
 
         foreach (ModemConfig other in config.Modems.Where(m => m.OccupiedBandwidthKhz is not null && !IsOfdmFm(m.Mode)))

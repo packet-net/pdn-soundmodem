@@ -229,6 +229,7 @@ internal static class Runner
         AppDomain.CurrentDomain.UnhandledException += crashRelease;
         Thread? listening = null;
         AudioRecorder? recorder = null;
+        OfdmFmRunLog? runLog = null;
         OfdmFmStationHost? host = null;
         ToolSession? session = null;
         Ax25Link? ax25 = null;
@@ -279,6 +280,32 @@ internal static class Runner
                 BurstLevelDb = options.TransmitLevelDb,
                 OccupiedBandwidthKhz = options.OccupiedBandwidthKhz,
             });
+            if (options.RunLogFile is not null)
+            {
+                try
+                {
+                    runLog = OfdmFmRunLog.OpenFile(options.RunLogFile, time, log.Write);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                {
+                    log.Write($"cannot open the run log: {e.Message}");
+                    return 2;
+                }
+
+                runLog.Attach(host, new OfdmFmRunInfo(
+                    "pdn-ofdm",
+                    OfdmFmRunLog.ProgramVersion(typeof(Versions).Assembly),
+                    options.Call,
+                    options.Device,
+                    [
+                        new("verb", options.Verb.ToString().ToLowerInvariant()),
+                        new("txdelay_ms", options.LeadInMilliseconds.ToString(CultureInfo.InvariantCulture)),
+                        new("level_db", options.TransmitLevelDb.ToString("0.0", CultureInfo.InvariantCulture)),
+                        new("occupied_bandwidth_khz", options.OccupiedBandwidthKhz?.ToString(CultureInfo.InvariantCulture) ?? "none"),
+                        new("carrier", options.Carrier ?? "none"),
+                    ]));
+            }
+
             session = new ToolSession(host, options.Call, options.To, options.Detail, canTransmit, log, time, note) { Ax25Mode = options.Verb is Verb.Answer or Verb.Call };
             if (session.Start() is string notReady)
             {
@@ -349,6 +376,7 @@ internal static class Runner
             // The receive thread has stopped, so the station's clock now covers the whole run.
             session?.EndOfRun();
             host?.Dispose();
+            runLog?.Dispose();
             station?.Dispose();
             if (session is not null)
             {

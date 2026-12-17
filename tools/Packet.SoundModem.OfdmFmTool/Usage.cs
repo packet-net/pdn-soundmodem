@@ -43,6 +43,7 @@ internal static class Usage
                            peak deviation and the trace says the cap is unverified.
           --detail         Trace in detail.
           --log FILE       Append every line to FILE.
+          --run-log FILE   Append a JSON Lines record of every burst to FILE.
           --record FILE    Write the received audio to FILE, 48 kHz mono WAV.
           --version        Print the tool and modem library versions.
         """;

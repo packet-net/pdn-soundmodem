@@ -123,6 +123,54 @@ public class OfdmFmDaemonTests : IDisposable
     }
 
     [Fact]
+    public void A_Run_Log_Path_Loads_On_An_Ofdm_Fm_Entry_And_Is_Refused_On_Another_Mode()
+    {
+        (DaemonConfig? config, string error) = Load("""{"subChannel":0,"mode":"ofdm-fm","runLog":"/tmp/run.jsonl"}""");
+
+        error.Should().BeEmpty();
+        config!.Modems[0].RunLog.Should().Be("/tmp/run.jsonl");
+
+        (DaemonConfig? other, string refused) = Load("""{"subChannel":0,"mode":"afsk1200","runLog":"/tmp/run.jsonl"}""");
+
+        other.Should().BeNull();
+        refused.Should().Contain("\"runLog\"").And.Contain("only an \"ofdm-fm\" entry takes one");
+    }
+
+    [Fact]
+    public void The_Daemon_Writes_A_Run_Log_With_A_Start_And_An_End_Record()
+    {
+        string path = Path.Combine(_dir, "run.jsonl");
+        var channel = new SoundModemChannel(48000);
+        var journal = new StationJournal("", _ => { }, _ => { });
+        var config = new ModemConfig { SubChannel = 0, Mode = "ofdm-fm", RunLog = path };
+        using (var service = new OfdmFmStationService(
+            channel, config, journal, page: null, options: new() { RunJobsInline = true }))
+        {
+            service.SetIdentity("M0LTE");
+        }
+
+        string[] lines = File.ReadAllLines(path);
+        lines.Should().HaveCountGreaterThanOrEqualTo(2);
+        lines[0].Should().StartWith("{\"kind\":\"start\"").And.Contain("\"program\":\"pdn-soundmodem\"");
+        lines[^1].Should().StartWith("{\"kind\":\"end\"");
+    }
+
+    [Fact]
+    public void A_Run_Log_That_Cannot_Be_Opened_Is_Reported_And_The_Station_Runs_Without_It()
+    {
+        var channel = new SoundModemChannel(48000);
+        var lines = new List<string>();
+        var journal = new StationJournal("", lines.Add, lines.Add);
+        var config = new ModemConfig { SubChannel = 0, Mode = "ofdm-fm", RunLog = Path.Combine(_dir, "no-such-dir", "run.jsonl") };
+
+        using var service = new OfdmFmStationService(
+            channel, config, journal, page: null, options: new() { RunJobsInline = true });
+
+        lines.Should().Contain(l => l.Contains("cannot open the run log"));
+        service.SetIdentity("M0LTE").Should().Be(Packet.ModemHost.IdentityResult.Accepted);
+    }
+
+    [Fact]
     public async Task The_Station_Is_A_Modem_Driven_Port_And_Transmits_Nothing_Without_A_Callsign()
     {
         var channel = new SoundModemChannel(48000);
