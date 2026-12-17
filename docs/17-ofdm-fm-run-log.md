@@ -4,7 +4,7 @@ A run log is a file with one line of JSON for every burst your OFDM-FM station s
 
 ## Turn it on
 
-For `pdn-ofdm`, add `--run-log FILE.jsonl`. For the daemon, add `"runLog": "/var/log/pdn-soundmodem/run.jsonl"` to the `ofdm-fm` modem entry. The file is appended to, never rewritten, so several runs can share one file; each starts with its own `start` record. If the file cannot be opened the daemon says so in the journal and carries on without it; `pdn-ofdm` stops.
+For `pdn-ofdm`, add `--run-log FILE.jsonl`. For the daemon, add `"runLog": "/var/lib/pdn-soundmodem/run.jsonl"` to the `ofdm-fm` modem entry. The file is appended to, never rewritten, so several runs can share one file; each starts with its own `start` record. If the file cannot be opened the daemon says so in the journal and carries on without it; `pdn-ofdm` stops.
 
 Writing never slows or disturbs the modem. If a write fails the log says so once and stops; the station carries on.
 
@@ -41,11 +41,11 @@ Times that go with a burst (`expected_end_s`, `out_s`) are on the `t` clock. Num
 | `notice` | A line the station gave the operator | `text` |
 | `end` | Once, last, when the log is closed cleanly | `audio_lost`, `bursts_dropped`, `key_up_leads` (per sender: `from_key`, `measured`, `unmeasured`, `min_ms`, `median_ms`, `max_ms`), `counts` (records written, by kind) |
 
-Addresses are text: the callsign when it is printable, `*` for everyone, `key:` and eight hex digits when only the station's number is known, and `0x` and hex otherwise. `format` is the station's format number and `band` is its band, 0 (widest) to 7. `audio_lost` and `bursts_dropped` are counts since the station started, so a rise between two lines is a loss.
+Addresses are text: the callsign when it is printable, `*` for everyone, `key:` and eight hex digits when only the station's number is known, and `0x` and hex otherwise. `format` is the station's format number and `band` is its band, 0 (widest) to 7. `audio_lost` and `bursts_dropped` are counts since the station started, read when the line is written, so a rise between two lines is a loss.
 
-A `decoded` line with `datagrams` of 0 is a burst with no payload, such as a report or an announcement. `quality_db` is the lowest of its datagrams' receive quality. A `failed` line says only that the burst was heard and not decoded; the station does not say why.
+A `decoded` line with `datagrams` of 0 carried nothing for you: a report or an announcement, or a data burst for another station. `quality_db` is the lowest of its datagrams' receive quality. A `failed` line says only that the burst was heard and not decoded; the station does not say why.
 
-A transmit report is asked for with `report_wanted` on the `queued` line, and the answer is the `path_report` line that follows. Join them by time and address.
+A transmit report is asked for with `report_wanted` on the `queued` line, and the answer is the `path_report` line that follows. Join them by time and address. A `congestion` or `dropped` line can come before its `queued` line, so do not rely on the order of those three.
 
 ## Join it to a track
 
@@ -55,4 +55,4 @@ The log has no position of its own. Record a track on a phone or from gpsd as GP
 python3 scripts/ofdm-run-log.py run.jsonl --gpx drive.gpx --tolerance 5 --out summary
 ```
 
-That writes `summary-bursts.csv` (one row per burst line, with the nearest track point's latitude, longitude and its distance in seconds) and `summary-minutes.csv` (counts, mean receive quality and mean busy share per minute). A burst with no track point within `--tolerance` seconds (5 by default) gets empty position fields. Without `--gpx` the two files are written with no position. The phone's and the station's clocks need to agree to within the tolerance: set both from NTP.
+That writes `summary-bursts.csv` (one row per burst line, with the nearest track point's latitude, longitude and its distance in seconds) and `summary-minutes.csv` (counts, mean receive quality and mean busy share per minute; `no_payload` counts decoded bursts that carried nothing for you). A burst with no track point within `--tolerance` seconds (5 by default) gets empty position fields. Without `--gpx` the two files are written with no position. The phone's and the station's clocks need to agree to within the tolerance: set both from NTP.

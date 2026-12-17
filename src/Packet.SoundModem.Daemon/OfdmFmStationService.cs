@@ -108,7 +108,7 @@ internal sealed class OfdmFmStationService : IDisposable
                 _runLog = OfdmFmRunLog.OpenFile(runLogPath, _time, line => _journal.Write($"ofdm-fm: {line}"));
                 _runLog.Attach(_host, new OfdmFmRunInfo(
                     "pdn-soundmodem",
-                    typeof(OfdmFmStationService).Assembly.GetName().Version?.ToString(),
+                    OfdmFmRunLog.ProgramVersion(typeof(OfdmFmStationService).Assembly),
                     Settings:
                     [
                         new("sub_channel", _subChannel.ToString(CultureInfo.InvariantCulture)),

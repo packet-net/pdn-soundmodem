@@ -42,15 +42,18 @@ public sealed class OfdmFmRunLog : IDisposable
     private readonly bool _leaveOpen;
     private readonly TimeProvider _time;
     private readonly Action<string>? _failure;
-    private readonly BlockingCollection<byte[]> _queue = [];
+    private readonly BlockingCollection<Item> _queue = [];
     private readonly Thread _writer;
     private readonly Lock _gate = new();
     private readonly SortedDictionary<string, long> _counts = new(StringComparer.Ordinal);
-    private readonly Queue<OpenBurst> _open = new();
+    private readonly List<OpenBurst> _open = [];
     private OfdmFmStationHost? _host;
     private volatile bool _disposed;
     private volatile bool _failed;
     private long _written;
+
+    /// <summary>A line to write; <c>Counters</c> asks the writer thread to add the loss counters as it writes it.</summary>
+    private readonly record struct Item(byte[] Line, bool Counters);
 
     private sealed class OpenBurst(ReceivingEvent header)
     {
@@ -206,7 +209,7 @@ public sealed class OfdmFmRunLog : IDisposable
 
     private void Run()
     {
-        foreach (byte[] line in _queue.GetConsumingEnumerable())
+        foreach (Item item in _queue.GetConsumingEnumerable())
         {
             if (_failed)
             {
@@ -215,7 +218,7 @@ public sealed class OfdmFmRunLog : IDisposable
 
             try
             {
-                _sink.Write(line);
+                _sink.Write(item.Counters ? WithCounters(item.Line) : item.Line);
                 if (_queue.Count == 0)
                 {
                     _sink.Flush();
@@ -226,6 +229,23 @@ public sealed class OfdmFmRunLog : IDisposable
                 Fail(e);
             }
         }
+    }
+
+    // The loss counters are read here, on the writer thread, never in a handler: the handler contract allows only NowSeconds. Both are lock-free reads (an Interlocked read of the
+    // host's count of lost audio and a Volatile read of the station's count of dropped bursts), so they take no lock and are safe from any thread. They are the values when the line is written.
+    private byte[] WithCounters(byte[] line)
+    {
+        OfdmFmStationHost? host = _host;
+        if (host is null)
+        {
+            return line;
+        }
+
+        byte[] extra = Encoding.ASCII.GetBytes($",\"audio_lost\":{host.AudioLostCount.ToString(CultureInfo.InvariantCulture)},\"bursts_dropped\":{host.BurstsDropped.ToString(CultureInfo.InvariantCulture)}}}\n");
+        var joined = new byte[line.Length - 2 + extra.Length];
+        line.AsSpan(0, line.Length - 2).CopyTo(joined);
+        extra.CopyTo(joined, line.Length - 2);
+        return joined;
     }
 
     private void Fail(Exception e)
@@ -257,7 +277,7 @@ public sealed class OfdmFmRunLog : IDisposable
         return sb.ToString();
     }
 
-    private void Emit(Rec record)
+    private void Emit(Rec record, bool counters = false)
     {
         byte[] line = record.Finish();
         lock (_gate)
@@ -265,14 +285,14 @@ public sealed class OfdmFmRunLog : IDisposable
             _counts[record.Kind] = _counts.GetValueOrDefault(record.Kind) + 1;
         }
 
-        TryAdd(line);
+        TryAdd(line, counters);
     }
 
-    private void TryAdd(byte[] line)
+    private void TryAdd(byte[] line, bool counters = false)
     {
         try
         {
-            if (_queue.TryAdd(line))
+            if (_queue.TryAdd(new Item(line, counters)))
             {
                 Interlocked.Increment(ref _written);
             }
@@ -295,7 +315,7 @@ public sealed class OfdmFmRunLog : IDisposable
         r.Int("schema", SchemaVersion);
         r.Str("program", info.Program);
         r.Str("version", info.Version);
-        r.Str("library", $"M0LTE.OfdmFm {VersionOf(typeof(OfdmStation).Assembly)}");
+        r.Str("library", $"M0LTE.OfdmFm {ProgramVersion(typeof(OfdmStation).Assembly)}");
         r.Str("callsign", info.Callsign);
         r.Str("device", info.Device);
         if (info.Settings is { Count: > 0 })
@@ -341,7 +361,8 @@ public sealed class OfdmFmRunLog : IDisposable
         return r.Finish();
     }
 
-    private static string VersionOf(System.Reflection.Assembly assembly)
+    /// <summary>An assembly's informational version without the build metadata after a plus, else its assembly version: the version a program names itself by.</summary>
+    public static string ProgramVersion(System.Reflection.Assembly assembly)
     {
         string? informational = assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
             .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion;
@@ -352,7 +373,7 @@ public sealed class OfdmFmRunLog : IDisposable
 
     // ---- the host's events ----
 
-    private void OnSendAccepted(SendAcceptedEvent e)
+    internal void OnSendAccepted(SendAcceptedEvent e)
     {
         if (_disposed)
         {
@@ -372,7 +393,7 @@ public sealed class OfdmFmRunLog : IDisposable
         Emit(r);
     }
 
-    private void OnTransmitted(TransmittedEvent e)
+    internal void OnTransmitted(TransmittedEvent e)
     {
         if (_disposed)
         {
@@ -394,7 +415,7 @@ public sealed class OfdmFmRunLog : IDisposable
         Emit(r);
     }
 
-    private void OnDropped(DroppedEvent e)
+    internal void OnDropped(DroppedEvent e)
     {
         if (_disposed)
         {
@@ -408,7 +429,7 @@ public sealed class OfdmFmRunLog : IDisposable
         Emit(r);
     }
 
-    private void OnModemSent(ModemSentEvent e)
+    internal void OnModemSent(ModemSentEvent e)
     {
         if (_disposed)
         {
@@ -423,8 +444,10 @@ public sealed class OfdmFmRunLog : IDisposable
         Emit(r);
     }
 
-    // A burst's datagrams arrive between its Receiving and its BurstFinished. The brackets close in the order they opened, so a datagram belongs to the oldest one open.
-    private void OnReceiving(ReceivingEvent e)
+    // What the contract promises is that a burst's BurstFinished carries the same From as its Receiving, not that brackets close in the order they opened: the station keeps overlapping bursts sorted
+    // by start sample, so two senders' bursts can close out of header order. A burst is therefore closed, and a datagram attributed, by sender: to the oldest open burst with the same From, else (a datagram
+    // whose sender was learned from the burst) the oldest open burst with no sender known, else the oldest open one.
+    internal void OnReceiving(ReceivingEvent e)
     {
         if (_disposed)
         {
@@ -433,11 +456,11 @@ public sealed class OfdmFmRunLog : IDisposable
 
         lock (_gate)
         {
-            _open.Enqueue(new OpenBurst(e));
+            _open.Add(new OpenBurst(e));
         }
     }
 
-    private void OnReceived(ReceivedEvent e)
+    internal void OnReceived(ReceivedEvent e)
     {
         if (_disposed)
         {
@@ -449,7 +472,9 @@ public sealed class OfdmFmRunLog : IDisposable
         OpenBurst? burst;
         lock (_gate)
         {
-            _open.TryPeek(out burst);
+            burst = e.From is { } from
+                ? _open.Find(o => SameSender(o.Header.From, from)) ?? _open.Find(o => o.Header.From.IsEmpty) ?? (_open.Count > 0 ? _open[0] : null)
+                : _open.Count > 0 ? _open[0] : null;
         }
 
         if (burst is null)
@@ -478,7 +503,10 @@ public sealed class OfdmFmRunLog : IDisposable
         burst.For ??= forAddress;
     }
 
-    private void OnBurstFinished(BurstFinishedEvent e)
+    private static bool SameSender(LinkAddress a, LinkAddress b) =>
+        a.IsEmpty ? b.IsEmpty : !b.IsEmpty && a.Key == b.Key;
+
+    internal void OnBurstFinished(BurstFinishedEvent e)
     {
         if (_disposed)
         {
@@ -488,7 +516,11 @@ public sealed class OfdmFmRunLog : IDisposable
         OpenBurst? burst;
         lock (_gate)
         {
-            _open.TryDequeue(out burst);
+            burst = _open.Find(o => SameSender(o.Header.From, e.From)) ?? (_open.Count > 0 ? _open[0] : null);
+            if (burst is not null)
+            {
+                _open.Remove(burst);
+            }
         }
 
         Rec r = Begin(e.Decoded ? "decoded" : "failed");
@@ -507,16 +539,10 @@ public sealed class OfdmFmRunLog : IDisposable
             }
         }
 
-        if (!e.Decoded && _host is { } host)
-        {
-            r.Int("audio_lost", host.AudioLostCount);
-            r.Int("bursts_dropped", host.BurstsDropped);
-        }
-
-        Emit(r);
+        Emit(r, counters: !e.Decoded);
     }
 
-    private void OnBurstNotDecoded(BurstNotDecodedEvent e)
+    internal void OnBurstNotDecoded(BurstNotDecodedEvent e)
     {
         if (_disposed)
         {
@@ -530,7 +556,7 @@ public sealed class OfdmFmRunLog : IDisposable
         Emit(r);
     }
 
-    private void OnPathReport(PathReportEvent e)
+    internal void OnPathReport(PathReportEvent e)
     {
         if (_disposed)
         {
@@ -546,7 +572,7 @@ public sealed class OfdmFmRunLog : IDisposable
         Emit(r);
     }
 
-    private void OnLinkState(LinkStateEvent e)
+    internal void OnLinkState(LinkStateEvent e)
     {
         if (_disposed)
         {
@@ -571,7 +597,7 @@ public sealed class OfdmFmRunLog : IDisposable
         Emit(r);
     }
 
-    private void OnIdentified(IdentifiedEvent e)
+    internal void OnIdentified(IdentifiedEvent e)
     {
         if (_disposed)
         {
@@ -585,7 +611,7 @@ public sealed class OfdmFmRunLog : IDisposable
         Emit(r);
     }
 
-    private void OnIdentificationStarted(DateTimeOffset when)
+    internal void OnIdentificationStarted(DateTimeOffset when)
     {
         if (_disposed)
         {
@@ -597,7 +623,7 @@ public sealed class OfdmFmRunLog : IDisposable
         Emit(r);
     }
 
-    private void OnMorseIdentSent(string text)
+    internal void OnMorseIdentSent(string text)
     {
         if (_disposed)
         {
@@ -610,7 +636,7 @@ public sealed class OfdmFmRunLog : IDisposable
         Emit(r);
     }
 
-    private void OnChannelBusy(ChannelBusyEvent e)
+    internal void OnChannelBusy(ChannelBusyEvent e)
     {
         if (_disposed)
         {
@@ -622,7 +648,7 @@ public sealed class OfdmFmRunLog : IDisposable
         Emit(r);
     }
 
-    private void OnOccupancy(ChannelOccupancyEvent e)
+    internal void OnOccupancy(ChannelOccupancyEvent e)
     {
         if (_disposed)
         {
@@ -632,16 +658,10 @@ public sealed class OfdmFmRunLog : IDisposable
         Rec r = Begin("occupancy");
         r.Share("minute", e.LastMinute);
         r.Share("ten_minutes", e.LastTenMinutes);
-        if (_host is { } host)
-        {
-            r.Int("audio_lost", host.AudioLostCount);
-            r.Int("bursts_dropped", host.BurstsDropped);
-        }
-
-        Emit(r);
+        Emit(r, counters: true);
     }
 
-    private void OnCongestion(CongestionEvent e)
+    internal void OnCongestion(CongestionEvent e)
     {
         if (_disposed)
         {
@@ -654,7 +674,7 @@ public sealed class OfdmFmRunLog : IDisposable
         Emit(r);
     }
 
-    private void OnNotice(string line)
+    internal void OnNotice(string line)
     {
         if (_disposed)
         {

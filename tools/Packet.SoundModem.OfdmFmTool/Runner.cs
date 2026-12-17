@@ -286,7 +286,7 @@ internal static class Runner
                 {
                     runLog = OfdmFmRunLog.OpenFile(options.RunLogFile, time, log.Write);
                 }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
                 {
                     log.Write($"cannot open the run log: {e.Message}");
                     return 2;
@@ -294,7 +294,7 @@ internal static class Runner
 
                 runLog.Attach(host, new OfdmFmRunInfo(
                     "pdn-ofdm",
-                    typeof(Versions).Assembly.GetName().Version?.ToString(),
+                    OfdmFmRunLog.ProgramVersion(typeof(Versions).Assembly),
                     options.Call,
                     options.Device,
                     [

@@ -91,9 +91,11 @@ def main():
             kind = r.get("kind")
             when = parse_utc(r["utc"])
             minute = when.strftime("%Y-%m-%dT%H:%MZ")
-            m = minutes.setdefault(minute, {"tx": 0, "decoded": 0, "failed": 0, "quality": [], "busy": []})
+            m = minutes.setdefault(minute, {"tx": 0, "decoded": 0, "no_payload": 0, "failed": 0, "quality": [], "busy": []})
             if kind == "transmitted":
                 m["tx"] += 1
+            elif kind == "decoded" and r.get("datagrams", 0) == 0:
+                m["no_payload"] += 1
             elif kind == "decoded":
                 m["decoded"] += 1
                 if "quality_db" in r:
@@ -120,12 +122,12 @@ def main():
 
     with open(f"{args.out}-minutes.csv", "w", newline="", encoding="ascii") as out:
         w = csv.writer(out)
-        w.writerow(["minute_utc", "transmitted", "decoded", "failed", "mean_quality_db", "mean_busy"])
+        w.writerow(["minute_utc", "transmitted", "decoded", "no_payload", "failed", "mean_quality_db", "mean_busy"])
         for minute in sorted(minutes):
             m = minutes[minute]
             q = round(sum(m["quality"]) / len(m["quality"]), 2) if m["quality"] else ""
             b = round(sum(m["busy"]) / len(m["busy"]), 3) if m["busy"] else ""
-            w.writerow([minute, m["tx"], m["decoded"], m["failed"], q, b])
+            w.writerow([minute, m["tx"], m["decoded"], m["no_payload"], m["failed"], q, b])
     return 0
 
 

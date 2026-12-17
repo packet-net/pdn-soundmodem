@@ -122,10 +122,12 @@ public partial class OfdmFmRunLogTests
 
         log.Dispose();
         List<JsonElement> records = Parse(sink.ToArray());
-        b.BurstFinished.Should().OnlyContain(f => !f.Decoded);
-        Count(records, "failed").Should().Be(b.BurstFinished.Length);
+        ReceivingEvent damaged = b.Receiving.Should().ContainSingle("the damaged burst's header was read").Subject;
+        b.BurstFinished.Should().ContainSingle().Which.Decoded.Should().BeFalse();
         Count(records, "decoded").Should().Be(0);
-        records.First(r => r.GetProperty("kind").GetString() == "failed").GetProperty("dir").GetString().Should().Be("rx");
+        JsonElement failed = records.Should().ContainSingle(r => r.GetProperty("kind").GetString() == "failed").Subject;
+        failed.GetProperty("dir").GetString().Should().Be("rx");
+        failed.GetProperty("expected_end_s").GetDouble().Should().BeApproximately(damaged.ExpectedEndSeconds, 0.001, "the record is for the damaged burst");
     }
 
     [Fact]
@@ -203,6 +205,102 @@ public partial class OfdmFmRunLogTests
         {
             reported.Should().ContainSingle().Which.Should().StartWith("run log stopped: ");
         }
+    }
+
+    private static ReceivedEvent Datagram(LinkAddress from, double quality) =>
+        new(new byte[10], from, LinkProtocol.NoLayer3, Addressing.ToThisStation, null, quality);
+
+    [Fact]
+    public async Task Bursts_that_close_out_of_header_order_are_matched_by_sender()
+    {
+        await using var rig = new StationRig();
+        var sink = new MemoryStream();
+        var log = new OfdmFmRunLog(sink, rig.Clock, leaveOpen: true);
+        log.Attach(rig.Host, Info);
+        LinkAddress a = LinkAddress.FromAscii("G4ABC");
+        LinkAddress b = LinkAddress.FromAscii("M0XYZ");
+
+        // A's header is read first, then B's; B's burst, with two datagrams, finishes first, then A's, which fails.
+        log.OnReceiving(new ReceivingEvent(a, 10.0));
+        log.OnReceiving(new ReceivingEvent(b, 10.5));
+        log.OnReceived(Datagram(b, 20));
+        log.OnReceived(Datagram(b, 12));
+        log.OnBurstFinished(new BurstFinishedEvent(b, true));
+        log.OnBurstFinished(new BurstFinishedEvent(a, false));
+        log.Dispose();
+
+        List<JsonElement> records = Parse(sink.ToArray());
+        JsonElement decoded = records.Should().ContainSingle(r => r.GetProperty("kind").GetString() == "decoded").Subject;
+        decoded.GetProperty("from").GetString().Should().Be("M0XYZ");
+        decoded.GetProperty("datagrams").GetInt32().Should().Be(2);
+        decoded.GetProperty("bytes").GetInt32().Should().Be(20);
+        decoded.GetProperty("quality_db").GetDouble().Should().Be(12, "the lowest of the burst's datagrams");
+        decoded.GetProperty("expected_end_s").GetDouble().Should().Be(10.5);
+        JsonElement failed = records.Should().ContainSingle(r => r.GetProperty("kind").GetString() == "failed").Subject;
+        failed.GetProperty("from").GetString().Should().Be("G4ABC");
+        failed.GetProperty("expected_end_s").GetDouble().Should().Be(10);
+        failed.TryGetProperty("datagrams", out _).Should().BeFalse("the failed burst took nothing from the other's datagrams");
+        failed.TryGetProperty("audio_lost", out _).Should().BeTrue("the writer adds the loss counters to a failed burst");
+    }
+
+    [Fact]
+    public async Task Two_bursts_from_one_sender_close_in_the_order_they_opened()
+    {
+        await using var rig = new StationRig();
+        var sink = new MemoryStream();
+        var log = new OfdmFmRunLog(sink, rig.Clock, leaveOpen: true);
+        log.Attach(rig.Host, Info);
+        LinkAddress a = LinkAddress.FromAscii("G4ABC");
+
+        log.OnReceiving(new ReceivingEvent(a, 1.0));
+        log.OnReceiving(new ReceivingEvent(a, 2.0));
+        log.OnReceived(Datagram(a, 9));
+        log.OnBurstFinished(new BurstFinishedEvent(a, true));
+        log.OnBurstFinished(new BurstFinishedEvent(a, false));
+        log.Dispose();
+
+        List<JsonElement> records = Parse(sink.ToArray());
+        records.First(r => r.GetProperty("kind").GetString() == "decoded").GetProperty("expected_end_s").GetDouble().Should().Be(1);
+        records.First(r => r.GetProperty("kind").GetString() == "failed").GetProperty("expected_end_s").GetDouble().Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Dispose_unsubscribes_from_every_host_event()
+    {
+        await using var rig = new StationRig();
+        var log = new OfdmFmRunLog(new MemoryStream(), rig.Clock);
+        log.Attach(rig.Host, Info);
+        string[] events = ["SendAccepted", "Transmitted", "Dropped", "ModemSent", "Receiving", "Received", "BurstFinished", "BurstNotDecoded", "PathReport", "LinkState", "Identified", "IdentificationStarted", "MorseIdentSent", "ChannelBusy", "ChannelOccupancyReported", "Congestion", "Notice"];
+        Delegate? Subscribers(string name) => (Delegate?)typeof(OfdmFmStationHost).GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(rig.Host);
+        events.Should().OnlyContain(e => Subscribers(e) != null, "the log was attached");
+
+        log.Dispose();
+
+        events.Should().OnlyContain(e => Subscribers(e) == null, "the log removed every handler it added");
+    }
+
+    [Fact]
+    public async Task The_host_disposed_first_then_the_log_keeps_the_final_drops_and_the_end_record()
+    {
+        await using var rig = new StationRig();
+        var sink = new MemoryStream();
+        var log = new OfdmFmRunLog(sink, rig.Clock, leaveOpen: true);
+        log.Attach(rig.Host, Info);
+        rig.Host.SetIdentity("G4ABC");
+        for (int i = 0; i < 3; i++)
+        {
+            rig.Host.Send(new byte[10], LinkAddress.Everyone, LinkAddress.FromAscii("G4ABC-1"), LinkProtocol.NoLayer3, new HostTag(i)).Should().Be(SendResult.Accepted);
+        }
+
+        rig.Host.Dispose();
+        log.Dispose();
+
+        List<JsonElement> records = Parse(sink.ToArray());
+        List<JsonElement> drops = [.. records.Where(r => r.GetProperty("kind").GetString() == "dropped")];
+        drops.Should().HaveCount(3);
+        drops.Should().OnlyContain(d => d.GetProperty("reason").GetString() == "LinkClosed");
+        records[^1].GetProperty("kind").GetString().Should().Be("end");
+        records[^1].GetProperty("counts").GetProperty("dropped").GetInt32().Should().Be(3);
     }
 
     [Fact]
