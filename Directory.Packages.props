@@ -68,12 +68,13 @@
     <!-- AX.25 codec and link observer from packet.net. AGPL-3.0-or-later since 0.26.0 (0.23.0
          was the last MIT release), the same licence as this repo, like M0LTE.Flex above.
          Packet.Core moves with it: each Packet.Ax25 depends on the matching version. -->
-    <PackageVersion Include="Packet.Ax25" Version="0.57.0" />
-    <PackageVersion Include="Packet.Core" Version="0.57.0" />
-    <PackageVersion Include="Packet.Ax25.OfdmFm" Version="0.57.0" />
+    <PackageVersion Include="Packet.Ax25" Version="0.58.0" />
+    <PackageVersion Include="Packet.Core" Version="0.58.0" />
+    <PackageVersion Include="Packet.Ax25.OfdmFm" Version="0.58.0" />
+    <PackageVersion Include="Packet.Ax25.ModemHost" Version="0.58.0" />
     <!-- The modem-neutral host interface (IPacketModem and its vocabulary), brought in by
-         M0LTE.OfdmFm 0.8.0 and pinned here explicitly to the matching release. -->
-    <PackageVersion Include="Packet.ModemHost" Version="0.1.1" />
+         M0LTE.OfdmFm 0.8.2 and pinned here explicitly to the matching release. -->
+    <PackageVersion Include="Packet.ModemHost" Version="0.1.2" />
 
     <!-- Testing - xUnit v3 with Microsoft Testing Platform (MTP) runner -->
     <PackageVersion Include="xunit.v3" Version="3.2.2" />

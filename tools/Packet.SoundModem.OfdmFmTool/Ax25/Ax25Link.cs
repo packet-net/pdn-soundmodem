@@ -10,8 +10,8 @@ using Packet.Core;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems.OfdmFmStation;
 using M0LTE.OfdmFm.Hosting;
+using Packet.Ax25.ModemHost;
 using Packet.Ax25.OfdmFm;
-using OfdmFmFramePort = Packet.Ax25.OfdmFm.OfdmFmFramePort;
 
 namespace Packet.SoundModem.OfdmFmTool.Ax25;
 
@@ -21,7 +21,7 @@ namespace Packet.SoundModem.OfdmFmTool.Ax25;
 /// </summary>
 internal sealed class Ax25Link : IAsyncDisposable
 {
-    private readonly OfdmFmFramePort _port;
+    private readonly ModemFramePort _port;
     private readonly OfdmFmStationHost _host;
     private readonly OfdmFmLinkTuning _tuning;
     private readonly StampedLog _log;
@@ -66,8 +66,8 @@ internal sealed class Ax25Link : IAsyncDisposable
         _tuning.Applied += (_, peer, tuning) =>
             Say($"Link to {peer}: window {tuning.K}, acknowledgement timer {tuning.T1V.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)} s");
         host.Transmitted += OnTransmitted;
-        _port = OfdmFmFramePort.Attach(host);
-        Transport = new OfdmFmAx25Transport(_port, host, time);
+        _port = ModemFramePort.Attach(host);
+        Transport = new ModemAx25Transport(_port, host, time);
         Transport.Refused += reason =>
         {
             // A port that is being closed refuses whatever was still waiting for the air. That is the end of the run, not news about the link.
@@ -88,7 +88,7 @@ internal sealed class Ax25Link : IAsyncDisposable
     }
 
     /// <summary>The adapter, for a bench that waits for the stack to be at rest.</summary>
-    internal OfdmFmAx25Transport Transport { get; }
+    internal ModemAx25Transport Transport { get; }
 
     /// <summary>How long <c>answer --once</c> waits, after its session has ended, for what it still owes the channel (the reply to the caller's DISC) to go on air.</summary>
     internal static readonly TimeSpan ReplyGrace = TimeSpan.FromSeconds(10);
@@ -100,7 +100,7 @@ internal sealed class Ax25Link : IAsyncDisposable
     /// <summary>Starts the stack.</summary>
     public async Task StartAsync()
     {
-        var listener = new Ax25Listener(Transport, LinkSettings.Options(_call, Configure), _time);
+        var listener = new Ax25Listener(Transport.ForStack(), LinkSettings.Options(_call, Configure), _time);
         listener.FrameTraced += OnFrameTraced;
         _listener = listener;
         await listener.StartAsync().ConfigureAwait(false);
@@ -369,7 +369,7 @@ internal sealed class Ax25Link : IAsyncDisposable
         }
     }
 
-    /// <summary>Waits until the stack is at rest and owes the channel nothing (<see cref="OfdmFmAx25Transport.Idle"/>), for at most <paramref name="grace"/> on the stack's clock.</summary>
+    /// <summary>Waits until the stack is at rest and owes the channel nothing (<see cref="ModemAx25Transport.Idle"/>), for at most <paramref name="grace"/> on the stack's clock.</summary>
     private async Task<bool> SettledAsync(TimeSpan grace, CancellationToken atOnce)
     {
         using var expiry = CancellationTokenSource.CreateLinkedTokenSource(atOnce);

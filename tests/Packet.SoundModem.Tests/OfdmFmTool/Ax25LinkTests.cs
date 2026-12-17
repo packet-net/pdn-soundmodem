@@ -6,8 +6,8 @@ using Packet.SoundModem.OfdmFmTool;
 using Packet.SoundModem.OfdmFmTool.Ax25;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
 using M0LTE.OfdmFm.Hosting;
+using Packet.Ax25.ModemHost;
 using Packet.Ax25.OfdmFm;
-using OfdmFmFramePort = Packet.Ax25.OfdmFm.OfdmFmFramePort;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 
@@ -410,8 +410,8 @@ public class Ax25LinkTests
     {
         await using var rig = new StationRig();
         rig.Host.SetIdentity("G4ABC");
-        using var port = OfdmFmFramePort.Attach(rig.Host);
-        var transport = new OfdmFmAx25Transport(port, rig.Host, rig.Clock);
+        using var port = ModemFramePort.Attach(rig.Host);
+        var transport = new ModemAx25Transport(port, rig.Host, rig.Clock);
         byte[] frame = Ax25Frame.Ui(new Callsign("M0XYZ", 1), new Callsign("G4ABC", 1), "x"u8, Ax25Frame.PidNoLayer3).ToBytes();
         rig.StartTransmitter();
 
@@ -437,8 +437,8 @@ public class Ax25LinkTests
     {
         await using var rig = new StationRig();
         rig.Host.SetIdentity("G4ABC");
-        using var port = OfdmFmFramePort.Attach(rig.Host);
-        var transport = new OfdmFmAx25Transport(port, rig.Host, rig.Clock);
+        using var port = ModemFramePort.Attach(rig.Host);
+        var transport = new ModemAx25Transport(port, rig.Host, rig.Clock);
         var reasons = new List<string>();
         transport.Refused += reasons.Add;
         byte[] tooBig = Ax25Frame.Ui(new Callsign("M0XYZ", 1), new Callsign("G4ABC", 1), new byte[600], Ax25Frame.PidNoLayer3).ToBytes();
@@ -455,8 +455,8 @@ public class Ax25LinkTests
     {
         await using var rig = new StationRig();
         rig.Host.SetIdentity("G4ABC");
-        var port = OfdmFmFramePort.Attach(rig.Host);
-        var transport = new OfdmFmAx25Transport(port, rig.Host, rig.Clock);
+        var port = ModemFramePort.Attach(rig.Host);
+        var transport = new ModemAx25Transport(port, rig.Host, rig.Clock);
         byte[] frame = Ax25Frame.Ui(new Callsign("M0XYZ", 1), new Callsign("G4ABC", 1), "x"u8, Ax25Frame.PidNoLayer3).ToBytes();
 
         Task<Packet.Ax25.Transport.TxCompletion> first = transport.SendAwaitingCompletionAsync(frame);
