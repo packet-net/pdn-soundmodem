@@ -70,7 +70,8 @@ public class LinkTunerTransferTests
     }
 
     /// <summary>
-    /// The wrong-expiry count catches a timer that is too short. On the clean path a 2 s T1 runs out while the peer's acknowledgement is still to come or on the air, which the tuner's timer never does (see the clean test above).
+    /// The wrong-expiry count catches a timer that is too short. On the clean path a 100 ms T1 runs out after the peer has decoded a burst and before its answer has been heard, which the tuner's timer never does (see the clean test above). The transport holds T1 while the channel is busy or a burst is
+    /// being decoded, so a timer of a second or two still covers a clean turn here.
     /// </summary>
     [Fact]
     public async Task A_T1_too_short_for_the_turn_is_counted_as_expiring_before_a_reply_on_its_way()
@@ -82,15 +83,15 @@ public class LinkTunerTransferTests
         TransferResult run = await bench.TransferAsync(5000);
         Report("too-short T1, clean seed 1", run, run);
 
-        run.T1Expiries.Should().BeGreaterThan(0, "a 2 s timer runs out inside one turn");
+        run.T1Expiries.Should().BeGreaterThan(0, "a 100 ms timer runs out inside one turn");
         run.WrongT1Expiries.Should().BeGreaterThan(0, "a timer that runs out while the reply is coming is counted wrong");
     }
 
-    /// <summary>The old guess's window with a 2 s T1 once the link is located: shorter than any turn on this path.</summary>
+    /// <summary>The old guess's window with a 100 ms T1 once the link is located: shorter than any turn on this path.</summary>
     private static Tuning TooShort(LinkStateEvent? state)
     {
         Tuning guess = OldGuess(state);
-        return guess.T1V == LinkTuner.FirstContactT1 ? guess : guess with { T1V = TimeSpan.FromSeconds(2) };
+        return guess.T1V == LinkTuner.FirstContactT1 ? guess : guess with { T1V = TimeSpan.FromMilliseconds(100) };
     }
 
     [Fact]
