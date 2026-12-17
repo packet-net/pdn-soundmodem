@@ -268,15 +268,17 @@ public partial class OfdmFmRunLogTests
     public async Task Dispose_unsubscribes_from_every_host_event()
     {
         await using var rig = new StationRig();
+        string[] events = ["SendAccepted", "Transmitted", "Dropped", "ModemSent", "Receiving", "Received", "BurstFinished", "BurstNotDecoded", "PathReport", "LinkState", "Identified", "IdentificationStarted", "MorseIdentSent", "ChannelBusy", "ChannelOccupancyReported", "Congestion", "Notice"];
+        int Subscribers(string name) =>
+            ((Delegate?)typeof(OfdmFmStationHost).GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(rig.Host))?.GetInvocationList().Length ?? 0;
+        int[] before = [.. events.Select(Subscribers)];
         var log = new OfdmFmRunLog(new MemoryStream(), rig.Clock);
         log.Attach(rig.Host, Info);
-        string[] events = ["SendAccepted", "Transmitted", "Dropped", "ModemSent", "Receiving", "Received", "BurstFinished", "BurstNotDecoded", "PathReport", "LinkState", "Identified", "IdentificationStarted", "MorseIdentSent", "ChannelBusy", "ChannelOccupancyReported", "Congestion", "Notice"];
-        Delegate? Subscribers(string name) => (Delegate?)typeof(OfdmFmStationHost).GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(rig.Host);
-        events.Should().OnlyContain(e => Subscribers(e) != null, "the log was attached");
+        events.Select(Subscribers).Zip(before).All(p => p.First == p.Second + 1).Should().BeTrue("the log added one handler to each event");
 
         log.Dispose();
 
-        events.Should().OnlyContain(e => Subscribers(e) == null, "the log removed every handler it added");
+        events.Select(Subscribers).Should().Equal(before, "the log removed every handler it added");
     }
 
     [Fact]
