@@ -41,7 +41,7 @@ internal enum CollisionModel
 /// <param name="Completed">Every byte arrived and none was damaged, and the run was not ended by a collision (under <see cref="CollisionModel.Strict"/>).</param>
 /// <param name="Collisions">Overlaps of two key-ups seen. Under <see cref="CollisionModel.Strict"/> the run is ended at the first, and recovery is not simulated; under <see cref="CollisionModel.Lose"/> both bursts are lost and the run goes on.</param>
 /// <param name="T1Expiries">T1 expiries at either stack.</param>
-/// <param name="WrongT1Expiries">T1 expiries that came before a reply on its way: the peer had decoded the frame T1 was timing, and either had not answered it yet or answered before the expiry with a frame that later arrived. An expiry whose every answer was lost is not wrong.</param>
+/// <param name="WrongT1Expiries">T1 expiries that came before a reply on its way: the peer decoded the copy T1 was timing after the expiry, or decoded it before and either had not answered yet or had answered with a frame that arrived. An expiry whose frame or every answer was lost is not wrong.</param>
 /// <param name="Retransmissions">I frames sent again.</param>
 /// <param name="UnnecessaryRetransmissions">I frames sent again after the peer had already decoded the earlier copy.</param>
 /// <param name="Polls">Command frames with the poll bit set, I and supervisory.</param>
@@ -160,9 +160,9 @@ internal sealed class Ax25Bench : IAsyncDisposable
     public long T1Expiries => Caller.T1Expiries + Answerer.T1Expiries;
 
     /// <summary>
-    /// T1 expiries that came before a reply on its way. The frame T1 was timing (the oldest I frame not yet acknowledged, else the last command sent) had been decoded by the peer, and the peer had either not answered it yet
-    /// or had answered it before the expiry with a frame that arrived after. An expiry after a decoded frame whose every answer was lost on the air is genuine: nothing was coming, and only the expiry recovers. Defined from what
-    /// the two modems decoded and what each stack sent and received, not from either hold policy. See <see cref="Side.WrongT1Expiries"/>.
+    /// T1 expiries that came before a reply on its way: the copy T1 was timing (the last copy of the oldest I frame not yet acknowledged, else the last command with the poll bit) was still on the air or in the peer's decoder,
+    /// or the peer had decoded it and its answer was still to come or on the air. An expiry after the frame or every answer to it was lost is genuine: nothing was coming, and only the expiry recovers. Defined from what the two
+    /// modems decoded and what each stack sent and received, not from either hold policy. See <see cref="Side.WrongT1Expiries"/>.
     /// </summary>
     public long WrongT1Expiries => Caller.WrongT1Expiries + Answerer.WrongT1Expiries;
 
@@ -215,7 +215,9 @@ internal sealed class Ax25Bench : IAsyncDisposable
 
         lock (_ledger)
         {
-            self.Decoded.Add((++_ordinal, frame.FrameType, Number(frame.Ns), frame.PollFinal));
+            long ordinal = ++_ordinal;
+            self.Decoded.Add((ordinal, frame.FrameType, Number(frame.Ns), frame.PollFinal));
+            self.DecodedFrames.Add(Seen.Of(ordinal, self.Clock.GetUtcNow(), self.HeardKeyup, frame));
         }
     }
 
@@ -226,7 +228,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
         lock (_ledger)
         {
             long ordinal = ++_ordinal;
-            var seen = new Seen(ordinal, type, Number(frame.Ns), Number(frame.Nr), numbered, frame.PollFinal, frame.IsCommand);
+            Seen seen = Seen.Of(ordinal, self.Clock.GetUtcNow(), sent ? self.Rig.Air.KeyAttempts : self.HeardKeyup, frame);
             (sent ? self.Sent : self.Received).Add(seen);
             if (!sent)
             {
@@ -273,17 +275,8 @@ internal sealed class Ax25Bench : IAsyncDisposable
         lock (_ledger)
         {
             self.T1Expiries++;
-            long now = ++_ordinal;
-            if (self.Unacked.Count > 0)
-            {
-                int ns = self.Unacked[0];
-                self.Timed.Add(new TimedExpiry(now, Ax25FrameType.I, ns, self.TxOrdinal[ns]));
-            }
-            else
-            {
-                (long ordinal, Ax25FrameType type) = self.LastCommand;
-                self.Timed.Add(new TimedExpiry(now, type, -1, ordinal));
-            }
+            // The stack sends its recovery poll inside the expiry, before this event, so what T1 was timing is the last copy sent before this instant on the stack clock.
+            self.Timed.Add(new TimedExpiry(++_ordinal, self.Clock.GetUtcNow(), self.Unacked.Count > 0 ? self.Unacked[0] : null));
 
             self.Expiries.Add(self.Clock.GetUtcNow());
             self.ExpiryBusy.Add(self.BusySeconds);
@@ -479,6 +472,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
     private void Hear(Side from, Side to, ReadOnlySpan<float> chunk)
     {
         int keyup = from.Rig.Air.KeyAttempts;
+        to.HeardKeyup = keyup;
         if (from == Answerer && keyup == ErasedTransferKeyup)
         {
             to.Rig.Channel.ProcessReceive(new float[chunk.Length]);
@@ -573,15 +567,16 @@ internal sealed class Ax25Bench : IAsyncDisposable
         internal long T1Expiries { get; set; }
 
         /// <summary>
-        /// This stack's T1 expiries that came before a reply on its way (see <see cref="Ax25Bench.WrongT1Expiries"/>), worked out from the ledger as it stands, so an answer that arrives after the expiry is counted when it
-        /// arrives. For each expiry: did the peer decode the frame T1 was timing before the expiry? If not, the expiry is not wrong. If it did, which answers to it (frames whose N(R) acknowledges the I frame, or F responses to
-        /// the command) did the peer send between decoding it and the expiry? None: the answer was still to come, so wrong. Some: wrong if any of them reached this stack, before or after the expiry; if all were lost, not wrong.
+        /// This stack's T1 expiries that came before a reply on its way (see <see cref="Ax25Bench.WrongT1Expiries"/>), worked out from the ledger as it stands, so a decode or an answer after the expiry is counted when it happens.
+        /// For each expiry, the copy T1 was timing is paired with the peer's decode of it (<see cref="CopyOf"/>). Never decoded: lost, not wrong. Decoded after the expiry: still on its way, wrong. Decoded before: which
+        /// answers (frames whose N(R) acknowledges the I frame, or F responses to the command) did the peer send between the decode and the expiry? None: the answer was still to come, wrong. Some: wrong if any of them
+        /// reached this stack, before or after the expiry; if all were lost, not wrong.
         /// </summary>
         internal long WrongT1Expiries
         {
             get
             {
-                lock (LedgerLock)
+                lock (LedgerLock ?? throw new InvalidOperationException("the bench sets each side's ledger lock"))
                 {
                     return Timed.Count(IsWrong);
                 }
@@ -590,51 +585,60 @@ internal sealed class Ax25Bench : IAsyncDisposable
 
         private bool IsWrong(TimedExpiry expiry)
         {
-            Side peer = Peer!;
-            bool command = expiry.Type != Ax25FrameType.I;
-            if (command && expiry.SentOrdinal <= 0)
+            Side peer = Peer ?? throw new InvalidOperationException("the bench sets each side's peer");
+
+            // What T1 was timing: the last copy of the oldest unacknowledged I frame sent before the expiry, else the last command with the poll bit.
+            Seen timed = Sent.LastOrDefault(f => f.At < expiry.At && (expiry.Ns is { } ns ? f.Type == Ax25FrameType.I && f.Ns == ns : f.IsCommand && f.PollFinal));
+            if (timed.Ordinal == 0)
             {
                 return false;
             }
 
-            long decodedAt = peer.Decoded
-                .Where(d => d.Ordinal > expiry.SentOrdinal && d.Ordinal < expiry.Ordinal && d.Type == expiry.Type && (command ? d.PollFinal : d.Ns == expiry.Ns))
-                .Select(d => d.Ordinal)
-                .DefaultIfEmpty(-1)
-                .Min();
-            if (decodedAt < 0)
+            // Did the peer decode that copy? Not at all: it was lost, and the expiry is genuine. After the expiry: it was still on its way, so the timer was early.
+            Seen decoded = peer.DecodedFrames.FirstOrDefault(d => d.Ordinal > timed.Ordinal && CopyOf(Sent, d) == timed);
+            if (decoded.Ordinal == 0)
             {
                 return false;
             }
 
-            bool Answers(Seen f) => command ? f.PollFinal && !f.IsCommand : f.Numbered && Acknowledges(f.Nr, expiry.Ns);
-            List<Seen> answered = [.. peer.Sent.Where(f => f.Ordinal > decodedAt && f.Ordinal < expiry.Ordinal && Answers(f))];
-            if (answered.Count == 0)
+            if (decoded.Ordinal > expiry.Ordinal)
             {
                 return true;
             }
 
-            // A frame this stack received is the latest one the peer sent with the same content before it arrived. It answered before the expiry if that is one of the answers above.
-            foreach (Seen got in Received.Where(f => f.Ordinal > answered[0].Ordinal && Answers(f)))
-            {
-                Seen source = peer.Sent.LastOrDefault(f => f.Ordinal < got.Ordinal && f.SameFrame(got));
-                if (answered.Contains(source))
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            // Decoded before the expiry. No answer sent by then: the answer was still to come. Answers sent: early if any of them reached this stack, before or after the expiry; genuine if all were lost.
+            bool Answers(Seen f) => expiry.Ns is { } acked ? f.Numbered && Acknowledges(f.Nr, acked) : f.PollFinal && !f.IsCommand;
+            List<Seen> answered = [.. peer.Sent.Where(f => f.Ordinal > decoded.Ordinal && f.Ordinal < expiry.Ordinal && Answers(f))];
+            return answered.Count == 0 || Received.Any(g => g.Ordinal > answered[0].Ordinal && answered.Contains(CopyOf(peer.Sent, g)));
         }
+
+        /// <summary>
+        /// The copy in <paramref name="sent"/> of a frame one end got: the last identical frame the other end handed over before the key-up that carried it (default when none). Identical copies are told apart by key-up, so a
+        /// resent window is not credited to the copy that was lost, and a poll still on the air when T1 ran out is not credited to the recovery poll sent at the expiry. Decodes are taken at the end of the key-up that carried them;
+        /// a decode delayed past the sender's next key-up is credited to a later copy.
+        /// </summary>
+        private static Seen CopyOf(List<Seen> sent, Seen got) => sent.LastOrDefault(s => s.Ordinal < got.Ordinal && s.Keyup < got.Keyup && s.SameFrame(got));
 
         /// <summary>True when N(R) <paramref name="nr"/> acknowledges the I frame numbered <paramref name="ns"/> (modulo 128, within half the sequence space).</summary>
         private static bool Acknowledges(int nr, int ns) => ((nr - ns + 128) % 128) is >= 1 and <= 64;
 
-        /// <summary>The peer station, for <see cref="WrongT1Expiries"/>. Set by the bench.</summary>
+        /// <summary>The peer station, for <see cref="WrongT1Expiries"/>. Set by the bench; reading the count without it throws.</summary>
         internal Side? Peer { get; set; }
 
-        /// <summary>The bench's ledger lock, for <see cref="WrongT1Expiries"/>. Set by the bench.</summary>
-        internal Lock LedgerLock { get; set; } = new();
+        /// <summary>The bench's ledger lock, for <see cref="WrongT1Expiries"/>. Set by the bench; reading the count without it throws.</summary>
+        internal Lock? LedgerLock { get; set; }
+
+        /// <summary>The other station's key-up count as of the last audio this station heard from it.</summary>
+        internal int HeardKeyup
+        {
+            get => Volatile.Read(ref _heardKeyup);
+            set => Volatile.Write(ref _heardKeyup, value);
+        }
+
+        private int _heardKeyup;
+
+        /// <summary>Every frame this station's modem decoded, in ledger order, before the stack has it.</summary>
+        internal List<Seen> DecodedFrames { get; } = [];
 
         /// <summary>Every frame this stack sent, in ledger order.</summary>
         internal List<Seen> Sent { get; } = [];
@@ -754,11 +758,26 @@ internal sealed class LaggingTime(TimeProvider inner) : TimeProvider
 }
 
 /// <summary>A frame a stack sent or received, as the ledger saw it.</summary>
-internal readonly record struct Seen(long Ordinal, Ax25FrameType Type, int Ns, int Nr, bool Numbered, bool PollFinal, bool IsCommand)
+internal readonly record struct Seen(long Ordinal, DateTimeOffset At, int Keyup, Ax25FrameType Type, int Ns, int Nr, bool Numbered, bool PollFinal, bool IsCommand)
 {
+    /// <summary>
+    /// The ledger's record of <paramref name="frame"/>, seen at <paramref name="ordinal"/> and stack time <paramref name="at"/>. <paramref name="keyup"/>: for a frame sent, the sender's key-up count when the stack handed it
+    /// over, so it goes in a later key-up; for a frame decoded or received, the sender's last key-up heard, the one that carried it.
+    /// </summary>
+    public static Seen Of(long ordinal, DateTimeOffset at, int keyup, Ax25Frame frame) => new(
+        ordinal,
+        at,
+        keyup,
+        frame.FrameType,
+        Convert.ToInt32((object?)frame.Ns ?? 0, CultureInfo.InvariantCulture),
+        Convert.ToInt32((object?)frame.Nr ?? 0, CultureInfo.InvariantCulture),
+        frame.FrameType is Ax25FrameType.I or Ax25FrameType.Rr or Ax25FrameType.Rnr or Ax25FrameType.Rej,
+        frame.PollFinal,
+        frame.IsCommand);
+
     /// <summary>True when <paramref name="other"/> carries the same frame, wherever and whenever it was seen.</summary>
     public bool SameFrame(Seen other) => Type == other.Type && Ns == other.Ns && Nr == other.Nr && PollFinal == other.PollFinal && IsCommand == other.IsCommand;
 }
 
-/// <summary>What a T1 expiry was timing: the oldest unacknowledged I frame (<paramref name="Ns"/>) or the last command sent (<paramref name="Type"/>), and the ledger ordinal it was sent at.</summary>
-internal readonly record struct TimedExpiry(long Ordinal, Ax25FrameType Type, int Ns, long SentOrdinal);
+/// <summary>A T1 expiry: its ledger ordinal, its stack time, and the oldest unacknowledged I frame then (null: T1 was timing the last command with the poll bit).</summary>
+internal readonly record struct TimedExpiry(long Ordinal, DateTimeOffset At, int? Ns);
