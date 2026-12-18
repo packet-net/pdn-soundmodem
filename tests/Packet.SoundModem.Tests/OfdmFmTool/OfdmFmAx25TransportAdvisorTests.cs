@@ -5,12 +5,13 @@ using Packet.Ax25.Transport;
 using Packet.Core;
 using Packet.SoundModem.Modems.OfdmFmStation;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
+using Packet.Ax25.ModemHost;
 using Packet.Ax25.OfdmFm;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 
 /// <summary>
-/// The <see cref="ILinkAdvisor"/> facet of <see cref="OfdmFmAx25Transport"/> over the two-station rig on the sample clock and a fake stack clock. The tests are the consumer: they enumerate the receive stream themselves
+/// The <see cref="ILinkAdvisor"/> facet of <see cref="ModemAx25Transport"/> over the two-station rig on the sample clock and a fake stack clock. The tests are the consumer: they enumerate the receive stream themselves
 /// (no listener), so they can hold the stack's pump and see exactly what the facet says and when. Nothing waits on real time.
 /// </summary>
 public class OfdmFmAx25TransportAdvisorTests
@@ -83,7 +84,7 @@ public class OfdmFmAx25TransportAdvisorTests
         private readonly Lock _gate = new();
         private readonly Func<Task>? _beforeReturn;
 
-        public Consumer(OfdmFmAx25Transport transport, HostLedger ledger, Func<Task>? beforeReturn = null, Action<int, LinkBurstFinished>? onFinished = null)
+        public Consumer(ModemAx25Transport transport, HostLedger ledger, Func<Task>? beforeReturn = null, Action<int, LinkBurstFinished>? onFinished = null)
         {
             Transport = transport;
             _beforeReturn = beforeReturn;
@@ -119,7 +120,7 @@ public class OfdmFmAx25TransportAdvisorTests
             Task = System.Threading.Tasks.Task.Run(RunAsync);
         }
 
-        public OfdmFmAx25Transport Transport { get; }
+        public ModemAx25Transport Transport { get; }
 
         public Task Task { get; }
 
@@ -174,7 +175,7 @@ public class OfdmFmAx25TransportAdvisorTests
         }
     }
 
-    private static async Task AtRestAsync(OfdmFmAx25Transport transport)
+    private static async Task AtRestAsync(ModemAx25Transport transport)
     {
         while (true)
         {
@@ -188,7 +189,7 @@ public class OfdmFmAx25TransportAdvisorTests
         }
     }
 
-    private static async Task SendAsync(OfdmFmAx25Transport from, params byte[][] frames)
+    private static async Task SendAsync(ModemAx25Transport from, params byte[][] frames)
     {
         foreach (byte[] frame in frames)
         {
@@ -206,7 +207,7 @@ public class OfdmFmAx25TransportAdvisorTests
         bench.Answerer.Rig.StartTransmitter();
         var rx = new Consumer(bench.Answerer.Link.Transport, ledger);
         var tx = new Consumer(bench.Caller.Link.Transport, callerLedger);
-        OfdmFmAx25Transport sender = bench.Caller.Link.Transport;
+        ModemAx25Transport sender = bench.Caller.Link.Transport;
 
         await SendAsync(sender, DataFrame(0), DataFrame(1), DataFrame(2));
         await bench.PumpAsync(() => bench.Answerer.Rig.Received.Count(r => r.Datagram.Length > 0) >= 3 && rx.Finished == ledger.ClosedCount(), "the three frames and every close");
@@ -260,7 +261,7 @@ public class OfdmFmAx25TransportAdvisorTests
         bench.Answerer.Rig.StartTransmitter();
         var gate = new SemaphoreSlim(0);
         var rx = new Consumer(bench.Answerer.Link.Transport, ledger, () => gate.WaitAsync());
-        OfdmFmAx25Transport sender = bench.Caller.Link.Transport;
+        ModemAx25Transport sender = bench.Caller.Link.Transport;
 
         await SendAsync(sender, DataFrame(0), DataFrame(1), DataFrame(2));
         await StationRig.PumpAsync(() => bench.Answerer.Rig.Received.Length >= 3 && bench.Answerer.Rig.BurstFinished.Length == bench.Answerer.Rig.Receiving.Length && !bench.Answerer.Rig.Busy, "the three frames heard and every burst closed by the host", bench.Caller.Rig, bench.Answerer.Rig);
@@ -305,7 +306,7 @@ public class OfdmFmAx25TransportAdvisorTests
         bench.Caller.Rig.StartTransmitter();
         bench.Answerer.Rig.StartTransmitter();
         int sentBack = 0;
-        OfdmFmAx25Transport receiver = bench.Answerer.Link.Transport;
+        ModemAx25Transport receiver = bench.Answerer.Link.Transport;
         var rx = new Consumer(receiver, ledger, onFinished: (index, finished) =>
         {
             if (ledger.CumulativeAt(index) >= 1 && Interlocked.Increment(ref sentBack) == 1)
@@ -386,7 +387,7 @@ public class OfdmFmAx25TransportAdvisorTests
         await using var bench = new Ax25Bench(stationSeed: 5);
         bench.Caller.Rig.StartTransmitter();
         bench.Answerer.Rig.StartTransmitter();
-        OfdmFmAx25Transport receiver = bench.Answerer.Link.Transport;
+        ModemAx25Transport receiver = bench.Answerer.Link.Transport;
         OfdmFmStationHost host = bench.Answerer.Rig.Host;
         var warnings = new List<string>();
         receiver.Warning += warnings.Add;
@@ -407,7 +408,7 @@ public class OfdmFmAx25TransportAdvisorTests
 
         receiver.Busy.Should().BeTrue("the burst's frames are waiting for a stack that has not come");
         closes.Should().Be(0);
-        DateTimeOffset deadline = openedAt + TimeSpan.FromSeconds(behind) + OfdmFmAx25Transport.DecodeLimit;
+        DateTimeOffset deadline = openedAt + TimeSpan.FromSeconds(behind) + ModemAx25Transport.DecodeLimit;
         Console.WriteLine($"ADVISOR bound: behind {behind:0.000} s, deadline {deadline:HH:mm:ss.fff}, now {bench.Answerer.Clock.GetUtcNow():HH:mm:ss.fff}");
 
         bench.Answerer.Clock.Advance(deadline - bench.Answerer.Clock.GetUtcNow() - TimeSpan.FromMilliseconds(1));
@@ -433,7 +434,7 @@ public class OfdmFmAx25TransportAdvisorTests
         var callerLedger = new HostLedger(bench.Caller.Rig.Host);
         bench.Caller.Rig.StartTransmitter();
         bench.Answerer.Rig.StartTransmitter();
-        OfdmFmAx25Transport sender = bench.Caller.Link.Transport;
+        ModemAx25Transport sender = bench.Caller.Link.Transport;
         var advice = new List<LinkAdvice>();
         sender.AdviceChanged += a =>
         {
@@ -541,7 +542,7 @@ public class OfdmFmAx25TransportAdvisorTests
         await using var bench = new Ax25Bench(stationSeed: 5, answererClockLags: true);
         bench.Caller.Rig.StartTransmitter();
         bench.Answerer.Rig.StartTransmitter();
-        OfdmFmAx25Transport receiver = bench.Answerer.Link.Transport;
+        ModemAx25Transport receiver = bench.Answerer.Link.Transport;
         OfdmFmStationHost host = bench.Answerer.Rig.Host;
         var warnings = new List<string>();
         receiver.Warning += warnings.Add;
@@ -555,7 +556,7 @@ public class OfdmFmAx25TransportAdvisorTests
 
         // From here the wall time the transport reads runs 1 ms behind the timers that fire.
         ((LaggingTime)bench.Answerer.LinkTime).Lag = TimeSpan.FromMilliseconds(1);
-        DateTimeOffset deadline = openedAt + TimeSpan.FromSeconds(behind) + OfdmFmAx25Transport.DecodeLimit;
+        DateTimeOffset deadline = openedAt + TimeSpan.FromSeconds(behind) + ModemAx25Transport.DecodeLimit;
         bench.Answerer.Clock.Advance(deadline - bench.Answerer.Clock.GetUtcNow());
         receiver.Busy.Should().BeTrue("the timer fired 1 ms early by the transport's clock: it is pointed at what is left, not abandoned");
         warnings.Should().BeEmpty();
@@ -570,7 +571,7 @@ public class OfdmFmAx25TransportAdvisorTests
         await using var bench = new Ax25Bench(stationSeed: 8, decodeDelaySamples: 20 * 48000);
         bench.Caller.Rig.StartTransmitter();
         bench.Answerer.Rig.StartTransmitter();
-        OfdmFmAx25Transport receiver = bench.Answerer.Link.Transport;
+        ModemAx25Transport receiver = bench.Answerer.Link.Transport;
         OfdmFmStationHost host = bench.Answerer.Rig.Host;
         double behind = 0;
         host.Receiving += e => behind = Math.Max(behind, Math.Max(0, e.ExpectedEndSeconds - (host.SampleCount / 48000.0)));
@@ -597,7 +598,7 @@ public class OfdmFmAx25TransportAdvisorTests
         bench.Answerer.Rig.BurstFinished.Length.Should().BeLessThan(older, "their closes are still held back");
         receiver.Busy.Should().BeTrue();
 
-        bench.Answerer.Clock.Advance(TimeSpan.FromSeconds(behind) + OfdmFmAx25Transport.DecodeLimit);
+        bench.Answerer.Clock.Advance(TimeSpan.FromSeconds(behind) + ModemAx25Transport.DecodeLimit);
         receiver.Busy.Should().BeFalse("the bound dropped the older brackets");
 
         // A newer burst opens after the bound.

@@ -41,6 +41,9 @@
          transport. Same local-checkout override as Ax25SourcePath:
          `-p:Ax25OfdmFmSourcePath=/path/to/packet.net/src/Packet.Ax25.OfdmFm/Packet.Ax25.OfdmFm.csproj`. -->
     <PackageReference Include="Packet.Ax25.OfdmFm" Condition="'$(Ax25OfdmFmSourcePath)' == ''" />
+    <!-- The modem-neutral AX.25 frame port, transport and header questions the OFDM-FM frame port is built on. Same
+         local-checkout override: `-p:Ax25ModemHostSourcePath=/path/to/packet.net/src/Packet.Ax25.ModemHost/Packet.Ax25.ModemHost.csproj`. -->
+    <PackageReference Include="Packet.Ax25.ModemHost" Condition="'$(Ax25ModemHostSourcePath)' == ''" />
     <!-- The audio, PTT and IQ source interfaces. Build against a local checkout with
          `-p:RadioAudioSourcePath=/path/to/M0LTE.Radio.Audio/src/M0LTE.Radio.Audio/M0LTE.Radio.Audio.csproj`,
          the same pattern as FlexSourcePath, while the interfaces move between the two repos. -->
@@ -80,6 +83,10 @@
 
   <ItemGroup Condition="'$(Ax25OfdmFmSourcePath)' != ''">
     <ProjectReference Include="$(Ax25OfdmFmSourcePath)" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(Ax25ModemHostSourcePath)' != ''">
+    <ProjectReference Include="$(Ax25ModemHostSourcePath)" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(Il2pSourcePath)' != ''">

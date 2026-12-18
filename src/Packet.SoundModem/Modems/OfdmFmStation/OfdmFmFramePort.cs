@@ -4,19 +4,19 @@ using M0LTE.OfdmFm;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Kiss;
 using Packet.SoundModem.Waterfall;
-using SharedFramePort = Packet.Ax25.OfdmFm.OfdmFmFramePort;
-using SharedNoIdentityException = Packet.Ax25.OfdmFm.OfdmFmNoIdentityException;
+using SharedFramePort = Packet.Ax25.ModemHost.ModemFramePort;
+using SharedNoIdentityException = Packet.Ax25.ModemHost.ModemNoIdentityException;
 
 namespace Packet.SoundModem.Modems.OfdmFmStation;
 
 /// <summary>
 /// The AX.25 frame port of the adaptive OFDM-FM station: a whole AX.25 frame in, sent as a datagram of protocol 0x00 through an <see cref="OfdmFmStationHost"/>, and every received datagram
 /// of that protocol handed up to the channel as a received frame. A program makes one with <see cref="Attach"/>. The frame-to-datagram work is the shared <see cref="SharedFramePort"/> in
-/// Packet.Ax25.OfdmFm; this class is the KISS side of it: the identity frame, SETHW, the ignored KISS settings and the delivery thread to the channel.
+/// Packet.Ax25.ModemHost; this class is the KISS side of it: the identity frame, SETHW, the ignored KISS settings and the delivery thread to the channel.
 /// </summary>
 /// <remarks>
 /// <para><b>Sending.</b> The reserved identity frame (<see cref="Ax25Header.IdentityDestination"/>) is consumed here and never reaches the shared port. Every other frame is handed to the shared
-/// port: the link addresses come from its header through <see cref="Packet.Ax25.OfdmFm.Ax25Hops"/> (the packet.net library reads the frame; nothing here looks inside it): the datagram goes to the next hop,
+/// port: the link addresses come from its header through <see cref="Packet.Ax25.ModemHost.Ax25Hops"/> (the packet.net library reads the frame; nothing here looks inside it): the datagram goes to the next hop,
 /// as the station the frame is being transmitted as; a UI frame with no digipeater still to repeat it goes to everyone. Spelled as ASCII <c>CALL-SSID</c>, upper case, SSID 0 bare. An acknowledgement
 /// or response (RR, RNR, REJ, SREJ, UA, DM) is expedited, the rest ordinary, except that one is sent as ordinary while an ordinary frame to the same station is still waiting: the link needs its frames in order. No report is asked for: AX.25 acknowledges for itself. One tag per frame, from a counter; the task completes when the host raises
 /// <see cref="OfdmFmStationHost.Transmitted"/> for it and faults when it raises <see cref="OfdmFmStationHost.Dropped"/>. A frame the station refuses, or whose header does not read, faults the task and sends nothing.</para>

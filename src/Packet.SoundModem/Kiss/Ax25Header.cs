@@ -1,5 +1,5 @@
 using Packet.Ax25;
-using Packet.Ax25.OfdmFm;
+using Packet.Ax25.ModemHost;
 using Packet.Core;
 
 namespace Packet.SoundModem.Kiss;
@@ -9,7 +9,7 @@ namespace Packet.SoundModem.Kiss;
 /// adapters ask: which station a frame was heard from, which it is for next, whether it is a UI
 /// frame for everyone, and whether it is expedited. Shared by <see cref="PolyglotRouter"/> and
 /// anything else that must read a header the same way. The four header questions forward to
-/// <see cref="Ax25Hops"/> in Packet.Ax25.OfdmFm; the identity-frame members stay here.
+/// <see cref="Ax25Hops"/> in Packet.Ax25.ModemHost; the identity-frame members stay here.
 /// </summary>
 /// <remarks>
 /// <para><b>It parses nothing itself.</b> <see cref="Ax25Frame"/> from packet.net reads the frame;

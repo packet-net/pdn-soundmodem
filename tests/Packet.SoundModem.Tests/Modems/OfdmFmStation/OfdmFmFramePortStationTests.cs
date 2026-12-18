@@ -250,6 +250,18 @@ public class OfdmFmFramePortStationTests
     }
 
     [Fact]
+    public async Task A_no_callsign_refusal_from_the_shared_port_becomes_the_daemons_own_exception_with_its_message()
+    {
+        await using var rig = new PortRig(1, callsign: null);
+
+        Task sent = rig.Port.Transmit(FramePortFrames.Ui("BEACON", "G4ABC-1"));
+
+        Exception fault = await ThrownAsync(sent);
+        fault.Should().BeOfType<Packet.SoundModem.Channel.NoIdentityException>();
+        fault.Message.Should().Be("no callsign set, not sent");
+    }
+
+    [Fact]
     public async Task A_frame_that_does_not_read_is_refused_and_nothing_is_sent()
     {
         await using var rig = new PortRig(1, "G4ABC");

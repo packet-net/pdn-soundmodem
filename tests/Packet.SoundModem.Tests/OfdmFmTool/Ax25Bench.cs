@@ -7,6 +7,7 @@ using Packet.Core;
 using Packet.SoundModem.OfdmFmTool;
 using Packet.SoundModem.OfdmFmTool.Ax25;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
+using Packet.Ax25.ModemHost;
 using Packet.Ax25.OfdmFm;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;
@@ -55,7 +56,7 @@ internal sealed record TransferResult(int Result, bool Completed, long Collision
 /// </summary>
 /// <remarks>
 /// <para><b>The rule.</b> The stack clock and the audio move only when nothing is in hand anywhere: every rig is at rest (nothing queued, nothing keyed, no end-of-transmission signal owed, as <see cref="StationRig"/> defines it) and
-/// both adapters are at rest (<see cref="OfdmFmAx25Transport.AtRest"/>: every frame the modem heard has been through the stack's pump and the pump is waiting, and every report of a transmission has become the completion the stack awaits).
+/// both adapters are at rest (<see cref="ModemAx25Transport.AtRest"/>: every frame the modem heard has been through the stack's pump and the pump is waiting, and every report of a transmission has become the completion the stack awaits).
 /// Each signal is taken before the state it describes is looked at. Frames waiting in the modem for the air are not the stack's work: the pump feeds audio so that they go.</para>
 /// <para><b>The threads, and why each hop ends where the bench can see it.</b></para>
 /// <list type="table">
