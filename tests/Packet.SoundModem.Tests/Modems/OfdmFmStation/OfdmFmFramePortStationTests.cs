@@ -189,17 +189,19 @@ public class OfdmFmFramePortStationTests
         byte[] i0 = FramePortFrames.I("M0XYZ-1", "G4ABC-1", 0, 0, 40);
         byte[] i1 = FramePortFrames.I("M0XYZ-1", "G4ABC-1", 1, 0, 40);
 
+        // Each step is pumped until the frame has arrived and its own task has completed. The sender reports a burst transmitted from its own audio after the burst's end, and since M0LTE.OfdmFm 0.8.3 detects in 77 ms
+        // steps the receiver can hand the frame up first: pumping only until it arrives left the sender's report, and the task, waiting for audio that was never fed.
         Task sabmSent = a.Port.Transmit(sabm);
-        await StationRig.PumpAsync(() => b.Rig.Received.Length >= 1, "the SABM to arrive", a.Rig, b.Rig);
+        await StationRig.PumpAsync(() => b.Rig.Received.Length >= 1 && sabmSent.IsCompleted, "the SABM to arrive and its task to complete", a.Rig, b.Rig);
         await Settled(sabmSent, "the SABM's task");
 
         Task uaSent = b.Port.Transmit(ua);
-        await StationRig.PumpAsync(() => a.Rig.Received.Length >= 1, "the UA to arrive", a.Rig, b.Rig);
+        await StationRig.PumpAsync(() => a.Rig.Received.Length >= 1 && uaSent.IsCompleted, "the UA to arrive and its task to complete", a.Rig, b.Rig);
         await Settled(uaSent, "the UA's task");
 
         Task first = a.Port.Transmit(i0);
         Task second = a.Port.Transmit(i1);
-        await StationRig.PumpAsync(() => b.Rig.Received.Length >= 3, "both I frames to arrive", a.Rig, b.Rig);
+        await StationRig.PumpAsync(() => b.Rig.Received.Length >= 3 && first.IsCompleted && second.IsCompleted, "both I frames to arrive and their tasks to complete", a.Rig, b.Rig);
         await Settled(first, "the first I frame's task");
         await Settled(second, "the second I frame's task");
         await PortRig.WhenRecordedAsync(() => b.Frames.Length >= 3 && a.Frames.Length >= 1, "the channels to report every frame", a, b);

@@ -259,6 +259,16 @@ public class Ax25LinkTests
     {
         await using var bench = new Ax25Bench();
         var callerSent = TraceSent(bench.Caller);
+        var discSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Action<string>? record = bench.Caller.Link.FrameTrace;
+        bench.Caller.Link.FrameTrace = line =>
+        {
+            record?.Invoke(line);
+            if (line.StartsWith($"tx {Ax25FrameType.Disc} ", StringComparison.Ordinal))
+            {
+                discSent.TrySetResult();
+            }
+        };
 
         // The stack's acknowledgement timer for a link that is up is not the 30 s first-contact figure: the tool retunes it from
         // what the modem measures (13.9 s here), and the burst that carries the DISC sets it again from that burst's own reply
@@ -281,21 +291,23 @@ public class Ax25LinkTests
 
         // The give-up is a line the call writes after its continuation is resumed on a thread, and pumping until that line
         // leaves the clock running while the continuation waits: a 400 ms hold of that continuation took the stack clock to
-        // 15.74 s, past the retuned timer, and the stack sent its DISC again (found 2, CI run 49155933311). So the clock moves
-        // here, by the test, and the call is then waited for with it stopped.
-        await bench.PumpAsync(() => Count(callerSent, Ax25FrameType.Disc) >= 1, "the call's DISC to go");
-        DateTimeOffset discGone = bench.Clock.GetUtcNow();
+        // 15.74 s, past the retuned timer, and the stack sent its DISC again (found 2, CI run 49155933311). The DISC is the
+        // same: the call sends it from the continuation that sees the stop, and pumping until it went ran the clock for as
+        // long as that continuation waited for a thread, once more than the whole grace, so the time the test then computed
+        // was already past. Nothing needs the clock to send it, so the test waits for it as a signal with the clock stopped,
+        // and moves the clock itself.
+        await Eventually.SignalAsync(discSent.Task, "the call's DISC to go");
+        bench.Clock.GetUtcNow().Should().Be(stopped, "nothing moved the stack clock while the DISC went");
         TimeSpan step = TimeSpan.FromMilliseconds(20);
 
-        // Short of the grace the call has not given up. The deadline is armed before the DISC goes out, so it is at least the
-        // grace after the stop and this advance cannot have reached it: a grace of nothing would have returned here, and fail.
-        bench.Clock.Advance((stopped + Ax25Link.DisconnectGrace - step) - discGone);
+        // Short of the grace the call has not given up. The deadline was armed after the stop and before the DISC went, both
+        // at this instant on the stack clock, so it is the grace from now: a grace of nothing would have returned here, and fail.
+        bench.Clock.Advance(Ax25Link.DisconnectGrace - step);
         bench.Caller.Link.Said.Should().NotContain("No answer to the disconnect from M0XYZ-1; stopping", "the grace has not run out");
         calling.IsCompleted.Should().BeFalse("the grace has not run out");
 
-        // The rest of the grace, from the moment the DISC had gone: the deadline was armed no later than that, so it has now
-        // run out, and the call's own line is the signal that it did.
-        bench.Clock.Advance((discGone + Ax25Link.DisconnectGrace + step) - bench.Clock.GetUtcNow());
+        // Past the grace: the deadline has now run out, and the call's own line is the signal that it did.
+        bench.Clock.Advance(2 * step);
         await Eventually.SignalAsync(calling, "the call to end");
 
         (await calling).Should().Be(1);
