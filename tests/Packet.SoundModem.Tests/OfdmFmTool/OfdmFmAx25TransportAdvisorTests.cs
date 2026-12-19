@@ -596,6 +596,7 @@ public class OfdmFmAx25TransportAdvisorTests
         await SendAsync(bench.Caller.Link.Transport, DataFrame(0));
         await StationRig.PumpAsync(() => bench.Caller.Rig.Transmitted.Length >= 1 && !bench.Answerer.Rig.Busy, "the first bursts heard", bench.Caller.Rig, bench.Answerer.Rig);
         int older = bench.Answerer.Rig.Receiving.Length;
+        older.Should().BeGreaterThan(0, "the older bursts were heard");
         bench.Answerer.Rig.BurstFinished.Length.Should().BeLessThan(older, "their closes are still held back");
         receiver.Busy.Should().BeTrue();
 
@@ -606,6 +607,7 @@ public class OfdmFmAx25TransportAdvisorTests
         await SendAsync(bench.Caller.Link.Transport, DataFrame(1));
         await StationRig.PumpAsync(() => bench.Caller.Rig.Transmitted.Length >= 2 && !bench.Answerer.Rig.Busy, "the newer burst heard", bench.Caller.Rig, bench.Answerer.Rig);
         int newer = bench.Answerer.Rig.Receiving.Length - older;
+        newer.Should().BeGreaterThan(0, "the newer burst was heard");
         receiver.Busy.Should().BeTrue("the newer burst is open");
 
         // The older closes come now. They are ignored: busy stays on for the newer burst and nothing is finished yet.

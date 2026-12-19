@@ -48,9 +48,8 @@ internal enum CollisionModel
 /// <param name="Polls">Command frames with the poll bit set, I and supervisory.</param>
 /// <param name="BytesPerSecond">Application bytes handed to the caller over the caller's sample clock from the start of the call to the last byte; zero unless <paramref name="Completed"/>.</param>
 /// <param name="Seconds">That sample-clock time, seconds; zero unless <paramref name="Completed"/>.</param>
-/// <param name="GenuineExpiryWaitSeconds">The stack-clock time either end's T1 ran down before an expiry that was not wrong, from the handing over of the copy it timed to the expiry, with the two ends' overlapping runs counted once. The wait a lost frame costs, which the length of T1 decides.</param>
 /// <remarks>The counters are the bench's, not reset between calls: use one bench per transfer.</remarks>
-internal sealed record TransferResult(int Result, bool Completed, long Collisions, long T1Expiries, long WrongT1Expiries, long Retransmissions, long UnnecessaryRetransmissions, long Polls, double BytesPerSecond, double Seconds, double GenuineExpiryWaitSeconds);
+internal sealed record TransferResult(int Result, bool Completed, long Collisions, long T1Expiries, long WrongT1Expiries, long Retransmissions, long UnnecessaryRetransmissions, long Polls, double BytesPerSecond, double Seconds);
 
 /// <summary>
 /// Two stations on the two-station rig, each with the AX.25 stack on top, on a stack clock that only the bench moves.
@@ -167,40 +166,6 @@ internal sealed class Ax25Bench : IAsyncDisposable
     /// modems decoded and what each stack sent and received, not from either hold policy. See <see cref="Side.WrongT1Expiries"/>.
     /// </summary>
     public long WrongT1Expiries => Caller.WrongT1Expiries + Answerer.WrongT1Expiries;
-
-    /// <summary>
-    /// The stack-clock seconds either end's T1 ran down before a genuine expiry (one that was not wrong), from the handing over of the copy it timed to the expiry. The two ends' runs overlap when one lost window leaves both
-    /// waiting, so the union is taken, not the sum. Both stack clocks start together and are held alike while the shared channel is busy.
-    /// </summary>
-    public double GenuineExpiryWaitSeconds
-    {
-        get
-        {
-            lock (_ledger)
-            {
-                List<(DateTimeOffset From, DateTimeOffset To)> runs = [.. Caller.GenuineRuns(), .. Answerer.GenuineRuns()];
-                runs.Sort((x, y) => x.From.CompareTo(y.From));
-                double seconds = 0;
-                DateTimeOffset? from = null;
-                DateTimeOffset to = default;
-                foreach ((DateTimeOffset start, DateTimeOffset end) in runs)
-                {
-                    if (from is null || start > to)
-                    {
-                        seconds += from is { } open ? (to - open).TotalSeconds : 0;
-                        from = start;
-                        to = end;
-                    }
-                    else if (end > to)
-                    {
-                        to = end;
-                    }
-                }
-
-                return seconds + (from is { } last ? (to - last).TotalSeconds : 0);
-            }
-        }
-    }
 
     /// <summary>I frames sent again by either stack.</summary>
     public long Retransmissions => Caller.Retransmissions + Answerer.Retransmissions;
@@ -443,7 +408,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
         long collisions = Collisions;
         lock (_ledger)
         {
-            return new TransferResult(result, completed, collisions, T1Expiries, WrongT1Expiries, Retransmissions, UnnecessaryRetransmissions, Polls, completed && seconds > 0 ? bytes / seconds : 0, seconds, GenuineExpiryWaitSeconds);
+            return new TransferResult(result, completed, collisions, T1Expiries, WrongT1Expiries, Retransmissions, UnnecessaryRetransmissions, Polls, completed && seconds > 0 ? bytes / seconds : 0, seconds);
         }
     }
 
@@ -619,28 +584,12 @@ internal sealed class Ax25Bench : IAsyncDisposable
             }
         }
 
-        /// <summary>From the handing over of the copy each genuine expiry timed to the expiry, on this stack's clock. The caller holds the ledger lock.</summary>
-        internal IEnumerable<(DateTimeOffset From, DateTimeOffset To)> GenuineRuns()
-        {
-            foreach (TimedExpiry expiry in Timed)
-            {
-                Seen timed = TimedCopy(expiry);
-                if (timed.Ordinal != 0 && !IsWrong(expiry))
-                {
-                    yield return (timed.At, expiry.At);
-                }
-            }
-        }
-
-        /// <summary>What T1 was timing: the last copy of the oldest unacknowledged I frame sent before the expiry, else the last command with the poll bit.</summary>
-        private Seen TimedCopy(TimedExpiry expiry) =>
-            Sent.LastOrDefault(f => f.At < expiry.At && (expiry.Ns is { } ns ? f.Type == Ax25FrameType.I && f.Ns == ns : f.IsCommand && f.PollFinal));
-
         private bool IsWrong(TimedExpiry expiry)
         {
             Side peer = Peer ?? throw new InvalidOperationException("the bench sets each side's peer");
 
-            Seen timed = TimedCopy(expiry);
+            // What T1 was timing: the last copy of the oldest unacknowledged I frame sent before the expiry, else the last command with the poll bit.
+            Seen timed = Sent.LastOrDefault(f => f.At < expiry.At && (expiry.Ns is { } ns ? f.Type == Ax25FrameType.I && f.Ns == ns : f.IsCommand && f.PollFinal));
             if (timed.Ordinal == 0)
             {
                 return false;
