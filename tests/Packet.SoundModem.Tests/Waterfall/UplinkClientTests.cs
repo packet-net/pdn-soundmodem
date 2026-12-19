@@ -673,7 +673,11 @@ public class UplinkClientTests
 
         // Said in pairs. A viewer who arrives and leaves inside a minute used to leave "1
         // watching, sending audio" as the last word on the subject, so the journal read as
-        // though the station were still sending.
+        // though the station were still sending. The line is written after the count that
+        // Wanted reads, on the client's own thread, so it is waited for rather than assumed.
+        await journal.WhenAsync(
+            lines => lines.Any(l => l.Contains("nobody watching, audio stopped", StringComparison.Ordinal)),
+            "the journal's word that audio stopped");
         string[] said;
         lock (journal)
         {
