@@ -274,7 +274,7 @@ public class OfdmFmStationHostIdentTests
     {
         // The channel's completion for the Morse reaches the host through a continuation on the signal scheduler. Held here, so the window is as wide as the test
         // wants it: the keyup is over, the channel is idle with nothing queued, and the host must still say a signal is owed.
-        var gate = new HoldingScheduler();
+        var gate = new HoldingScheduler(hold: 2);
         await using var rig = new StationRig(cold: true, signalScheduler: gate);
         int keyupsEnded = 0;
         var secondKeyupEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -286,9 +286,10 @@ public class OfdmFmStationHostIdentTests
             }
         };
 
-        // The hold is armed once the identification burst's end signal has posted, so the first continuation queued after that is the Morse's: the datagram follows the Morse, and
-        // needs a block to apply the Morse's signal first. A held continuation that were not the Morse's would show below, as the Morse's note applied before the release.
-        rig.Host.SignalPosted += gate.Arm;
+        // The second continuation queued is the Morse's. Each is queued on the transmitter's thread as its transmission completes, so the order is the order of the keyups:
+        // the identification burst, then the Morse, then the datagram. Counting does not depend on when the pool runs the first one; arming the hold from the burst's
+        // own end signal did, and lost the Morse's continuation whenever that thread was late (#1092). A held continuation that were not the Morse's would show below,
+        // as the Morse's note applied before the release.
         Identify(rig);
         rig.StartTransmitter();
         SendEveryone(rig, 1).Should().Be(SendResult.Accepted);
@@ -314,17 +315,14 @@ public class OfdmFmStationHostIdentTests
         rig.MorseSent.Should().Equal(["G4ABC"]);
     }
 
-    /// <summary>Runs every task at once, except the first one queued after <see cref="Arm"/>, which waits for <see cref="Release"/>.</summary>
-    private sealed class HoldingScheduler : TaskScheduler
+    /// <summary>Runs every task at once, except the one queued <paramref name="hold"/>th (counting from 1), which waits for <see cref="Release"/>.</summary>
+    private sealed class HoldingScheduler(int hold) : TaskScheduler
     {
         private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private Task? _task;
-        private int _armed;
-        private int _taken;
+        private int _queued;
 
         public Task Held => _held.Task;
-
-        public void Arm() => Volatile.Write(ref _armed, 1);
 
         public void Release()
         {
@@ -334,7 +332,7 @@ public class OfdmFmStationHostIdentTests
 
         protected override void QueueTask(Task task)
         {
-            if (Volatile.Read(ref _armed) == 1 && Interlocked.Exchange(ref _taken, 1) == 0)
+            if (Interlocked.Increment(ref _queued) == hold)
             {
                 _task = task;
                 _held.TrySetResult();
