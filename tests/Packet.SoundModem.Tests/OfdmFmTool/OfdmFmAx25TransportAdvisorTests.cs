@@ -591,10 +591,12 @@ public class OfdmFmAx25TransportAdvisorTests
             }
         });
 
-        // Older bursts: opened, their closes held back by the modelled 20 s decode, so they are open when the bound passes.
+        // Older bursts: opened, their closes held back by the modelled 20 s decode, so they are open when the bound passes. Pumped until the burst carrying the frame has gone and been heard, not until the first burst
+        // heard: the caller identifies first, and since M0LTE.OfdmFm 0.8.3 detects in 77 ms steps the channel is seen clear in the gap after the identification, before the frame's own burst, which would then come after the bound.
         await SendAsync(bench.Caller.Link.Transport, DataFrame(0));
-        await StationRig.PumpAsync(() => bench.Answerer.Rig.Receiving.Length >= 1 && !bench.Answerer.Rig.Busy, "the first bursts heard", bench.Caller.Rig, bench.Answerer.Rig);
+        await StationRig.PumpAsync(() => bench.Caller.Rig.Transmitted.Length >= 1 && !bench.Answerer.Rig.Busy, "the first bursts heard", bench.Caller.Rig, bench.Answerer.Rig);
         int older = bench.Answerer.Rig.Receiving.Length;
+        older.Should().BeGreaterThan(0, "the older bursts were heard");
         bench.Answerer.Rig.BurstFinished.Length.Should().BeLessThan(older, "their closes are still held back");
         receiver.Busy.Should().BeTrue();
 
@@ -603,8 +605,9 @@ public class OfdmFmAx25TransportAdvisorTests
 
         // A newer burst opens after the bound.
         await SendAsync(bench.Caller.Link.Transport, DataFrame(1));
-        await StationRig.PumpAsync(() => bench.Answerer.Rig.Receiving.Length > older && !bench.Answerer.Rig.Busy, "the newer burst heard", bench.Caller.Rig, bench.Answerer.Rig);
+        await StationRig.PumpAsync(() => bench.Caller.Rig.Transmitted.Length >= 2 && !bench.Answerer.Rig.Busy, "the newer burst heard", bench.Caller.Rig, bench.Answerer.Rig);
         int newer = bench.Answerer.Rig.Receiving.Length - older;
+        newer.Should().BeGreaterThan(0, "the newer burst was heard");
         receiver.Busy.Should().BeTrue("the newer burst is open");
 
         // The older closes come now. They are ignored: busy stays on for the newer burst and nothing is finished yet.
