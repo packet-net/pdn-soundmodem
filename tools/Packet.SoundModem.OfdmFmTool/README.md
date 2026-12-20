@@ -3,9 +3,10 @@
 A small command-line tool that drives the adaptive OFDM-FM modem directly: one sound device, one PTT, one channel. No KISS, no daemon, no config file. The raw commands carry no AX.25; `answer` and `call` run packet.net's AX.25 stack over it, in the same process. It is for bench and field trials: listen, send a datagram, and time a ping to another station running the same tool.
 
 ```
-pdn-ofdm listen --device SPEC [--ptt SPEC] --call CALL [--txdelay MS] [--level DB] [--occupied-bandwidth-khz KHZ] [--detail] [--log FILE] [--record FILE.wav]
+pdn-ofdm listen --device SPEC [--ptt SPEC] --call CALL [--txdelay MS] [--level DB] [--occupied-bandwidth-khz KHZ] [--detail] [--log FILE] [--record FILE.wav] [--runlog FILE]
 pdn-ofdm send   --device SPEC  --ptt SPEC  --call CALL --to ADDRESS [...] TEXT...
 pdn-ofdm ping   --device SPEC  --ptt SPEC  --call CALL --to ADDRESS [--count N] [--size BYTES] [...]
+pdn-ofdm traffic --device SPEC --ptt SPEC --call CALL --to ADDRESS [--duration SECONDS] [--size BYTES] [...]
 pdn-ofdm answer --device SPEC  --ptt SPEC  --call CALL [--once] [...]
 pdn-ofdm call   --device SPEC  --ptt SPEC  --call CALL --to CALLSIGN [--get BYTES] [...]
 pdn-ofdm formats [--size BYTES]
@@ -49,6 +50,8 @@ sudo apt install --only-upgrade pdn-ofdm
   `pdn-ofdm send --device plughw:CARD=Device,DEV=0 --ptt cm108:/dev/hidraw0 --call G4ABC-1 --to M0XYZ-1 hello`
 - `ping` sends `--count` datagrams (default 5) of `--size` bytes (default 32), one at a time, each asking for a report. For each it prints the round trip, from handing the datagram to the modem to the echo arriving, and the rate in each direction. The first ping from cold includes both stations identifying. The summary gives the rate the link supports both ways: the lower of the two. An echo not back in 60 s is counted as no answer.
   `pdn-ofdm ping --device plughw:CARD=Device,DEV=0 --ptt cm108:/dev/hidraw0 --call G4ABC-1 --to M0XYZ-1 --count 10`
+- `traffic` sends datagrams to `--to` back to back for `--duration` seconds (default 300), each `--size` bytes (default: the largest datagram the station takes for the address when the run starts), as fast as the station will take them: the next is queued when the previous is transmitted or dropped. The far end can run `traffic` at the same time towards us (two-way) or `listen` (one-way). Received traffic datagrams are counted per sender: received, lost by sequence gap, duplicates, bytes and throughput. At the end, and on Ctrl-C after the PTT is released, it prints the sent summary and one receive summary per sender, with throughput each way in kbit/s and the station's bursts decoded and failed. `listen` prints the receive summary when it stops. The datagram layout is under "The traffic datagram".
+  `pdn-ofdm traffic --device plughw:CARD=Device,DEV=0 --ptt cm108:/dev/hidraw0 --call G4ABC-1 --to M0XYZ-1 --duration 60`
 - `formats` prints every standard format in ladder order, slowest first, with its band, rate and the airtime a datagram of `--size` bytes (default 32) takes, and which formats fit a 2 kHz and a 3 kHz band. It opens no device and keys nothing.
   `pdn-ofdm formats --size 64`
 
@@ -58,7 +61,7 @@ sudo apt install --only-upgrade pdn-ofdm
 
 `--occupied-bandwidth-khz KHZ` caps the 99 percent power bandwidth of the station's radio signal, as ITU Radio Regulations 1.153 defines it. It is an emission limit, not a channel spacing: a 12.5 kHz channel normally carries an 11 kHz emission (11K0) and a 25 kHz channel a 16 kHz one (16K0), so set 11 or 16, not the spacing. The station holds every burst to the cap, chooses only bands that fit, judges every format at the drive the cap leaves it, and tells its neighbours the per-band limits, so they recommend formats it will use. There is no cap by default, as before. Until a neighbour's calibration measures the transmitter, the cap's limits assume the library's documented 5.85 kHz peak deviation at full scale and the trace says the cap is unverified; when a calibration arrives the station works the limits out again from measured kHz, re-announces them, and the trace says what the figure is.
 
-`--carrier tait:DEVICE` takes the radio's own carrier indication from a Tait's control port (28800 baud, carrier detect only): it asks the radio to report carrier changes and sends nothing else. `--detail` raises the trace to detail level. `--log FILE` appends every line to a file. `--record FILE.wav` writes the received audio, 48 kHz mono. Ctrl-C or SIGTERM stops cleanly (a call sends its disconnect first) and releases the PTT; a second Ctrl-C stops at once. A hang-up (SIGHUP, such as a dropped ssh session) releases the PTT at once and stops. A key-up that lasts over 30 s, which only a stalled sound card or pipe can cause, releases the PTT and ends the run.
+`--carrier tait:DEVICE` takes the radio's own carrier indication from a Tait's control port (28800 baud, carrier detect only): it asks the radio to report carrier changes and sends nothing else. `--detail` raises the trace to detail level. `--log FILE` appends every line to a file. `--runlog FILE` appends an append-only JSON Lines record for every burst or attempt and every occupancy report; `docs/dev/ofdm-fm-runlog.md` lists the fields. `--record FILE.wav` writes the received audio, 48 kHz mono. Ctrl-C or SIGTERM stops cleanly (a call sends its disconnect first) and releases the PTT; a second Ctrl-C stops at once. On the first Ctrl-C, `send`, `ping`, `listen` and `traffic` release the PTT before printing anything; `call` and `answer` still send their disconnect first. A hang-up (SIGHUP, such as a dropped ssh session) releases the PTT at once and stops. A key-up that lasts over 30 s, which only a stalled sound card or pipe can cause, releases the PTT and ends the run.
 
 - `answer` accepts AX.25 connections to `--call`. It sends a one-line banner, echoes each line, sends `n` bytes of a printable pattern on `SEND n`, reports its frame counts on `STATS` and disconnects on `BYE`. With `--once` it releases everything and exits 0 after the first session has ended, however it ended.
 - `call` connects to a callsign and is interactive: each line typed is sent, each line received is printed. With `--get BYTES` it asks for that many bytes, times them from the request to the last byte, prints the throughput and how many frames the other side sent again, and disconnects.
@@ -84,6 +87,8 @@ The first ping includes both stations identifying; the rest take what the radio 
 
 Every run also says how busy the channel was: a line at each whole minute the station has run, and one at the end for the whole run. Each splits the time into busy, this station's own transmissions, other stations' bursts that were read, and the rest (a signal that could not be read).
 
+Every 10 s in `listen`, `ping` and `traffic`, and in any other long run, there is one status line per known neighbour: what the station has learned of it, with the out and back rates in kbit/s and format numbers, the latest signal quality in dB, the key-up lead in ms (the neighbour's median measured lead), any hold the station reported on the rate (read from the Detail trace, so shown only with `--detail` or `--runlog`), and how many of its bursts were decoded and failed in the last 10 s. There is no option for the interval. A neighbour nothing has been heard from gets no line.
+
 At exit it gives each sender's key-up leads, as its receiver saw them: the carrier's edge to the burst's first training symbol, with the middle and the range. A lead the station could not time (the carrier was already up when it started listening, or the edge was another station's) is counted as not measured. `--carrier` or an open receiver gives the edge; without either every burst is not measured.
 
 The station identifies before it first transmits: its identification burst, then the data. There is no Morse tail; when an hour has passed since the last audible Morse, the callsign in Morse follows as a transmission of its own, never more than once an hour. The time of the in-band identification and of the last Morse is kept in `${XDG_STATE_HOME:-$HOME/.local/state}/pdn-ofdm/`, one file for each callsign and device, so that running the tool again within fifteen minutes does not identify again and within an hour does not send the Morse again.
@@ -91,6 +96,19 @@ The station identifies before it first transmits: its identification burst, then
 ## The echo
 
 The ping is this tool's own convention, not part of the modem: a datagram under protocol byte `0xC1` whose payload is a kind byte (1 request, 2 reply), a two-byte sequence number and filler to the size asked for. A request also carries the sender's address after those three bytes, when the size has room, so a listener can name a station it has only heard a ping from; the listener's own lines use it, while the modem's trace lines keep the library's names. The listener answers a request by sending the same bytes back with kind 2. A tool that predates the address still answers, because it reads only the first three bytes.
+
+## The traffic datagram
+
+Traffic is this tool's own convention too, under protocol byte `0xC2`. A datagram's payload starts with a 16-byte fixed header: bytes 0 to 3 are the ASCII magic `PDNT`; bytes 4 to 7 are the sequence number as a 32-bit unsigned integer, most significant byte first, starting at 1 for each run; bytes 8 to 15 are the send time as UTC Unix milliseconds in a 64-bit unsigned integer, most significant byte first. The rest of the datagram is a printable ASCII pattern cycling through bytes 0x20 to 0x7E from the start of the payload after the header.
+
+A received traffic datagram is counted against its sender's sequence numbers: received includes duplicates, lost counts gaps in the sequence numbers, duplicates counts a sequence seen before, and bytes counts the whole payload. The summary lines are:
+
+```
+Traffic sent to M0XYZ-1: 12 sent, 12 transmitted, 0 dropped, 3.2 kbit/s out
+Traffic from M0XYZ-1: 11 received, 1 lost, 0 duplicates, 1408 bytes, 2.9 kbit/s in, 11 bursts decoded, 0 failed
+```
+
+Throughput is payload over the run's elapsed time from the handover of the first datagram (or from the start of `listen`) to the end of the command, not including shutdown. In `listen` only the received lines are printed, one per sender that sent traffic.
 
 ## Building from source
 

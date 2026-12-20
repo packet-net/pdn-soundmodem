@@ -87,6 +87,12 @@ public sealed class OfdmFmStationHostOptions
     /// </summary>
     public double? OccupiedBandwidthKhz { get; init; }
 
+    /// <summary>
+    /// An append-only JSON Lines run log to write, one record per burst or attempt and per occupancy report, or null (the default) for none.
+    /// The schema is in docs/dev/ofdm-fm-runlog.md. The host opens the file for appending in its constructor and closes it on <see cref="OfdmFmStationHost.Dispose"/>.
+    /// </summary>
+    public string? RunLogFile { get; init; }
+
     /// <summary>A test's hook, called on a worker thread when a job is waiting and before it runs it, so that a test can hold a job in flight.</summary>
     internal Action? BeforeJob { get; init; }
 
@@ -182,6 +188,11 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     // Accepted datagrams the station has not yet reported as Transmitted or Dropped, counted per tag; several datagrams may share one.
     private readonly Dictionary<HostTag, int> _outstanding = [];
     private Action<TraceEvent>? _trace;
+    private TraceLevel _traceLevel = TraceLevel.Flow;
+    private readonly OfdmFmRunLog? _runLog;
+    private readonly Dictionary<long, Queue<OutgoingInfo>> _sentInfo = [];
+    private readonly Dictionary<uint, string> _addressNames = [];
+    private bool _pttDown;
     private bool? _indicated;
     private bool _noticed;
     private volatile bool _stopping;
@@ -190,6 +201,8 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     private long _audioLost;
     private readonly double _maxKeyUpSeconds;
     private bool _keyUpRefusing;
+
+    private readonly record struct OutgoingInfo(LinkAddress Address, byte Protocol, uint? TrafficSequence);
 
     // The identification's Morse: its own transmission, after an identification, at most once an hour. Touched under the lock.
     private const int MaxLeadMilliseconds = 300;
@@ -280,6 +293,13 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
             _station.OccupiedBandwidthKhz = occupiedBandwidthKhz;
         }
 
+        if (options.RunLogFile is string runLogFile)
+        {
+            _runLog = new OfdmFmRunLog(runLogFile, _time, () => _station.Callsign);
+            _station.Trace += OnTrace;
+            _station.TraceLevel = TraceLevel.Detail;
+        }
+
         IStationClockInput clock = new StationInput(_station);
         _book = new TransmitBook(options.ClockInputWrapper?.Invoke(clock) ?? clock);
 
@@ -292,6 +312,8 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         _station.Transmitted += e =>
         {
             NoteOutcome(e.Tag);
+            OutgoingInfo? info = PopOutgoing(e.Tag);
+            _runLog?.Transmitted(e, AddressText(e.Address) ?? AddressText(info?.Address), info?.TrafficSequence, _pttDown);
             if (!_disposed)
             {
                 Transmitted?.Invoke(e);
@@ -300,26 +322,71 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         _station.Dropped += e =>
         {
             NoteOutcome(e.Tag);
+            OutgoingInfo? info = PopOutgoing(e.Tag);
             if (_closing)
             {
-                Dropped?.Invoke(new DroppedEvent(e.Tag, DropReason.LinkClosed));
+                var closed = new DroppedEvent(e.Tag, DropReason.LinkClosed);
+                _runLog?.Dropped(closed, AddressText(info?.Address), info?.TrafficSequence, _pttDown);
+                Dropped?.Invoke(closed);
             }
-            else if (!_disposed)
+            else
             {
-                Dropped?.Invoke(e);
+                _runLog?.Dropped(e, AddressText(info?.Address), info?.TrafficSequence, _pttDown);
+                if (!_disposed)
+                {
+                    Dropped?.Invoke(e);
+                }
             }
         };
         _station.ModemSent += OnModemSent;
 
         // Raised inside the lock, on the receive thread. The flag stops the rest of a call that was disposing the host from inside a handler.
         _station.Received += OnReceived;
-        _station.Receiving += e => { if (!_disposed) { Receiving?.Invoke(e); } };
+        _station.Receiving += e =>
+        {
+            if (!_disposed)
+            {
+                _runLog?.OpenReceive(AddressText(e.From));
+                Receiving?.Invoke(e);
+            }
+        };
         _station.BurstFinished += OnBurstFinished;
-        _station.LinkState += e => { if (!_disposed) { LinkState?.Invoke(e); } };
-        _station.PathReport += e => { if (!_disposed) { PathReport?.Invoke(e); } };
-        _station.Identified += e => { if (!_disposed) { Identified?.Invoke(e); } };
+        _station.LinkState += e =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            RememberAddress(e.Address);
+            LinkState?.Invoke(e);
+        };
+        _station.PathReport += e =>
+        {
+            if (!_disposed)
+            {
+                RememberAddress(e.Address);
+                _runLog?.PathReport(e, AddressText(e.Address));
+                PathReport?.Invoke(e);
+            }
+        };
+        _station.Identified += e =>
+        {
+            if (!_disposed)
+            {
+                _runLog?.Identified(e);
+                Identified?.Invoke(e);
+            }
+        };
         _station.ChannelBusy += e => { if (!_disposed) { ChannelBusy?.Invoke(e); } };
-        _station.ChannelOccupancyReported += e => { if (!_disposed) { ChannelOccupancyReported?.Invoke(e); } };
+        _station.ChannelOccupancyReported += e =>
+        {
+            if (!_disposed)
+            {
+                _runLog?.Occupancy(e, _pttDown);
+                ChannelOccupancyReported?.Invoke(e);
+            }
+        };
         _station.BurstNotDecoded += e => { if (!_disposed) { BurstNotDecoded?.Invoke(e); } };
         _station.Congestion += e => { if (!_disposed) { Congestion?.Invoke(e); } };
 
@@ -434,7 +501,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     /// One line of the station's readable trace (docs/trace.md in the M0LTE.OfdmFm package): what it heard, decided and sent, and why.
     /// Raised inside the host's lock like every other event, so a handler must return promptly and must not call the host: queue the line and print it from another thread.
     /// It comes on the receive thread for what the station notices with the audio, and on the calling thread, inside the same lock, for a line about a host call (<see cref="Send"/>, <see cref="Cancel(HostTag)"/>, <see cref="SetIdentity"/>).
-    /// Decode workers never raise it. Subscribe before the first <see cref="Send"/>: an address sent from earlier is shown by its key. The station builds no text while nobody is subscribed.
+    /// Decode workers never raise it. Subscribe before the first <see cref="Send"/>: an address sent from earlier is shown by its key. The station builds no text while nobody is subscribed, except that a run log (<see cref="OfdmFmStationHostOptions.RunLogFile"/>) listens at detail level and this event is filtered to <see cref="TraceLevel"/>.
     /// </summary>
     public event Action<TraceEvent>? Trace
     {
@@ -442,7 +509,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         {
             lock (_gate)
             {
-                if (_trace is null)
+                if (_trace is null && _runLog is null)
                 {
                     _station.Trace += OnTrace;
                 }
@@ -456,7 +523,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
             lock (_gate)
             {
                 _trace -= value;
-                if (_trace is null)
+                if (_trace is null && _runLog is null)
                 {
                     _station.Trace -= OnTrace;
                 }
@@ -471,7 +538,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         {
             lock (_gate)
             {
-                return _station.TraceLevel;
+                return _traceLevel;
             }
         }
 
@@ -479,7 +546,8 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         {
             lock (_gate)
             {
-                _station.TraceLevel = value;
+                _traceLevel = value;
+                _station.TraceLevel = _runLog is not null ? TraceLevel.Detail : value;
             }
         }
     }
@@ -488,9 +556,16 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     {
         if (!_disposed)
         {
-            _trace?.Invoke(line);
+            _runLog?.TraceObserved(line);
+            if (_trace is not null && line.Level <= _traceLevel)
+            {
+                _trace.Invoke(line);
+            }
         }
     }
+
+    /// <summary>True when a run log is open (<see cref="OfdmFmStationHostOptions.RunLogFile"/>), so the station is tracing at detail level.</summary>
+    public bool RunLogEnabled => _runLog is not null;
 
     /// <summary>What the host can do as an <see cref="IPacketModem"/>: <see cref="ModemCapabilities.AdaptiveModem"/>, every field true.</summary>
     public ModemCapabilities Capabilities => ModemCapabilities.AdaptiveModem;
@@ -550,7 +625,20 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
             SendResult result = _station.Send(datagram, to, from, protocol, tag, reportWanted, priority, format);
             if (result == SendResult.Accepted)
             {
+                RememberAddress(to);
+                RememberAddress(from);
                 _outstanding[tag] = _outstanding.TryGetValue(tag, out int count) ? count + 1 : 1;
+                if (_runLog is not null)
+                {
+                    uint? sequence = protocol == TrafficDatagram.Protocol && TrafficDatagram.TryRead(datagram.Span, out uint seq, out _) ? seq : null;
+                    if (!_sentInfo.TryGetValue(tag.Value, out Queue<OutgoingInfo>? queue))
+                    {
+                        queue = new Queue<OutgoingInfo>();
+                        _sentInfo[tag.Value] = queue;
+                    }
+
+                    queue.Enqueue(new OutgoingInfo(to, protocol, sequence));
+                }
             }
 
             return result;
@@ -570,6 +658,54 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
                 _outstanding[tag] = count - 1;
             }
         }
+    }
+
+    private OutgoingInfo? PopOutgoing(HostTag tag)
+    {
+        if (!_sentInfo.TryGetValue(tag.Value, out Queue<OutgoingInfo>? queue))
+        {
+            return null;
+        }
+
+        OutgoingInfo? info = queue.Count > 0 ? queue.Dequeue() : null;
+        if (queue.Count == 0)
+        {
+            _sentInfo.Remove(tag.Value);
+        }
+
+        return info;
+    }
+
+    private void RememberAddress(LinkAddress address)
+    {
+        if (address.IsEmpty || address.IsEveryone || address.IsKeyOnly || address.Bytes.Length == 0)
+        {
+            return;
+        }
+
+        _addressNames[address.Key] = System.Text.Encoding.ASCII.GetString(address.Bytes);
+    }
+
+    private string? AddressText(LinkAddress? address)
+    {
+        if (address is not { } value || value.IsEmpty)
+        {
+            return null;
+        }
+
+        if (value.IsEveryone)
+        {
+            return "everyone";
+        }
+
+        if (!value.IsKeyOnly && value.Bytes.Length > 0)
+        {
+            return System.Text.Encoding.ASCII.GetString(value.Bytes);
+        }
+
+        return _addressNames.TryGetValue(value.Key, out string? name)
+            ? name
+            : $"address {value.Key.ToString("x8", System.Globalization.CultureInfo.InvariantCulture)}";
     }
 
     /// <summary>The interface's <see cref="IPacketModem.Send"/>: <see cref="Send"/> with no format forced.</summary>
@@ -774,7 +910,10 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
                     {
                         try
                         {
-                            Dropped?.Invoke(new DroppedEvent(tag, DropReason.LinkClosed));
+                            var closed = new DroppedEvent(tag, DropReason.LinkClosed);
+                            OutgoingInfo? info = PopOutgoing(tag);
+                            _runLog?.Dropped(closed, AddressText(info?.Address), info?.TrafficSequence, _pttDown);
+                            Dropped?.Invoke(closed);
                         }
                         catch (Exception failure)
                         {
@@ -814,6 +953,8 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
             }
         }
 
+        _runLog?.FlushTransmits();
+        _runLog?.Dispose();
         fault?.Throw();
     }
 
@@ -824,6 +965,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
             return;
         }
 
+        _runLog?.ModemSent(e, _pttDown);
         if (e.Kind == ModemSentKind.Identification)
         {
             IdentificationStarted?.Invoke(_time.GetUtcNow());
@@ -921,11 +1063,13 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
                 return;
             }
 
+            _pttDown = false;
             ApplyInbox();
             PollCarrier();
             _book.Heard(samples);
             HandOver();
             ReleaseDelayed();
+            _runLog?.FlushTransmits();
         }
     }
 
@@ -938,10 +1082,12 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
                 return;
             }
 
+            _pttDown = true;
             ApplyInbox();
             _book.Keyed(count);
             HandOver();
             ReleaseDelayed();
+            _runLog?.FlushTransmits();
         }
     }
 
@@ -1221,11 +1367,22 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         int delay = _decodeDelaySource?.Invoke() ?? _decodeDelaySamples;
         if (delay <= 0)
         {
-            Received?.Invoke(e);
+            RaiseReceived(e);
             return;
         }
 
         _delayed.Enqueue(new DelayedEvent(_station.SampleCount + delay, e with { Datagram = e.Datagram.ToArray() }, null));
+    }
+
+    private void RaiseReceived(ReceivedEvent e)
+    {
+        if (_runLog is not null)
+        {
+            uint? sequence = e.Protocol == TrafficDatagram.Protocol && TrafficDatagram.TryRead(e.Datagram.Span, out uint value, out _) ? value : null;
+            _runLog.ReceivedDatagram(e, sequence);
+        }
+
+        Received?.Invoke(e);
     }
 
     private void OnBurstFinished(BurstFinishedEvent e)
@@ -1238,11 +1395,17 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         int delay = _decodeDelaySource?.Invoke() ?? _decodeDelaySamples;
         if (delay <= 0)
         {
-            BurstFinished?.Invoke(e);
+            RaiseBurstFinished(e);
             return;
         }
 
         _delayed.Enqueue(new DelayedEvent(_station.SampleCount + delay, null, e));
+    }
+
+    private void RaiseBurstFinished(BurstFinishedEvent e)
+    {
+        _runLog?.BurstFinished(e, _pttDown, AddressText(e.From));
+        BurstFinished?.Invoke(e);
     }
 
     /// <summary>Raises the datagrams and closes whose modelled decode has finished, in the order they were queued.</summary>
@@ -1253,11 +1416,11 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
             DelayedEvent e = _delayed.Dequeue();
             if (e.Received is { } received)
             {
-                Received?.Invoke(received);
+                RaiseReceived(received);
             }
             else if (e.Finished is { } finished)
             {
-                BurstFinished?.Invoke(finished);
+                RaiseBurstFinished(finished);
             }
         }
     }

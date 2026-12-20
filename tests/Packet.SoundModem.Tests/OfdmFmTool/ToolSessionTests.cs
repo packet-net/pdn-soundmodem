@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AwesomeAssertions;
 using M0LTE.OfdmFm;
 using Packet.SoundModem.Modems.OfdmFmStation;
@@ -43,6 +44,15 @@ public class ToolSessionTests
         public async Task<string[]> LinesAsync()
         {
             await Log.DisposeAsync();
+            lock (_lines)
+            {
+                return [.. _lines];
+            }
+        }
+
+        /// <summary>What has been written so far, without stopping the log.</summary>
+        public string[] Lines()
+        {
             lock (_lines)
             {
                 return [.. _lines];
@@ -590,5 +600,490 @@ public class ToolSessionTests
         Keyup morse = sender.Rig.Air.Keyups.First(k => k.Audio.AsSpan().IndexOf(StationRig.ExpectedMorse("VK2/M0LTE/QRP-15")) >= 0);
         Console.WriteLine($"its separate Morse keyup {morse.Audio.Length / 48000.0:0.000} s");
         (morse.Audio.Length / 48000.0).Should().BeLessThan(20);
+    }
+
+    [Fact]
+    public async Task Traffic_one_way_sends_back_to_back_and_the_listener_counts_and_summarises_it()
+    {
+        var clock = new VirtualAir.Clock();
+        await using var sender = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock, rig: new StationRig(seed: 11, cold: false));
+        await using var listener = new Side("M0XYZ-1", null, seed: 12, clock, canTransmit: false, rig: new StationRig(seed: 12, cold: false));
+        JoinAir(clock, sender.Rig, listener.Rig);
+        sender.Begin();
+        listener.Begin();
+
+        Task<TrafficSummary> traffic = sender.Session.TrafficAsync(64, TimeSpan.FromSeconds(24), CancellationToken.None);
+        await PumpAsync(clock, () => traffic.IsCompleted, "the traffic run to finish", sender, listener);
+        TrafficSummary summary = await traffic;
+        summary.Sent!.Sent.Should().BeGreaterThan(0);
+        summary.Sent.Transmitted.Should().Be(summary.Sent.Sent);
+        summary.Sent.Dropped.Should().Be(0);
+        summary.Sent.Bytes.Should().Be(64L * summary.Sent.Transmitted);
+
+        await PumpAsync(
+            clock,
+            () => listener.Rig.Received.Length >= summary.Sent.Transmitted
+                && listener.Rig.BurstFinished.Length == listener.Rig.Receiving.Length
+                && listener.Session.AtRest,
+            "the listener to receive every transmitted datagram",
+            sender,
+            listener);
+        sender.Session.EndOfRun();
+        listener.Session.EndOfRun();
+
+        string[] sentLines = await sender.LinesAsync();
+        string sentRate = PingSummary.Rate(summary.Sent.KbitPerSecond * 1000.0);
+        sentLines.Should().Contain(l => l.Contains("Traffic sent to M0XYZ-1: ", StringComparison.Ordinal)
+            && l.Contains($"{summary.Sent.Sent} sent, {summary.Sent.Transmitted} transmitted, 0 dropped", StringComparison.Ordinal)
+            && l.Contains($"{sentRate} kbit/s out", StringComparison.Ordinal), "the summary keeps the command's own end time, not shutdown time");
+
+        string[] heard = await listener.LinesAsync();
+        string fromLine = heard.Should().ContainSingle(l => l.Contains("Traffic from ", StringComparison.Ordinal)).Subject;
+        fromLine.Should().Contain($"{summary.Sent.Transmitted} received, 0 lost, 0 duplicates, {summary.Sent.Transmitted * 64} bytes, ");
+        fromLine.Should().Contain(" kbit/s in, ");
+        fromLine.Should().Contain(" bursts decoded, ");
+    }
+
+    [Fact]
+    public async Task Traffic_without_a_size_uses_the_largest_datagram_the_station_takes_at_the_start()
+    {
+        var clock = new VirtualAir.Clock();
+        await using var sender = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock, rig: new StationRig(seed: 11, cold: false));
+        await using var listener = new Side("M0XYZ-1", null, seed: 12, clock, canTransmit: false, rig: new StationRig(seed: 12, cold: false));
+        JoinAir(clock, sender.Rig, listener.Rig);
+        sender.Begin();
+        listener.Begin();
+
+        Task<TrafficSummary> traffic = sender.Session.TrafficAsync(null, TimeSpan.FromSeconds(16), CancellationToken.None);
+        await PumpAsync(clock, () => traffic.IsCompleted, "the traffic run to finish", sender, listener);
+        TrafficSummary summary = await traffic;
+        summary.Sent!.Sent.Should().BeGreaterThan(0);
+        await PumpAsync(
+            clock,
+            () => listener.Rig.Received.Length >= summary.Sent.Transmitted
+                && listener.Rig.BurstFinished.Length == listener.Rig.Receiving.Length
+                && listener.Session.AtRest,
+            "the listener to receive every transmitted datagram",
+            sender,
+            listener);
+        (byte[] Datagram, uint FromKey, Addressing Addressing)[] got = listener.Rig.Received;
+        got.Should().NotBeEmpty();
+        int size = got[0].Datagram.Length;
+        int room = PayloadCodec.Capacity(StandardFormats.FirstContact, StandardFormats.MaxSymbols)
+            - 2 - PayloadCodec.AddressBlockSize(1, true);
+        size.Should().Be(room, "the fresh station's first-contact limit for an unlocated address");
+        got.Should().OnlyContain(r => r.Datagram.Length == size);
+        summary.Sent.Bytes.Should().Be((long)size * summary.Sent.Transmitted);
+    }
+
+    [Fact]
+    public async Task Traffic_two_way_each_station_counts_what_it_receives_and_prints_both_summaries()
+    {
+        var clock = new VirtualAir.Clock();
+        var aRadio = new FakeRadio();
+        var bRadio = new FakeRadio();
+        var aRig = new StationRig(seed: 11, radio: aRadio, cold: false);
+        var bRig = new StationRig(seed: 12, radio: bRadio, cold: false);
+        await using var a = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock, rig: aRig);
+        await using var b = new Side("M0XYZ-1", "G4ABC-1", seed: 12, clock, rig: bRig);
+        aRig.Air.OnKey = () => { bRadio.Set(true); bRig.NoteRadioChanged(); };
+        aRig.Air.OnUnkey = () => { bRadio.Set(false); bRig.NoteRadioChanged(); };
+        bRig.Air.OnKey = () => { aRadio.Set(true); aRig.NoteRadioChanged(); };
+        bRig.Air.OnUnkey = () => { aRadio.Set(false); aRig.NoteRadioChanged(); };
+        JoinAir(clock, a.Rig, b.Rig);
+        a.Begin();
+        b.Begin();
+
+        Task<TrafficSummary> aTraffic = a.Session.TrafficAsync(48, TimeSpan.FromSeconds(30), CancellationToken.None);
+        await PumpAsync(clock, () => a.Rig.Transmitted.Length >= 1, "the first station to send a datagram", a, b);
+        Task<TrafficSummary> bTraffic = b.Session.TrafficAsync(48, TimeSpan.FromSeconds(24), CancellationToken.None);
+        await PumpAsync(clock, () => aTraffic.IsCompleted && bTraffic.IsCompleted, "both traffic runs to finish", a, b);
+        TrafficSummary aSummary = await aTraffic;
+        TrafficSummary bSummary = await bTraffic;
+        aSummary.Sent!.Transmitted.Should().BeGreaterThan(0);
+        bSummary.Sent!.Transmitted.Should().BeGreaterThan(0);
+
+        await PumpAsync(
+            clock,
+            () => a.Rig.Received.Length >= bSummary.Sent.Transmitted
+                && b.Rig.Received.Length >= aSummary.Sent.Transmitted
+                && a.Rig.BurstFinished.Length == a.Rig.Receiving.Length
+                && b.Rig.BurstFinished.Length == b.Rig.Receiving.Length
+                && a.Session.AtRest
+                && b.Session.AtRest,
+            "each station to receive the other's datagrams",
+            a,
+            b);
+        a.Session.EndOfRun();
+        b.Session.EndOfRun();
+
+        string[] aLines = await a.LinesAsync();
+        string[] bLines = await b.LinesAsync();
+        aLines.Should().Contain(l => l.Contains("Traffic sent to M0XYZ-1: ", StringComparison.Ordinal));
+        aLines.Should().Contain(l => l.Contains("Traffic from M0XYZ-1: ", StringComparison.Ordinal) && l.Contains($"{bSummary.Sent.Transmitted} received", StringComparison.Ordinal));
+        bLines.Should().Contain(l => l.Contains("Traffic sent to G4ABC-1: ", StringComparison.Ordinal));
+        bLines.Should().Contain(l => l.Contains("Traffic from G4ABC-1: ", StringComparison.Ordinal) && l.Contains($"{aSummary.Sent.Transmitted} received", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Traffic_sequence_gaps_and_duplicates_are_counted_in_the_receive_summary()
+    {
+        var clock = new VirtualAir.Clock();
+        await using var sender = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock, rig: new StationRig(seed: 11, cold: false));
+        await using var listener = new Side("M0XYZ-1", null, seed: 12, clock, canTransmit: false, rig: new StationRig(seed: 12, cold: false));
+        JoinAir(clock, sender.Rig, listener.Rig);
+        sender.Begin();
+        listener.Begin();
+
+        DateTimeOffset time = clock.GetUtcNow();
+        foreach (uint sequence in new uint[] { 1, 2, 4, 4 })
+        {
+            sender.Rig.Host.Send(
+                Traffic.Make(sequence, time, 40),
+                LinkAddress.FromAscii("M0XYZ-1"),
+                LinkAddress.FromAscii("G4ABC-1"),
+                Traffic.Protocol,
+                new HostTag(sequence)).Should().Be(SendResult.Accepted);
+        }
+
+        await PumpAsync(
+            clock,
+            () => listener.Rig.Received.Length >= 4
+                && listener.Rig.BurstFinished.Length == listener.Rig.Receiving.Length
+                && listener.Session.AtRest,
+            "the four traffic datagrams to arrive",
+            sender,
+            listener);
+        listener.Session.EndOfRun();
+
+        string[] heard = await listener.LinesAsync();
+        string fromLine = heard.Should().ContainSingle(l => l.Contains("Traffic from ", StringComparison.Ordinal)).Subject;
+        fromLine.Should().Contain("4 received, 1 lost, 1 duplicate, 160 bytes, ");
+        fromLine.Should().Contain(" kbit/s in, ");
+    }
+
+    [Fact]
+    public async Task A_traffic_restart_prints_the_earlier_run_figures_and_starts_fresh()
+    {
+        var clock = new VirtualAir.Clock();
+        await using var sender = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock, rig: new StationRig(seed: 11, cold: false));
+        await using var listener = new Side("M0XYZ-1", "G4ABC-1", seed: 12, clock, canTransmit: false, rig: new StationRig(seed: 12, cold: false));
+        JoinAir(clock, sender.Rig, listener.Rig);
+        sender.Begin();
+        listener.Begin();
+        DateTimeOffset time = clock.GetUtcNow();
+        var sent = new (uint Sequence, DateTimeOffset Time)[]
+        {
+            (1, time),
+            (2, time.AddSeconds(1)),
+            (4, time.AddSeconds(2)),
+            (1, time.AddSeconds(10)),
+            (2, time.AddSeconds(11)),
+        };
+        foreach ((uint sequence, DateTimeOffset when) in sent)
+        {
+            sender.Rig.Host.Send(
+                Traffic.Make(sequence, when, 24),
+                LinkAddress.FromAscii("M0XYZ-1"),
+                LinkAddress.FromAscii("G4ABC-1"),
+                Traffic.Protocol,
+                new HostTag(sequence + (uint)(when.Second * 100))).Should().Be(SendResult.Accepted);
+        }
+
+        await PumpAsync(
+            clock,
+            () => listener.Rig.Received.Length >= sent.Length
+                && listener.Rig.BurstFinished.Length == listener.Rig.Receiving.Length
+                && listener.Session.AtRest,
+            "the five traffic datagrams to arrive",
+            sender,
+            listener);
+        listener.Session.EndOfRun();
+
+        string[] lines = await listener.LinesAsync();
+        lines.Should().Contain(l => l.Contains("Traffic restart from G4ABC-1: 3 received, 1 lost, 0 duplicates, 72 bytes", StringComparison.Ordinal));
+        string fromLine = lines.Should().ContainSingle(l => l.Contains("Traffic from ", StringComparison.Ordinal)).Subject;
+        fromLine.Should().Contain("2 received, 0 lost, 0 duplicates, 48 bytes, ");
+    }
+
+    [Fact]
+    public async Task A_cancelled_traffic_run_prints_its_summary_only_at_the_end_of_the_run()
+    {
+        var clock = new VirtualAir.Clock();
+        await using var sender = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock, rig: new StationRig(seed: 11, cold: false));
+        await using var listener = new Side("M0XYZ-1", null, seed: 12, clock, canTransmit: false, rig: new StationRig(seed: 12, cold: false));
+        JoinAir(clock, sender.Rig, listener.Rig);
+        sender.Begin();
+        listener.Begin();
+        using var stop = new CancellationTokenSource();
+
+        Task<TrafficSummary> traffic = sender.Session.TrafficAsync(64, TimeSpan.FromMinutes(5), stop.Token);
+        await PumpAsync(clock, () => sender.Rig.Transmitted.Length >= 1, "the first datagram to go", sender, listener);
+        stop.Cancel();
+        await PumpAsync(clock, () => traffic.IsCompleted && sender.Session.AtRest, "the traffic run to stop", sender, listener);
+        await traffic;
+
+        string[] before = sender.Lines();
+        before.Should().NotContain(l => l.Contains("Traffic sent to ", StringComparison.Ordinal), "the command returns before the summary, so the caller can release the PTT first");
+        sender.Session.EndOfRun();
+        await PumpAsync(clock, () => sender.Session.AtRest, "the session to have nothing in hand", sender, listener);
+        string[] after = await sender.LinesAsync();
+        after.Should().Contain(l => l.Contains("Traffic sent to M0XYZ-1: ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_pending_traffic_datagram_is_cancelled_when_its_wait_passes_the_remaining_duration_and_ten_seconds()
+    {
+        var clock = new VirtualAir.Clock();
+        await using var sender = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock, rig: new StationRig(seed: 11, cold: false));
+        sender.Session.Start().Should().BeNull("no transmitter is started, so the datagram stays pending");
+        Task<TrafficSummary> traffic = sender.Session.TrafficAsync(64, TimeSpan.FromSeconds(5), CancellationToken.None);
+
+        clock.Elapse(TimeSpan.FromSeconds(14.9));
+        traffic.IsCompleted.Should().BeFalse("the wait is the remaining duration plus 10 s");
+        clock.Elapse(TimeSpan.FromMilliseconds(200));
+        await Eventually.CompletesAsync(traffic, "the pending datagram wait to time out");
+        TrafficSummary summary = await traffic;
+
+        summary.Sent!.Sent.Should().Be(1);
+        summary.Sent.Transmitted.Should().Be(0);
+        string[] lines = await sender.LinesAsync();
+        lines.Should().Contain(l => l.Contains("Cancelled the pending datagram; its fate is unknown", StringComparison.Ordinal));
+        lines.Should().NotContain(l => l.Contains("Stopped before it was sent", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Listen_throughput_excludes_time_after_it_stops()
+    {
+        var clock = new VirtualAir.Clock();
+        await using var sender = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock, rig: new StationRig(seed: 11, cold: false));
+        await using var listener = new Side("M0XYZ-1", null, seed: 12, clock, canTransmit: false, rig: new StationRig(seed: 12, cold: false));
+        JoinAir(clock, sender.Rig, listener.Rig);
+        sender.Begin();
+        listener.Begin();
+        using var stop = new CancellationTokenSource();
+        Task listening = listener.Session.ListenAsync(stop.Token);
+        sender.Rig.Host.Send(
+            Traffic.Make(1, clock.GetUtcNow(), 64),
+            LinkAddress.FromAscii("M0XYZ-1"),
+            LinkAddress.FromAscii("G4ABC-1"),
+            Traffic.Protocol,
+            new HostTag(1)).Should().Be(SendResult.Accepted);
+
+        await PumpAsync(
+            clock,
+            () => listener.Rig.Received.Length >= 1
+                && listener.Rig.BurstFinished.Length == listener.Rig.Receiving.Length
+                && listener.Session.AtRest,
+            "the traffic datagram to arrive",
+            sender,
+            listener);
+        stop.Cancel();
+        await PumpAsync(clock, () => listening.IsCompleted, "the listener to stop", sender, listener);
+        clock.Elapse(TimeSpan.FromMinutes(5));
+        listener.Session.EndOfRun();
+
+        string[] lines = await listener.LinesAsync();
+        string fromLine = lines.Should().ContainSingle(l => l.Contains("Traffic from ", StringComparison.Ordinal)).Subject;
+        fromLine.Should().NotContain("0.00 kbit/s in", "shutdown time is not part of the throughput");
+    }
+
+    [Fact]
+    public async Task The_session_does_not_force_detail_trace_unless_it_or_a_runlog_asks_for_it()
+    {
+        var clock = new VirtualAir.Clock();
+        await using var plain = new Side("G4ABC-1", null, seed: 11, clock, rig: new StationRig(seed: 11, cold: false));
+        plain.Session.Start().Should().BeNull();
+        plain.Rig.Host.TraceLevel.Should().Be(TraceLevel.Flow, "a normal run stays at Flow, so the hold is omitted");
+
+        string path = Path.Combine(Path.GetTempPath(), $"pdn-ofdm-runlog-{Guid.NewGuid():N}.jsonl");
+        try
+        {
+            var logRig = new StationRig(seed: 12, cold: false, runLogFile: path);
+            await using var withLog = new Side("M0XYZ-1", null, seed: 12, clock, rig: logRig);
+            withLog.Session.Start().Should().BeNull();
+            withLog.Rig.Host.RunLogEnabled.Should().BeTrue();
+            withLog.Rig.Host.TraceLevel.Should().Be(TraceLevel.Detail, "a runlog already traces at Detail, so the hold can be read");
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_status_line_names_a_known_neighbour_and_an_unknown_one_gets_nothing()
+    {
+        var clock = new VirtualAir.Clock();
+        var radio = new FakeRadio();
+        await using var pinger = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock, rig: new StationRig(seed: 11, cold: false));
+        await using var listener = new Side("M0XYZ-1", null, seed: 12, clock, rig: new StationRig(seed: 12, radio: radio, cold: false));
+        pinger.Rig.Air.OnKey = () => radio.Set(true);
+        pinger.Rig.Air.OnUnkey = () => radio.Set(false);
+        JoinAir(clock, pinger.Rig, listener.Rig);
+        pinger.Begin();
+        listener.Begin();
+
+        Task<PingSummary> ping = pinger.Session.PingAsync(2, 32, CancellationToken.None);
+        await PumpAsync(clock, () => ping.IsCompleted, "both pings to be answered", pinger, listener);
+        (await ping).Answered.Should().Be(2);
+        await PumpAsync(
+            clock,
+            () => pinger.Rig.Host.SampleCount >= 10 * 48000 && pinger.Session.AtRest && listener.Session.AtRest,
+            "the 10 s status tick",
+            pinger,
+            listener);
+
+        string[] pingerLines = await pinger.LinesAsync();
+        string[] lines = await listener.LinesAsync();
+        string status = lines.Should().ContainSingle(l => l.Contains("Neighbour G4ABC-1: ", StringComparison.Ordinal)).Subject;
+        status.Should().Contain("signal ");
+        status.Should().Contain(" dB");
+        status.Should().Contain("key-up lead 88 ms");
+        status.Should().Contain("decoded, ");
+        status.Should().Contain("failed in the last 10 s");
+        LinkStateEvent link = pinger.Rig.Host.Snapshot().Should().ContainSingle(s => s.Address.Key == LinkAddress.FromAscii("M0XYZ-1").Key).Subject;
+        link.RecommendedRateBitsPerSecond.Should().NotBeNull();
+        int? backFormat = StatusLines.BackFormat(link);
+        backFormat.Should().NotBeNull();
+        string pingerStatus = pingerLines.Should().ContainSingle(l => l.Contains("Neighbour M0XYZ-1: ", StringComparison.Ordinal)).Subject;
+        link.Format.Should().NotBeNull();
+        pingerStatus.Should().Contain($"out {PingSummary.Rate(link.RateBitsPerSecond!.Value)} kbit/s (format {link.Format})");
+        pingerStatus.Should().Contain($"back {PingSummary.Rate(link.RecommendedRateBitsPerSecond!.Value)} kbit/s (format {backFormat})");
+
+        var quietClock = new VirtualAir.Clock();
+        await using var quiet = new Side("M0XYZ-1", null, seed: 13, quietClock, canTransmit: false, rig: new StationRig(seed: 13, cold: false));
+        quiet.Begin();
+        await PumpAsync(quietClock, () => quiet.Rig.Host.SampleCount >= 10 * 48000, "the 10 s status tick with no neighbour", quiet);
+        string[] none = await quiet.LinesAsync();
+        none.Should().NotContain(l => l.Contains("Neighbour ", StringComparison.Ordinal), "an unknown neighbour gets no line");
+    }
+
+    [Fact]
+    public async Task The_runlog_is_valid_json_lines_one_per_burst_and_counts_match_the_station()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"pdn-ofdm-runlog-{Guid.NewGuid():N}.jsonl");
+        try
+        {
+            var clock = new VirtualAir.Clock();
+            await using var pinger = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock, rig: new StationRig(seed: 11, cold: false));
+            var listenerRig = new StationRig(seed: 12, cold: false, runLogFile: path);
+            var listener = new Side("M0XYZ-1", null, seed: 12, clock, rig: listenerRig);
+            var receivedQualities = new List<double?>();
+            listenerRig.Host.Received += e => receivedQualities.Add(e.QualityDb);
+            TransmittedEvent[] transmittedEvents;
+            BurstFinishedEvent[] finishedEvents;
+            ModemSentEvent[] modemSentEvents;
+            int receiving;
+            try
+            {
+                JoinAir(clock, pinger.Rig, listener.Rig);
+                pinger.Begin();
+                listener.Begin();
+                Task<PingSummary> ping = pinger.Session.PingAsync(2, 32, CancellationToken.None);
+                await PumpAsync(clock, () => ping.IsCompleted, "both pings to be answered", pinger, listener);
+                (await ping).Answered.Should().Be(2);
+                await PumpAsync(
+                    clock,
+                    () => listener.Rig.BurstFinished.Length == listener.Rig.Receiving.Length && listener.Session.AtRest,
+                    "the listener's bursts to close",
+                    pinger,
+                    listener);
+                receiving = listenerRig.Receiving.Length;
+                transmittedEvents = [.. listenerRig.Transmitted];
+                finishedEvents = [.. listenerRig.BurstFinished];
+                modemSentEvents = [.. listenerRig.ModemSent];
+                await listener.LinesAsync();
+            }
+            finally
+            {
+                await listener.DisposeAsync();
+            }
+
+            string[] lines = File.ReadAllLines(path);
+            lines.Should().NotBeEmpty();
+            var records = new List<JsonElement>();
+            foreach (string line in lines)
+            {
+                using JsonDocument doc = JsonDocument.Parse(line);
+                doc.RootElement.ValueKind.Should().Be(JsonValueKind.Object);
+                doc.RootElement.TryGetProperty("utc", out _).Should().BeTrue();
+                doc.RootElement.TryGetProperty("mono", out _).Should().BeTrue();
+                doc.RootElement.TryGetProperty("kind", out _).Should().BeTrue();
+                records.Add(doc.RootElement.Clone());
+            }
+
+            double lastMono = -1;
+            foreach (JsonElement record in records)
+            {
+                double mono = record.GetProperty("mono").GetDouble();
+                mono.Should().BeGreaterThanOrEqualTo(lastMono);
+                lastMono = mono;
+            }
+
+            JsonElement[] rx = [.. records.Where(r => r.GetProperty("direction").GetString() == "rx")];
+            JsonElement[] txTransmitted = [.. records.Where(r => r.GetProperty("kind").GetString() == "transmitted")];
+            JsonElement[] txModem = [.. records.Where(r => r.GetProperty("direction").GetString() == "tx" && r.GetProperty("kind").GetString() != "transmitted" && r.GetProperty("kind").GetString() != "dropped")];
+            rx.Should().HaveCount(receiving, "one record per received burst bracket");
+            txTransmitted.Should().HaveCount(transmittedEvents.Length, "one transmitted record per transmitted burst");
+            txModem.Should().HaveCount(modemSentEvents.Length, "one record for each burst the station sent on its own");
+
+            for (int i = 0; i < rx.Length; i++)
+            {
+                JsonElement record = rx[i];
+                BurstFinishedEvent finished = finishedEvents[i];
+                string kind = record.GetProperty("kind").GetString()!;
+                if (finished.Decoded)
+                {
+                    kind.Should().BeOneOf("decoded", "report", "identification");
+                }
+                else
+                {
+                    kind.Should().Be("failed");
+                }
+
+                record.GetProperty("format").ValueKind.Should().Be(JsonValueKind.Null, "received burst format is not available from the host's events");
+                record.GetProperty("band").ValueKind.Should().Be(JsonValueKind.Null);
+                record.GetProperty("rate_kbit_s").ValueKind.Should().Be(JsonValueKind.Null);
+                record.GetProperty("station").GetString().Should().Be("M0XYZ-1");
+                record.GetProperty("ptt").ValueKind.Should().BeOneOf(JsonValueKind.True, JsonValueKind.False);
+            }
+
+            foreach (TransmittedEvent transmittedEvent in transmittedEvents)
+            {
+                JsonElement record = txTransmitted.Should().ContainSingle(r =>
+                    r.GetProperty("burst").GetInt32() == transmittedEvent.Burst
+                    && r.GetProperty("tags").EnumerateArray().Any(t => t.GetInt64() == transmittedEvent.Tag.Value)).Subject;
+                record.GetProperty("direction").GetString().Should().Be("tx");
+                record.GetProperty("station").GetString().Should().Be("M0XYZ-1");
+                record.GetProperty("format").GetInt32().Should().Be(transmittedEvent.Format!.Value);
+                record.GetProperty("band").GetInt32().Should().Be(StandardFormats.Describe(transmittedEvent.Format!.Value).Band);
+                record.GetProperty("rate_kbit_s").GetDouble().Should().BeApproximately(transmittedEvent.RateBitsPerSecond / 1000.0, 1e-3);
+                record.GetProperty("airtime_s").GetDouble().Should().BeApproximately(transmittedEvent.AirtimeSeconds, 1e-3);
+            }
+
+            foreach (double? quality in receivedQualities)
+            {
+                quality.Should().NotBeNull();
+                rx.Where(r => r.GetProperty("kind").GetString() == "decoded")
+                    .Should().Contain(r => Math.Abs(r.GetProperty("quality_db").GetDouble() - quality!.Value) <= 0.001,
+                        "each decoded record carries the quality of its datagram");
+            }
+
+            foreach (ModemSentEvent sent in modemSentEvents)
+            {
+                txModem.Should().Contain(r => r.GetProperty("format").GetInt32() == sent.Format);
+            }
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 }

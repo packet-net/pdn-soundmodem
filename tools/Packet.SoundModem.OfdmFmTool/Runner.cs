@@ -28,7 +28,7 @@ internal static class Runner
 {
     private const int Rate = 48000;
 
-    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console)
+    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null)
     {
         FileStream? logFile = null;
         StreamWriter? fileWriter = null;
@@ -51,7 +51,7 @@ internal static class Runner
         log.Write(Versions.Line());
         try
         {
-            return await RunOpenAsync(options, time, stopping, log);
+            return await RunOpenAsync(options, time, stopping, log, deviceFactory);
         }
         finally
         {
@@ -106,7 +106,7 @@ internal static class Runner
         return owned;
     }
 
-    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log)
+    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory)
     {
         bool canTransmit = options.Ptt is not null;
         PttConfig? pttConfig = null;
@@ -123,7 +123,8 @@ internal static class Runner
         StationDevice device;
         try
         {
-            device = DeviceKinds.Resolve(options.Device, null, new DeviceSettings(null, HasWaterfall: false));
+            var settings = new DeviceSettings(null, HasWaterfall: false);
+            device = deviceFactory is not null ? deviceFactory(options.Device, settings) : DeviceKinds.Resolve(options.Device, null, settings);
         }
         catch (InvalidDataException malformed)
         {
@@ -222,7 +223,7 @@ internal static class Runner
             faulted = true;
             cancellation.Cancel();
         });
-        stopping.Arm(transmitter.Release, log.Write);
+        stopping.Arm(transmitter.Release, log.Write, releaseBeforeSay: options.Verb is not (Verb.Answer or Verb.Call));
         EventHandler exitRelease = (_, _) => transmitter.Release();
         UnhandledExceptionEventHandler crashRelease = (_, _) => transmitter.Release();
         AppDomain.CurrentDomain.ProcessExit += exitRelease;
@@ -270,15 +271,25 @@ internal static class Runner
             IdentificationNote? note = canTransmit && StateFiles.NotePath(options.Call, options.Device, Environment.GetEnvironmentVariable) is { } notePath
                 ? new IdentificationNote(notePath, time, log.Write)
                 : null;
-            host = new OfdmFmStationHost(channel, new Random(), new OfdmFmStationHostOptions
+            try
             {
-                LastIdentification = note?.Read(),
-                LastMorseIdentification = note?.ReadMorse(),
-                TimeProvider = time,
-                LeadInMilliseconds = options.LeadInMilliseconds,
-                BurstLevelDb = options.TransmitLevelDb,
-                OccupiedBandwidthKhz = options.OccupiedBandwidthKhz,
-            });
+                host = new OfdmFmStationHost(channel, new Random(), new OfdmFmStationHostOptions
+                {
+                    LastIdentification = note?.Read(),
+                    LastMorseIdentification = note?.ReadMorse(),
+                    TimeProvider = time,
+                    LeadInMilliseconds = options.LeadInMilliseconds,
+                    BurstLevelDb = options.TransmitLevelDb,
+                    OccupiedBandwidthKhz = options.OccupiedBandwidthKhz,
+                    RunLogFile = options.RunLogFile,
+                });
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                log.Write($"cannot open the run log file: {e.Message}");
+                return 2;
+            }
+
             session = new ToolSession(host, options.Call, options.To, options.Detail, canTransmit, log, time, note) { Ax25Mode = options.Verb is Verb.Answer or Verb.Call };
             if (session.Start() is string notReady)
             {
@@ -325,6 +336,10 @@ internal static class Runner
                     break;
                 case Verb.Send:
                     code = await session.SendTextAsync(System.Text.Encoding.UTF8.GetBytes(options.Text), options.Format, cancellation.Token) ? 0 : 1;
+                    break;
+                case Verb.Traffic:
+                    TrafficSummary traffic = await session.TrafficAsync(options.SizeGiven ? options.Size : null, TimeSpan.FromSeconds(options.DurationSeconds), cancellation.Token);
+                    code = traffic.Sent?.Transmitted > 0 ? 0 : 1;
                     break;
                 default:
                     PingSummary summary = await session.PingAsync(options.Count, options.Size, cancellation.Token);

@@ -169,10 +169,56 @@ public class CommandLineTests
     }
 
     [Fact]
+    public void Traffic_takes_the_documented_defaults_and_its_options()
+    {
+        ParseResult defaults = CommandLine.Parse(["traffic", "--device", "d", "--ptt", "serial:x", "--call", "g4abc-1", "--to", "m0xyz-1"]);
+        defaults.Error.Should().BeNull();
+        ToolOptions options = defaults.Options!;
+        options.Verb.Should().Be(Verb.Traffic);
+        options.Call.Should().Be("G4ABC-1");
+        options.To.Should().Be("M0XYZ-1");
+        options.DurationSeconds.Should().Be(300);
+        options.SizeGiven.Should().BeFalse("the default size comes from the station");
+        options.RunLogFile.Should().BeNull();
+
+        ParseResult given = CommandLine.Parse(["traffic", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC-1", "--to", "M0XYZ-1", "--duration", "30", "--size", "200", "--runlog", "run.jsonl"]);
+        given.Error.Should().BeNull();
+        given.Options!.DurationSeconds.Should().Be(30);
+        given.Options.Size.Should().Be(200);
+        given.Options.SizeGiven.Should().BeTrue();
+        given.Options.RunLogFile.Should().Be("run.jsonl");
+    }
+
+    [Theory]
+    [InlineData("traffic --device d --ptt serial:x --call G4ABC --to M0XYZ --duration 0", "--duration needs a whole number of seconds")]
+    [InlineData("traffic --device d --ptt serial:x --call G4ABC --to M0XYZ --duration x", "--duration needs a whole number of seconds")]
+    [InlineData("traffic --device d --ptt serial:x --call G4ABC --to M0XYZ --size 15", "--size needs a whole number from 16 to 65535")]
+    [InlineData("traffic --device d --ptt serial:x --call G4ABC --to M0XYZ --size 65536", "--size needs a whole number from 16 to 65535")]
+    [InlineData("traffic --device d --call G4ABC --to M0XYZ", "--ptt is needed")]
+    [InlineData("traffic --device d --ptt serial:x --call G4ABC", "--to is needed")]
+    [InlineData("listen --device d --call G4ABC --duration 30", "--duration does not apply to listen")]
+    [InlineData("send --device d --ptt serial:x --call G4ABC --to M0XYZ --size 20 hi", "--size does not apply to send")]
+    public void Traffic_mistakes_are_refused_plainly(string line, string expectedStart)
+    {
+        ParseResult result = CommandLine.Parse(line.Split(' '));
+
+        result.Options.Should().BeNull();
+        result.Error.Should().StartWith(expectedStart);
+    }
+
+    [Fact]
+    public void The_runlog_option_is_read_for_any_command_that_opens_the_station()
+    {
+        CommandLine.Parse(["listen", "--device", "d", "--call", "G4ABC", "--runlog", "a.jsonl"]).Options!.RunLogFile.Should().Be("a.jsonl");
+        CommandLine.Parse(["ping", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--to", "M0XYZ", "--runlog", "b.jsonl"]).Options!.RunLogFile.Should().Be("b.jsonl");
+        CommandLine.Parse(["traffic", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--to", "M0XYZ", "--runlog", "c.jsonl"]).Options!.RunLogFile.Should().Be("c.jsonl");
+    }
+
+    [Fact]
     public void The_usage_text_is_plain_ascii_and_names_every_option()
     {
         Usage.Text.Should().MatchRegex("^[\\x20-\\x7e\\n]+$");
-        foreach (string option in new[] { "--device", "--ptt", "--call", "--to", "--count", "--size", "--once", "--detail", "--log", "--record", "--txdelay", "--format", "--version", "formats" })
+        foreach (string option in new[] { "--device", "--ptt", "--call", "--to", "--count", "--size", "--duration", "--once", "--detail", "--log", "--record", "--runlog", "--txdelay", "--format", "--version", "formats", "traffic" })
         {
             Usage.Text.Should().Contain(option);
         }
