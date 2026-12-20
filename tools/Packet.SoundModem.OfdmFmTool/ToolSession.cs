@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Text;
 using System.Threading.Channels;
 using M0LTE.OfdmFm;
 using Packet.SoundModem.Modems.OfdmFmStation;
@@ -36,18 +37,38 @@ internal sealed class ToolSession : IAsyncDisposable
     private readonly ConcurrentDictionary<long, Action<Fate>> _fates = [];
     private readonly ConcurrentDictionary<ushort, Action<long>> _answers = [];
     private readonly OccupancyLines _occupancy = new();
+    private readonly Lock _stateGate = new();
+    private readonly Dictionary<uint, TrafficCounts> _trafficCounts = [];
+    private readonly Dictionary<uint, (int Decoded, int Failed)> _windowBursts = [];
+    private readonly Dictionary<uint, (int Decoded, int Failed)> _totalBursts = [];
+    private readonly Dictionary<uint, double> _signals = [];
+    private readonly Dictionary<uint, int> _backFormats = [];
+    private readonly HashSet<uint> _knownKeys = [];
     private readonly Lock _restGate = new();
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _repliesOwed;
     private int _wakesOwed;
     private int _notesOwed;
+    private int _statusOwed;
     private readonly Channel<(byte[] Reply, uint ToKey, ushort Sequence)> _replies = System.Threading.Channels.Channel.CreateUnbounded<(byte[], uint, ushort)>();
     private readonly System.Threading.Channels.Channel<(bool Morse, DateTimeOffset When)> _identifications = System.Threading.Channels.Channel.CreateUnbounded<(bool, DateTimeOffset)>();
+    private readonly Channel<StatusTick> _statusTicks = System.Threading.Channels.Channel.CreateUnbounded<StatusTick>(new UnboundedChannelOptions { SingleReader = true });
     private readonly IdentificationNote? _note;
     private Task _replier = Task.CompletedTask;
     private Task _noteWriter = Task.CompletedTask;
+    private Task _statusRunner = Task.CompletedTask;
+    private TrafficSentTracker? _trafficSent;
+    private long _startedTimestamp;
+    private long _trafficStart;
     private long _replyTag;
     private bool _started;
+
+    private sealed record StatusTick(
+        double TimeSeconds,
+        Dictionary<uint, (int Decoded, int Failed)> Window,
+        HashSet<uint> KnownKeys,
+        Dictionary<uint, double> Signals,
+        Dictionary<uint, int> BackFormats);
 
     /// <param name="host">The station host.</param>
     /// <param name="call">This station's callsign, and the link address it sends from and answers to.</param>
@@ -88,7 +109,7 @@ internal sealed class ToolSession : IAsyncDisposable
         {
             lock (_restGate)
             {
-                return _repliesOwed == 0 && _wakesOwed == 0 && _notesOwed == 0;
+                return _repliesOwed == 0 && _wakesOwed == 0 && _notesOwed == 0 && _statusOwed == 0;
             }
         }
     }
@@ -149,14 +170,28 @@ internal sealed class ToolSession : IAsyncDisposable
         // Raised inside the host's lock on the receive thread: the line is queued, never printed here. EndOfRun reads the figures after that thread has stopped.
         _host.ChannelOccupancyReported += e =>
         {
+            StatusTick? tick = Ax25Mode ? null : CaptureStatusTick(e.TimeSeconds);
             if (_occupancy.Add(e.TimeSeconds, e.LastMinute) is string line)
             {
                 _log.Write(line);
+            }
+
+            if (tick is not null)
+            {
+                Owe(ref _statusOwed, 1);
+                if (!_statusTicks.Writer.TryWrite(tick))
+                {
+                    Owe(ref _statusOwed, -1);
+                }
             }
         };
         if (!Ax25Mode)
         {
             _host.Received += OnReceived;
+            _host.Receiving += OnReceiving;
+            _host.BurstFinished += OnBurstFinished;
+            _host.LinkState += OnLinkState;
+            _host.PathReport += OnPathReport;
             _host.Transmitted += e => Settle(e.Tag, new Fate(true, null, e));
             _host.Dropped += e => Settle(e.Tag, new Fate(false, DropText(e.Reason), null));
         }
@@ -187,8 +222,11 @@ internal sealed class ToolSession : IAsyncDisposable
             return $"the modem refused the callsign {_call}";
         }
 
+        _startedTimestamp = _time.GetTimestamp();
+        _trafficStart = _startedTimestamp;
         _replier = Ax25Mode ? Task.CompletedTask : Task.Run(AnswerEchoesAsync);
         _noteWriter = Task.Run(WriteNotesAsync);
+        _statusRunner = Ax25Mode ? Task.CompletedTask : Task.Run(RunStatusAsync);
         _started = true;
         return null;
     }
@@ -250,6 +288,89 @@ internal sealed class ToolSession : IAsyncDisposable
                 Carried();
             }
         }
+    }
+
+    /// <summary>
+    /// Sends traffic datagrams to the other station back to back for <paramref name="duration"/>, one at a time: the next is queued when the previous has been transmitted or dropped.
+    /// <paramref name="requestedSize"/> null asks for the largest datagram the station takes for the address now; each datagram's sequence number starts at 1.
+    /// </summary>
+    public async Task<TrafficSummary> TrafficAsync(int? requestedSize, TimeSpan duration, CancellationToken stop)
+    {
+        LinkAddress to = _to ?? throw new InvalidOperationException("no address to send traffic to");
+        var sent = new TrafficSentTracker(to, to.Key, Name(to.Key));
+        _trafficSent = sent;
+        _trafficStart = _time.GetTimestamp();
+        long start = _trafficStart;
+        uint sequence = 1;
+        int size = requestedSize ?? CurrentRoom(to);
+        while (!stop.IsCancellationRequested)
+        {
+            if (_time.GetElapsedTime(start, _time.GetTimestamp()) >= duration)
+            {
+                break;
+            }
+
+            byte[] datagram = Traffic.Make(sequence, _time.GetUtcNow(), size);
+            var tag = new HostTag(sequence);
+            var fate = new TaskCompletionSource<Fate>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _fates[tag.Value] = f => Wake(fate, f);
+            SendResult result = _host.Send(datagram, to, _from, Traffic.Protocol, tag, reportWanted: false);
+            if (result != SendResult.Accepted)
+            {
+                _fates.TryRemove(tag.Value, out _);
+                _log.Write(Refusal(result, size, to));
+                break;
+            }
+
+            sent.Sent++;
+            sequence++;
+            try
+            {
+                Fate outcome;
+                try
+                {
+                    outcome = await fate.Task.WaitAsync(stop);
+                }
+                catch (OperationCanceledException)
+                {
+                    _fates.TryRemove(tag.Value, out _);
+                    _log.Write("Stopped before it was sent");
+                    break;
+                }
+
+                BeforeAct?.Invoke();
+                if (outcome.Sent)
+                {
+                    sent.Transmitted++;
+                    sent.Bytes += size;
+                }
+                else
+                {
+                    sent.Dropped++;
+                }
+            }
+            finally
+            {
+                _fates.TryRemove(tag.Value, out _);
+                if (fate.Task.IsCompletedSuccessfully)
+                {
+                    Carried();
+                }
+            }
+        }
+
+        return SnapshotTrafficSummary();
+    }
+
+    private int CurrentRoom(LinkAddress to)
+    {
+        LinkStateEvent? link = LinkTo(to);
+        if (link is { } known)
+        {
+            return known.DatagramRoom;
+        }
+
+        return Math.Max(0, PayloadCodec.Capacity(StandardFormats.FirstContact, StandardFormats.MaxSymbols) - 2 - PayloadCodec.AddressBlockSize(1, true));
     }
 
     /// <summary>Sends <paramref name="count"/> echo requests one at a time and prints what came back. Ends early when <paramref name="stop"/> is cancelled.</summary>
@@ -379,6 +500,14 @@ internal sealed class ToolSession : IAsyncDisposable
         {
             _log.Write(KeyUpLines.Summary(lead, lead.FromKey == 0 ? "a station not yet named" : Name(lead.FromKey)));
         }
+
+        if (!Ax25Mode)
+        {
+            foreach (string summary in SnapshotTrafficSummary().Lines())
+            {
+                _log.Write(summary);
+            }
+        }
     }
 
     /// <summary>Stops answering and waits for the queue of lines to be written.</summary>
@@ -386,8 +515,10 @@ internal sealed class ToolSession : IAsyncDisposable
     {
         _replies.Writer.TryComplete();
         _identifications.Writer.TryComplete();
+        _statusTicks.Writer.TryComplete();
         await _replier;
         await _noteWriter;
+        await _statusRunner;
     }
 
     /// <summary>The time on the clock, hundredths of a second, as a number of seconds: 4.21 s.</summary>
@@ -466,15 +597,49 @@ internal sealed class ToolSession : IAsyncDisposable
     private void OnReceived(ReceivedEvent e)
     {
         ReadOnlySpan<byte> datagram = e.Datagram.Span;
+        uint senderKey = e.From?.Key ?? 0;
+        lock (_stateGate)
+        {
+            RememberAddressLocked(e.From);
+            if (senderKey != 0)
+            {
+                _knownKeys.Add(senderKey);
+            }
+
+            if (e.QualityDb is double quality)
+            {
+                _signals[senderKey] = quality;
+            }
+        }
+
+        if (e.Protocol == Traffic.Protocol)
+        {
+            if (Traffic.TryRead(datagram, out uint trafficSequence, out _))
+            {
+                lock (_stateGate)
+                {
+                    if (!_trafficCounts.TryGetValue(senderKey, out TrafficCounts? counts))
+                    {
+                        counts = new TrafficCounts();
+                        _trafficCounts[senderKey] = counts;
+                    }
+
+                    counts.Add(trafficSequence, datagram.Length);
+                }
+            }
+
+            return;
+        }
+
         if (e.Protocol == Echo.Protocol && Echo.TryRead(datagram, out byte kind, out ushort sequence, out string? sender))
         {
             // A request carries the sender's own address, so the listener can name a station it has only heard a ping from. The library's trace lines still use the library's own names.
             if (sender is not null)
             {
-                _names[e.From?.Key ?? 0] = sender;
+                _names[senderKey] = sender;
             }
 
-            string who = Name(e.From?.Key ?? 0);
+            string who = Name(senderKey);
             if (kind == Echo.Reply)
             {
                 if (_to is { } to && e.From?.Key == to.Key && _answers.TryRemove(sequence, out Action<long>? deliver))
@@ -507,7 +672,211 @@ internal sealed class ToolSession : IAsyncDisposable
             return;
         }
 
-        _log.Write($"Received {Bytes(datagram.Length)} from {Name(e.From?.Key ?? 0)}{PrintableText(datagram)}");
+        _log.Write($"Received {Bytes(datagram.Length)} from {Name(senderKey)}{PrintableText(datagram)}");
+    }
+
+    private void OnReceiving(ReceivingEvent e)
+    {
+        lock (_stateGate)
+        {
+            RememberAddressLocked(e.From);
+            if (e.From is { } from && !from.IsEmpty && !from.IsEveryone)
+            {
+                _knownKeys.Add(from.Key);
+            }
+        }
+    }
+
+    private void OnBurstFinished(BurstFinishedEvent e)
+    {
+        lock (_stateGate)
+        {
+            RememberAddressLocked(e.From);
+            if (e.From is { } from && !from.IsEmpty && !from.IsEveryone)
+            {
+                _knownKeys.Add(from.Key);
+                IncrementBurst(_windowBursts, from.Key, e.Decoded);
+                IncrementBurst(_totalBursts, from.Key, e.Decoded);
+            }
+        }
+    }
+
+    private void OnLinkState(LinkStateEvent e)
+    {
+        lock (_stateGate)
+        {
+            RememberAddressLocked(e.Address);
+            if (!e.Address.IsEmpty && !e.Address.IsEveryone && (e.Located || e.Gone))
+            {
+                _knownKeys.Add(e.Address.Key);
+            }
+        }
+    }
+
+    private void OnPathReport(PathReportEvent e)
+    {
+        lock (_stateGate)
+        {
+            RememberAddressLocked(e.Address);
+            if (!e.Address.IsEmpty && !e.Address.IsEveryone)
+            {
+                _knownKeys.Add(e.Address.Key);
+                if (e.RecommendedFormat is int format)
+                {
+                    _backFormats[e.Address.Key] = format;
+                }
+            }
+        }
+    }
+
+    private static void IncrementBurst(Dictionary<uint, (int Decoded, int Failed)> table, uint key, bool decoded)
+    {
+        table.TryGetValue(key, out (int Decoded, int Failed) count);
+        table[key] = decoded ? (count.Decoded + 1, count.Failed) : (count.Decoded, count.Failed + 1);
+    }
+
+    private void RememberAddressLocked(LinkAddress? address)
+    {
+        if (address is not { } value || value.IsEmpty || value.IsEveryone || value.IsKeyOnly || value.Bytes.Length == 0)
+        {
+            return;
+        }
+
+        _names[value.Key] = Encoding.ASCII.GetString(value.Bytes);
+    }
+
+    private StatusTick CaptureStatusTick(double timeSeconds)
+    {
+        lock (_stateGate)
+        {
+            var window = new Dictionary<uint, (int Decoded, int Failed)>(_windowBursts);
+            _windowBursts.Clear();
+            return new StatusTick(
+                timeSeconds,
+                window,
+                [.. _knownKeys],
+                new Dictionary<uint, double>(_signals),
+                new Dictionary<uint, int>(_backFormats));
+        }
+    }
+
+    private async Task RunStatusAsync()
+    {
+        await foreach (StatusTick tick in _statusTicks.Reader.ReadAllAsync())
+        {
+            try
+            {
+                foreach (string line in BuildStatusLines(tick))
+                {
+                    _log.Write(line);
+                }
+            }
+            finally
+            {
+                Owe(ref _statusOwed, -1);
+            }
+        }
+    }
+
+    private List<string> BuildStatusLines(StatusTick tick)
+    {
+        var lines = new List<string>();
+        IReadOnlyList<LinkStateEvent> snapshot = _host.Snapshot();
+        var links = new Dictionary<uint, LinkStateEvent>();
+        foreach (LinkStateEvent state in snapshot)
+        {
+            if (state.Address.IsEmpty || state.Address.IsEveryone)
+            {
+                continue;
+            }
+
+            links[state.Address.Key] = state;
+            if (!state.Address.IsKeyOnly && state.Address.Bytes.Length > 0)
+            {
+                _names[state.Address.Key] = Encoding.ASCII.GetString(state.Address.Bytes);
+            }
+        }
+
+        IReadOnlyList<SenderKeyUp> leads = _host.KeyUpLeads;
+        var keys = new HashSet<uint>(tick.KnownKeys);
+        foreach (LinkStateEvent state in links.Values)
+        {
+            if (state.Located)
+            {
+                keys.Add(state.Address.Key);
+            }
+        }
+
+        keys.Remove(0);
+        foreach (uint key in keys.OrderBy(k => Name(k), StringComparer.OrdinalIgnoreCase))
+        {
+            LinkStateEvent? link = links.GetValueOrDefault(key);
+            if (link is { Located: false } && !tick.KnownKeys.Contains(key))
+            {
+                continue;
+            }
+
+            double? signal = tick.Signals.TryGetValue(key, out double s) ? s : null;
+            double? leadIn = null;
+            foreach (SenderKeyUp lead in leads)
+            {
+                if (lead.FromKey == key && lead.Measured > 0)
+                {
+                    leadIn = lead.MedianMilliseconds;
+                    break;
+                }
+            }
+
+            (int decoded, int failed) = tick.Window.TryGetValue(key, out (int Decoded, int Failed) window) ? window : (0, 0);
+            tick.BackFormats.TryGetValue(key, out int backFormat);
+            int? format = backFormat == 0 ? null : backFormat;
+            double? backRate = format is int recommended ? StandardFormats.Rate(recommended) * 1000.0 : null;
+            lines.Add(StatusLines.Format(Name(key), link, backRate, format, signal, leadIn, decoded, failed));
+        }
+
+        return lines;
+    }
+
+    private TrafficSummary SnapshotTrafficSummary()
+    {
+        double elapsed;
+        TrafficSentSummary? sentSummary = null;
+        lock (_stateGate)
+        {
+            elapsed = _time.GetElapsedTime(_trafficStart, _time.GetTimestamp()).TotalSeconds;
+            if (_trafficSent is { } sent)
+            {
+                double rate = elapsed > 0 ? sent.Bytes * 8.0 / elapsed / 1000.0 : 0;
+                sentSummary = new TrafficSentSummary(sent.ToKey, sent.Name, sent.Sent, sent.Transmitted, sent.Dropped, sent.Bytes, rate);
+            }
+
+            var received = new List<TrafficReceivedSummary>();
+            var keys = new HashSet<uint>(_trafficCounts.Keys);
+            if (sentSummary is not null)
+            {
+                keys.Add(sentSummary.ToKey);
+            }
+
+            foreach (uint key in keys.OrderBy(k => Name(k), StringComparer.OrdinalIgnoreCase))
+            {
+                _trafficCounts.TryGetValue(key, out TrafficCounts? counts);
+                _totalBursts.TryGetValue(key, out (int Decoded, int Failed) bursts);
+                long bytes = counts?.Bytes ?? 0;
+                double rate = elapsed > 0 ? bytes * 8.0 / elapsed / 1000.0 : 0;
+                received.Add(new TrafficReceivedSummary(
+                    key,
+                    Name(key),
+                    counts?.Received ?? 0,
+                    counts?.Lost ?? 0,
+                    counts?.Duplicates ?? 0,
+                    bytes,
+                    rate,
+                    bursts.Decoded,
+                    bursts.Failed));
+            }
+
+            return new TrafficSummary(sentSummary, received);
+        }
     }
 
     private string Name(uint key) => _names.TryGetValue(key, out string? name) ? name : $"address {key.ToString("x8", CultureInfo.InvariantCulture)}";

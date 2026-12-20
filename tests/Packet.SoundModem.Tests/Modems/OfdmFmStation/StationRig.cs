@@ -208,7 +208,8 @@ internal sealed class StationRig : IAsyncDisposable
         Action<bool?>? afterExternalBusy = null, Func<IStationClockInput, IStationClockInput>? clockInput = null, OfdmFmStationHostOptions? morse = null,
         TaskScheduler? signalScheduler = null, bool cold = false, TimeSpan? identifiedAgo = null, TimeSpan? startAt = null, DateTimeOffset? identifiedAt = null,
         double burstLevelDb = 0, double? occupiedBandwidthKhz = null, TimeSpan? identificationInterval = null, TimeSpan? morseInterval = null, TimeSpan? morseAgo = null,
-        double? maxKeyUpSeconds = null, int decodeDelaySamples = 0, Func<int>? decodeDelaySource = null, Action<ReceivedEvent>? decoded = null, int channelSeed = 3)
+        double? maxKeyUpSeconds = null, int decodeDelaySamples = 0, Func<int>? decodeDelaySource = null, Action<ReceivedEvent>? decoded = null, int channelSeed = 3,
+        string? runLogFile = null)
     {
         Clock = new VirtualAir.Clock();
         if (startAt is { } later)
@@ -220,7 +221,7 @@ internal sealed class StationRig : IAsyncDisposable
         Channel.Csma.Persistence = 255;
         Channel.Csma.TxDelayMilliseconds = txDelayMilliseconds;
         Channel.Csma.TxTailMilliseconds = txTailMilliseconds;
-        Host = new OfdmFmStationHost(Channel, new Random(seed), new OfdmFmStationHostOptions { RunJobsInline = true, SubChannel = subChannel, LeadInMilliseconds = leadInMilliseconds, AfterExternalBusy = afterExternalBusy, ClockInputWrapper = clockInput, MorseToneHz = morse?.MorseToneHz ?? 1500, MorseWordsPerMinute = morse?.MorseWordsPerMinute ?? 20, MorseAmplitude = morse?.MorseAmplitude ?? 0.8, BurstLevelDb = burstLevelDb, SignalScheduler = signalScheduler, TimeProvider = Clock, LastIdentification = identifiedAt ?? (identifiedAgo is { } ago ? Clock.GetUtcNow() - ago : cold ? null : Clock.GetUtcNow()), OccupiedBandwidthKhz = occupiedBandwidthKhz, IdentificationInterval = identificationInterval ?? OfdmFmStationHostOptions.DefaultIdentificationInterval, MorseIdentificationInterval = morseInterval ?? OfdmFmStationHostOptions.DefaultMorseIdentificationInterval, LastMorseIdentification = morseAgo is { } m ? Clock.GetUtcNow() - m : null, MaxKeyUpSecondsOverride = maxKeyUpSeconds, DecodeDelaySamples = decodeDelaySamples, DecodeDelaySource = decodeDelaySource, Decoded = decoded });
+        Host = new OfdmFmStationHost(Channel, new Random(seed), new OfdmFmStationHostOptions { RunJobsInline = true, SubChannel = subChannel, LeadInMilliseconds = leadInMilliseconds, AfterExternalBusy = afterExternalBusy, ClockInputWrapper = clockInput, MorseToneHz = morse?.MorseToneHz ?? 1500, MorseWordsPerMinute = morse?.MorseWordsPerMinute ?? 20, MorseAmplitude = morse?.MorseAmplitude ?? 0.8, BurstLevelDb = burstLevelDb, SignalScheduler = signalScheduler, TimeProvider = Clock, LastIdentification = identifiedAt ?? (identifiedAgo is { } ago ? Clock.GetUtcNow() - ago : cold ? null : Clock.GetUtcNow()), OccupiedBandwidthKhz = occupiedBandwidthKhz, IdentificationInterval = identificationInterval ?? OfdmFmStationHostOptions.DefaultIdentificationInterval, MorseIdentificationInterval = morseInterval ?? OfdmFmStationHostOptions.DefaultMorseIdentificationInterval, LastMorseIdentification = morseAgo is { } m ? Clock.GetUtcNow() - m : null, MaxKeyUpSecondsOverride = maxKeyUpSeconds, DecodeDelaySamples = decodeDelaySamples, DecodeDelaySource = decodeDelaySource, Decoded = decoded, RunLogFile = runLogFile });
         Air = new StationAir(Channel, Clock, () => Host.SampleCount) { BlockAtKey = blockAtKey };
         Channel.KeyupEnded += KeyupEnded;
         Channel.TransmitRejected += (_, _, _) => KeyupEnded();
@@ -394,6 +395,9 @@ internal sealed class StationRig : IAsyncDisposable
 
         ended.TrySetResult();
     }
+
+    /// <summary>A test whose radio source changed outside the rig's own keyups (a carrier indication driven by another rig) wakes the pump's wait after changing it.</summary>
+    internal void NoteRadioChanged() => KeyupEnded();
 
     /// <summary>
     /// Waits until the station is at rest: no keyup is queued or running, and the host has every signal its transmissions owe it. A keyup is the transmitter's thread feeding this channel; the caller

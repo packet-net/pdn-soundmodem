@@ -270,15 +270,25 @@ internal static class Runner
             IdentificationNote? note = canTransmit && StateFiles.NotePath(options.Call, options.Device, Environment.GetEnvironmentVariable) is { } notePath
                 ? new IdentificationNote(notePath, time, log.Write)
                 : null;
-            host = new OfdmFmStationHost(channel, new Random(), new OfdmFmStationHostOptions
+            try
             {
-                LastIdentification = note?.Read(),
-                LastMorseIdentification = note?.ReadMorse(),
-                TimeProvider = time,
-                LeadInMilliseconds = options.LeadInMilliseconds,
-                BurstLevelDb = options.TransmitLevelDb,
-                OccupiedBandwidthKhz = options.OccupiedBandwidthKhz,
-            });
+                host = new OfdmFmStationHost(channel, new Random(), new OfdmFmStationHostOptions
+                {
+                    LastIdentification = note?.Read(),
+                    LastMorseIdentification = note?.ReadMorse(),
+                    TimeProvider = time,
+                    LeadInMilliseconds = options.LeadInMilliseconds,
+                    BurstLevelDb = options.TransmitLevelDb,
+                    OccupiedBandwidthKhz = options.OccupiedBandwidthKhz,
+                    RunLogFile = options.RunLogFile,
+                });
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                log.Write($"cannot open the run log file: {e.Message}");
+                return 2;
+            }
+
             session = new ToolSession(host, options.Call, options.To, options.Detail, canTransmit, log, time, note) { Ax25Mode = options.Verb is Verb.Answer or Verb.Call };
             if (session.Start() is string notReady)
             {
@@ -325,6 +335,10 @@ internal static class Runner
                     break;
                 case Verb.Send:
                     code = await session.SendTextAsync(System.Text.Encoding.UTF8.GetBytes(options.Text), options.Format, cancellation.Token) ? 0 : 1;
+                    break;
+                case Verb.Traffic:
+                    TrafficSummary traffic = await session.TrafficAsync(options.SizeGiven ? options.Size : null, TimeSpan.FromSeconds(options.DurationSeconds), cancellation.Token);
+                    code = traffic.Sent?.Transmitted > 0 ? 0 : 1;
                     break;
                 default:
                     PingSummary summary = await session.PingAsync(options.Count, options.Size, cancellation.Token);

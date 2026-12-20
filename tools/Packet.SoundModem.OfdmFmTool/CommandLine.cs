@@ -8,6 +8,7 @@ internal enum Verb
     Listen,
     Send,
     Ping,
+    Traffic,
     Answer,
     Call,
     Formats,
@@ -31,6 +32,12 @@ internal sealed record ToolOptions
     public int Count { get; init; } = DefaultCount;
 
     public int Size { get; init; } = DefaultSize;
+
+    /// <summary>True when --size was given. For traffic, false means the largest datagram the station takes for the address now.</summary>
+    public bool SizeGiven { get; init; }
+
+    /// <summary>For traffic: how long to send for, seconds.</summary>
+    public int DurationSeconds { get; init; } = DefaultDuration;
 
     /// <summary>For call: ask for this many bytes and time them, instead of an interactive session.</summary>
     public int? Get { get; init; }
@@ -65,9 +72,13 @@ internal sealed record ToolOptions
 
     public string? RecordFile { get; init; }
 
+    public string? RunLogFile { get; init; }
+
     public const int DefaultCount = 5;
 
     public const int DefaultSize = 32;
+
+    public const int DefaultDuration = 300;
 }
 
 /// <summary>The outcome of reading the command line: the options, the help text wanted, the versions wanted, or one line saying what is wrong.</summary>
@@ -87,7 +98,7 @@ internal static class CommandLine
 {
     private const string SeeHelp = ": see pdn-ofdm --help";
 
-    private static readonly string[] ValueOptions = ["--device", "--ptt", "--call", "--to", "--count", "--size", "--get", "--carrier", "--txdelay", "--log", "--record", "--format", "--level", "--occupied-bandwidth-khz"];
+    private static readonly string[] ValueOptions = ["--device", "--ptt", "--call", "--to", "--count", "--size", "--duration", "--get", "--carrier", "--txdelay", "--log", "--record", "--runlog", "--format", "--level", "--occupied-bandwidth-khz"];
 
     public static ParseResult Parse(IReadOnlyList<string> args)
     {
@@ -117,6 +128,9 @@ internal static class CommandLine
                 break;
             case "ping":
                 verb = Verb.Ping;
+                break;
+            case "traffic":
+                verb = Verb.Traffic;
                 break;
             case "answer":
                 verb = Verb.Answer;
@@ -189,8 +203,10 @@ internal static class CommandLine
         {
             bool applies = option switch
             {
-                "--to" => verb is Verb.Send or Verb.Ping or Verb.Call,
-                "--count" or "--size" => verb == Verb.Ping,
+                "--to" => verb is Verb.Send or Verb.Ping or Verb.Traffic or Verb.Call,
+                "--count" => verb == Verb.Ping,
+                "--size" => verb is Verb.Ping or Verb.Traffic,
+                "--duration" => verb == Verb.Traffic,
                 "--get" => verb == Verb.Call,
                 "--format" => verb == Verb.Send,
                 _ => true,
@@ -229,7 +245,7 @@ internal static class CommandLine
             return ParseResult.Fail($"--ptt is needed{SeeHelp}");
         }
 
-        if (verb is Verb.Send or Verb.Ping or Verb.Call)
+        if (verb is Verb.Send or Verb.Ping or Verb.Traffic or Verb.Call)
         {
             if (ptt is null)
             {
@@ -264,15 +280,23 @@ internal static class CommandLine
         }
 
         int count = ToolOptions.DefaultCount;
-        int size = ToolOptions.DefaultSize;
         if (values.TryGetValue("--count", out string? countText) && !TryWhole(countText, 1, 1000, out count))
         {
             return ParseResult.Fail("--count needs a whole number from 1 to 1000");
         }
 
-        if (values.TryGetValue("--size", out string? sizeText) && !TryWhole(sizeText, Echo.HeaderSize, 4000, out size))
+        int size = ToolOptions.DefaultSize;
+        int leastSize = verb == Verb.Traffic ? Traffic.HeaderSize : Echo.HeaderSize;
+        int mostSize = verb == Verb.Traffic ? 65535 : 4000;
+        if (values.TryGetValue("--size", out string? sizeText) && !TryWhole(sizeText, leastSize, mostSize, out size))
         {
-            return ParseResult.Fail($"--size needs a whole number from {Echo.HeaderSize} to 4000");
+            return ParseResult.Fail($"--size needs a whole number from {leastSize} to {mostSize}");
+        }
+
+        int duration = ToolOptions.DefaultDuration;
+        if (values.TryGetValue("--duration", out string? durationText) && !TryWhole(durationText, 1, 86400, out duration))
+        {
+            return ParseResult.Fail("--duration needs a whole number of seconds, 1 to 86400");
         }
 
         if (values.TryGetValue("--carrier", out string? carrier) && CarrierSpec.Parse(carrier, out _) is { } carrierProblem)
@@ -354,6 +378,8 @@ internal static class CommandLine
             Text = text,
             Count = count,
             Size = size,
+            SizeGiven = values.ContainsKey("--size"),
+            DurationSeconds = duration,
             Get = get,
             Carrier = carrier,
             LeadInMilliseconds = leadIn,
@@ -364,6 +390,7 @@ internal static class CommandLine
             Detail = detail,
             LogFile = values.GetValueOrDefault("--log"),
             RecordFile = values.GetValueOrDefault("--record"),
+            RunLogFile = values.GetValueOrDefault("--runlog"),
         });
     }
 

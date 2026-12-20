@@ -12,6 +12,7 @@ internal static class Usage
           pdn-ofdm listen --device SPEC [--ptt SPEC] --call CALL [OPTIONS]
           pdn-ofdm send   --device SPEC --ptt SPEC --call CALL --to ADDRESS [OPTIONS] TEXT...
           pdn-ofdm ping   --device SPEC --ptt SPEC --call CALL --to ADDRESS [--count N] [--size BYTES] [OPTIONS]
+          pdn-ofdm traffic --device SPEC --ptt SPEC --call CALL --to ADDRESS [--duration SECONDS] [--size BYTES] [OPTIONS]
           pdn-ofdm answer --device SPEC --ptt SPEC --call CALL [--once] [OPTIONS]
           pdn-ofdm call   --device SPEC --ptt SPEC --call CALL --to CALLSIGN [--get BYTES] [OPTIONS]
           pdn-ofdm formats [--size BYTES]
@@ -26,6 +27,9 @@ internal static class Usage
           --to ADDRESS     The other station's link address (a callsign, for call).
           --count N        Pings to send (default 5).
           --size BYTES     Ping size (default 32); formats: the payload size (default 32).
+                           traffic: datagram size (default: the largest the station takes).
+          --duration SECONDS
+                           traffic: how long to send (default 300).
           --get BYTES      call: ask for BYTES, time them and disconnect.
           --once           answer: stop after the first session has ended.
           --carrier SPEC   The radio's own carrier indication: tait:DEVICE (its control port).
@@ -44,6 +48,7 @@ internal static class Usage
           --detail         Trace in detail.
           --log FILE       Append every line to FILE.
           --record FILE    Write the received audio to FILE, 48 kHz mono WAV.
+          --runlog FILE    Append JSON Lines records, one per burst or attempt, to FILE.
           --version        Print the tool and modem library versions.
         """;
 }
