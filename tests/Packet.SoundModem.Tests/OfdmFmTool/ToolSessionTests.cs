@@ -763,6 +763,50 @@ public class ToolSessionTests
     }
 
     [Fact]
+    public async Task A_traffic_restart_prints_the_earlier_run_figures_and_starts_fresh()
+    {
+        var clock = new VirtualAir.Clock();
+        await using var sender = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock, rig: new StationRig(seed: 11, cold: false));
+        await using var listener = new Side("M0XYZ-1", "G4ABC-1", seed: 12, clock, canTransmit: false, rig: new StationRig(seed: 12, cold: false));
+        JoinAir(clock, sender.Rig, listener.Rig);
+        sender.Begin();
+        listener.Begin();
+        DateTimeOffset time = clock.GetUtcNow();
+        var sent = new (uint Sequence, DateTimeOffset Time)[]
+        {
+            (1, time),
+            (2, time.AddSeconds(1)),
+            (4, time.AddSeconds(2)),
+            (1, time.AddSeconds(10)),
+            (2, time.AddSeconds(11)),
+        };
+        foreach ((uint sequence, DateTimeOffset when) in sent)
+        {
+            sender.Rig.Host.Send(
+                Traffic.Make(sequence, when, 24),
+                LinkAddress.FromAscii("M0XYZ-1"),
+                LinkAddress.FromAscii("G4ABC-1"),
+                Traffic.Protocol,
+                new HostTag(sequence + (uint)(when.Second * 100))).Should().Be(SendResult.Accepted);
+        }
+
+        await PumpAsync(
+            clock,
+            () => listener.Rig.Received.Length >= sent.Length
+                && listener.Rig.BurstFinished.Length == listener.Rig.Receiving.Length
+                && listener.Session.AtRest,
+            "the five traffic datagrams to arrive",
+            sender,
+            listener);
+        listener.Session.EndOfRun();
+
+        string[] lines = await listener.LinesAsync();
+        lines.Should().Contain(l => l.Contains("Traffic restart from G4ABC-1: 3 received, 1 lost, 0 duplicates, 72 bytes", StringComparison.Ordinal));
+        string fromLine = lines.Should().ContainSingle(l => l.Contains("Traffic from ", StringComparison.Ordinal)).Subject;
+        fromLine.Should().Contain("2 received, 0 lost, 0 duplicates, 48 bytes, ");
+    }
+
+    [Fact]
     public async Task A_cancelled_traffic_run_prints_its_summary_only_at_the_end_of_the_run()
     {
         var clock = new VirtualAir.Clock();
@@ -842,6 +886,32 @@ public class ToolSessionTests
         string[] lines = await listener.LinesAsync();
         string fromLine = lines.Should().ContainSingle(l => l.Contains("Traffic from ", StringComparison.Ordinal)).Subject;
         fromLine.Should().NotContain("0.00 kbit/s in", "shutdown time is not part of the throughput");
+    }
+
+    [Fact]
+    public async Task The_session_does_not_force_detail_trace_unless_it_or_a_runlog_asks_for_it()
+    {
+        var clock = new VirtualAir.Clock();
+        await using var plain = new Side("G4ABC-1", null, seed: 11, clock, rig: new StationRig(seed: 11, cold: false));
+        plain.Session.Start().Should().BeNull();
+        plain.Rig.Host.TraceLevel.Should().Be(TraceLevel.Flow, "a normal run stays at Flow, so the hold is omitted");
+
+        string path = Path.Combine(Path.GetTempPath(), $"pdn-ofdm-runlog-{Guid.NewGuid():N}.jsonl");
+        try
+        {
+            var logRig = new StationRig(seed: 12, cold: false, runLogFile: path);
+            await using var withLog = new Side("M0XYZ-1", null, seed: 12, clock, rig: logRig);
+            withLog.Session.Start().Should().BeNull();
+            withLog.Rig.Host.RunLogEnabled.Should().BeTrue();
+            withLog.Rig.Host.TraceLevel.Should().Be(TraceLevel.Detail, "a runlog already traces at Detail, so the hold can be read");
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
     }
 
     [Fact]

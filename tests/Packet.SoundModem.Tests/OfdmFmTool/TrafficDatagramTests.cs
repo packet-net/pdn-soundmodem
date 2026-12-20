@@ -72,22 +72,24 @@ public class TrafficDatagramTests
     }
 
     [Fact]
-    public void A_later_unseen_sequence_below_the_next_expected_is_reordering_not_loss()
+    public void A_late_unseen_sequence_below_the_next_expected_is_reordering_not_loss_even_with_an_earlier_send_time()
     {
         var counts = new TrafficCounts();
         DateTimeOffset time = DateTimeOffset.FromUnixTimeMilliseconds(1000);
         counts.Add(1, time, 32);
         counts.Add(3, time.AddSeconds(1), 32);
         counts.Lost.Should().Be(1);
-        counts.Add(2, time.AddSeconds(2), 32);
+        TrafficRestart? restart = counts.Add(2, time, 32);
 
+        restart.Should().BeNull();
         counts.Received.Should().Be(3);
-        counts.Lost.Should().Be(0, "sequence 2 arrived later and fills the gap");
+        counts.Lost.Should().Be(0, "sequence 2 arrived late with an earlier send time and fills the gap");
         counts.Duplicates.Should().Be(0);
+        counts.NextExpected.Should().Be(4);
     }
 
     [Fact]
-    public void Counts_reset_when_the_far_end_restarts_at_sequence_one_or_the_send_time_goes_backwards()
+    public void A_restart_is_only_sequence_1_arriving_with_a_newer_send_time()
     {
         var counts = new TrafficCounts();
         DateTimeOffset time = DateTimeOffset.FromUnixTimeMilliseconds(1000);
@@ -96,18 +98,60 @@ public class TrafficDatagramTests
         counts.Add(5, time.AddSeconds(2), 32);
         counts.Lost.Should().Be(2);
 
-        counts.Add(1, time.AddSeconds(3), 32);
-        counts.Received.Should().Be(1, "sequence 1 started a new run");
+        TrafficRestart? restart = counts.Add(1, time.AddSeconds(3), 32);
+        restart.Should().Be(new TrafficRestart(3, 2, 0, 96));
+        counts.Received.Should().Be(1, "sequence 1 with a newer time started a new run");
         counts.Lost.Should().Be(0);
         counts.Duplicates.Should().Be(0);
         counts.Bytes.Should().Be(32);
         counts.NextExpected.Should().Be(2);
+    }
 
-        counts.Add(2, time.AddSeconds(4), 32);
-        counts.Add(3, time, 32);
-        counts.Received.Should().Be(1, "a send time before the previous one started a new run");
-        counts.NextExpected.Should().Be(4);
-        counts.Bytes.Should().Be(32);
+    [Fact]
+    public void A_late_duplicate_with_an_earlier_send_time_is_a_duplicate_not_a_restart()
+    {
+        var counts = new TrafficCounts();
+        DateTimeOffset time = DateTimeOffset.FromUnixTimeMilliseconds(1000);
+        counts.Add(1, time, 32);
+        counts.Add(2, time.AddSeconds(1), 32);
+        TrafficRestart? restart = counts.Add(1, time, 32);
+
+        restart.Should().BeNull();
+        counts.Received.Should().Be(3);
+        counts.Duplicates.Should().Be(1);
+        counts.Lost.Should().Be(0);
+        counts.NextExpected.Should().Be(3);
+    }
+
+    [Fact]
+    public void A_backward_clock_step_does_not_reset_counts()
+    {
+        var counts = new TrafficCounts();
+        DateTimeOffset time = DateTimeOffset.FromUnixTimeMilliseconds(1000);
+        counts.Add(1, time.AddSeconds(10), 32);
+        TrafficRestart? restart = counts.Add(2, time, 32);
+
+        restart.Should().BeNull();
+        counts.Received.Should().Be(2);
+        counts.Lost.Should().Be(0);
+        counts.Duplicates.Should().Be(0);
+        counts.NextExpected.Should().Be(3);
+    }
+
+    [Fact]
+    public void A_repeat_of_sequence_1_with_an_older_time_is_a_duplicate_not_a_restart()
+    {
+        var counts = new TrafficCounts();
+        DateTimeOffset time = DateTimeOffset.FromUnixTimeMilliseconds(1000);
+        counts.Add(1, time.AddSeconds(10), 32);
+        counts.Add(2, time.AddSeconds(11), 32);
+        TrafficRestart? restart = counts.Add(1, time.AddSeconds(5), 32);
+
+        restart.Should().BeNull();
+        counts.Received.Should().Be(3);
+        counts.Duplicates.Should().Be(1);
+        counts.Lost.Should().Be(0);
+        counts.NextExpected.Should().Be(3);
     }
 
     [Fact]
@@ -116,8 +160,9 @@ public class TrafficDatagramTests
         var counts = new TrafficCounts();
         DateTimeOffset time = DateTimeOffset.FromUnixTimeMilliseconds(1000);
         counts.Add(1, time, 32);
-        counts.Add(1, time, 32);
+        TrafficRestart? restart = counts.Add(1, time, 32);
 
+        restart.Should().BeNull();
         counts.Received.Should().Be(2);
         counts.Duplicates.Should().Be(1);
     }
@@ -136,7 +181,7 @@ public class TrafficDatagramTests
     }
 
     [Fact]
-    public void The_back_format_comes_from_the_link_states_recommended_rate_and_format_zero_is_kept()
+    public void The_back_format_comes_from_the_link_states_rate_and_band_and_format_zero_is_kept()
     {
         var address = LinkAddress.FromAscii("M0XYZ-1");
         var link = new LinkStateEvent(address, true, 31, 70_400, StandardFormats.Rate(0) * 1000.0, 300, LinkKnowledge.Report, 2, false, 280, 1.2, 2.4, LinkPathState.Up);
@@ -144,22 +189,36 @@ public class TrafficDatagramTests
         StatusLines.BackFormat(link).Should().Be(0);
         string line = StatusLines.Format("M0XYZ-1", link, null, null, null, 0, 0);
         line.Should().Contain($"back {PingSummary.Rate(StandardFormats.Rate(0) * 1000.0)} kbit/s (format 0)");
+
+        var otherBand = new LinkStateEvent(address, true, StandardFormats.FirstContact, 250, StandardFormats.Rate(0) * 1000.0, 300, LinkKnowledge.Report, 2, false, 280, 1.2, 2.4, LinkPathState.Up);
+        StatusLines.BackFormat(otherBand).Should().BeNull("the recommended rate belongs to another band, so the format is omitted");
+        StatusLines.Format("M0XYZ-1", otherBand, null, null, null, 0, 0).Should().NotContain("(format 0)");
     }
 
     [Fact]
-    public void A_measured_trace_line_gives_the_neighbour_and_its_held_format()
+    public void A_measured_trace_line_gives_the_neighbour_and_its_held_format_and_failed_lines_do_not_clear_it()
     {
         StatusLines.TryReadMeasured(
             "Measured M0XYZ-1: signal 31 dB, estimate now 29.8 dB, margin 3 dB, path good for 24.2 kbit/s [format 31, measurement 5, faster format 24 waits for a second burst, held to format 18 after a failure]",
-            out string name, out int? held).Should().BeTrue();
+            out string name, out int? held, out bool openingOnly).Should().BeTrue();
         name.Should().Be("M0XYZ-1");
         held.Should().Be(18);
+        openingOnly.Should().BeFalse();
 
         StatusLines.TryReadMeasured(
             "Measured station 9 from the opening only: signal 20 dB, estimate now 29.8 dB, margin 3 dB, path good for 12.5 kbit/s [format 29, measurement 4]",
-            out name, out held).Should().BeTrue();
+            out name, out held, out openingOnly).Should().BeTrue();
         name.Should().Be("station 9");
         held.Should().BeNull();
+        openingOnly.Should().BeTrue();
+
+        var holds = new Dictionary<string, int>();
+        StatusLines.ApplyMeasuredHold(holds, "Measured M0XYZ-1: signal 31 dB, estimate now 29.8 dB, margin 3 dB, path good for 24.2 kbit/s [format 31, measurement 5, held to format 18 after a failure]");
+        holds["M0XYZ-1"].Should().Be(18);
+        StatusLines.ApplyMeasuredHold(holds, "Measured M0XYZ-1 from the opening only: signal 20 dB, estimate now 29.8 dB, margin 3 dB, path good for 12.5 kbit/s [format 31, measurement 6]");
+        holds["M0XYZ-1"].Should().Be(18, "a failed burst's opening-only line does not clear the hold");
+        StatusLines.ApplyMeasuredHold(holds, "Measured M0XYZ-1: signal 31 dB, estimate now 29.8 dB, margin 3 dB, path good for 24.2 kbit/s [format 31, measurement 7]");
+        holds.Should().NotContainKey("M0XYZ-1", "a decoded burst's measured line without a hold clears it");
     }
 
     [Fact]

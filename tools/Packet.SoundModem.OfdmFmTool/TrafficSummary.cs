@@ -30,6 +30,9 @@ internal sealed record TrafficSummary(TrafficSentSummary? Sent, IReadOnlyList<Tr
     private static string Rate(double kbit) => PingSummary.Rate(kbit * 1000.0);
 }
 
+/// <summary>The previous run's figures when a sender restarts at sequence 1 with a newer send time.</summary>
+internal readonly record struct TrafficRestart(long Received, long Lost, long Duplicates, long Bytes);
+
 /// <summary>Counts one sender's traffic datagrams by sequence number: gaps, duplicates, reordering and a restarted far end included.</summary>
 internal sealed class TrafficCounts
 {
@@ -46,14 +49,14 @@ internal sealed class TrafficCounts
 
     public long Bytes { get; private set; }
 
-    public void Add(uint sequence, int bytes) => Add(sequence, DateTimeOffset.UnixEpoch, bytes);
+    public TrafficRestart? Add(uint sequence, int bytes) => Add(sequence, DateTimeOffset.UnixEpoch, bytes);
 
-    public void Add(uint sequence, DateTimeOffset sentUtc, int bytes)
+    public TrafficRestart? Add(uint sequence, DateTimeOffset sentUtc, int bytes)
     {
-        bool duplicateFirst = _seen.Count == 1 && _seen.Contains(1) && _lastSentUtc == sentUtc;
-        bool restart = _seen.Count > 0 && ((sequence == 1 && !duplicateFirst) || (_lastSentUtc is { } last && sentUtc < last));
-        if (restart)
+        TrafficRestart? restart = null;
+        if (sequence == 1 && _seen.Count > 0 && _lastSentUtc is { } last && sentUtc > last)
         {
+            restart = new TrafficRestart(Received, Lost, Duplicates, Bytes);
             Reset();
         }
 
@@ -63,13 +66,13 @@ internal sealed class TrafficCounts
         if (!_seen.Add(sequence))
         {
             Duplicates++;
-            return;
+            return restart;
         }
 
         if (_seen.Count == 1)
         {
             NextExpected = sequence + 1;
-            return;
+            return restart;
         }
 
         if (sequence > NextExpected)
@@ -85,6 +88,8 @@ internal sealed class TrafficCounts
         {
             Lost--;
         }
+
+        return restart;
     }
 
     private void Reset()

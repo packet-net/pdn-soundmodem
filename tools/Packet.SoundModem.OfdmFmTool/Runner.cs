@@ -223,7 +223,7 @@ internal static class Runner
             faulted = true;
             cancellation.Cancel();
         });
-        stopping.Arm(transmitter.Release, log.Write);
+        stopping.Arm(transmitter.Release, log.Write, releaseBeforeSay: options.Verb is not (Verb.Answer or Verb.Call));
         EventHandler exitRelease = (_, _) => transmitter.Release();
         UnhandledExceptionEventHandler crashRelease = (_, _) => transmitter.Release();
         AppDomain.CurrentDomain.ProcessExit += exitRelease;

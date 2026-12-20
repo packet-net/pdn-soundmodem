@@ -164,6 +164,7 @@ internal sealed class ToolSession : IAsyncDisposable
     /// <returns>Null when it is ready, else one line saying why not.</returns>
     public string? Start()
     {
+        bool readDetail = !Ax25Mode && (_detail || _host.RunLogEnabled);
         _host.Trace += e =>
         {
             if (_detail || e.Level == TraceLevel.Flow)
@@ -171,12 +172,12 @@ internal sealed class ToolSession : IAsyncDisposable
                 _log.Write(e.Text);
             }
 
-            if (!Ax25Mode && e.Level == TraceLevel.Detail)
+            if (readDetail && e.Level == TraceLevel.Detail)
             {
                 ObserveDetailTrace(e.Text);
             }
         };
-        _host.TraceLevel = Ax25Mode ? (_detail ? TraceLevel.Detail : TraceLevel.Flow) : TraceLevel.Detail;
+        _host.TraceLevel = readDetail ? TraceLevel.Detail : (_detail ? TraceLevel.Detail : TraceLevel.Flow);
         _host.Notice += _log.Write;
 
         // Raised inside the host's lock on the receive thread: the line is queued, never printed here. EndOfRun reads the figures after that thread has stopped.
@@ -663,6 +664,7 @@ internal sealed class ToolSession : IAsyncDisposable
         {
             if (Traffic.TryRead(datagram, out uint trafficSequence, out DateTimeOffset sentUtc))
             {
+                TrafficRestart? restart;
                 lock (_stateGate)
                 {
                     if (!_trafficCounts.TryGetValue(senderKey, out TrafficCounts? counts))
@@ -671,7 +673,13 @@ internal sealed class ToolSession : IAsyncDisposable
                         _trafficCounts[senderKey] = counts;
                     }
 
-                    counts.Add(trafficSequence, sentUtc, datagram.Length);
+                    restart = counts.Add(trafficSequence, sentUtc, datagram.Length);
+                }
+
+                if (restart is { } earlier)
+                {
+                    string duplicates = earlier.Duplicates == 1 ? "1 duplicate" : $"{earlier.Duplicates} duplicates";
+                    _log.Write($"Traffic restart from {Name(senderKey)}: {earlier.Received} received, {earlier.Lost} lost, {duplicates}, {earlier.Bytes} bytes");
                 }
             }
 
@@ -774,21 +782,9 @@ internal sealed class ToolSession : IAsyncDisposable
 
     private void ObserveDetailTrace(string text)
     {
-        if (!StatusLines.TryReadMeasured(text, out string name, out int? held))
-        {
-            return;
-        }
-
         lock (_stateGate)
         {
-            if (held is int format)
-            {
-                _holds[name] = format;
-            }
-            else
-            {
-                _holds.Remove(name);
-            }
+            StatusLines.ApplyMeasuredHold(_holds, text);
         }
     }
 

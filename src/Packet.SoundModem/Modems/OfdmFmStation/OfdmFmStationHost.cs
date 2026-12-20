@@ -564,6 +564,9 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         }
     }
 
+    /// <summary>True when a run log is open (<see cref="OfdmFmStationHostOptions.RunLogFile"/>), so the station is tracing at detail level.</summary>
+    public bool RunLogEnabled => _runLog is not null;
+
     /// <summary>What the host can do as an <see cref="IPacketModem"/>: <see cref="ModemCapabilities.AdaptiveModem"/>, every field true.</summary>
     public ModemCapabilities Capabilities => ModemCapabilities.AdaptiveModem;
 

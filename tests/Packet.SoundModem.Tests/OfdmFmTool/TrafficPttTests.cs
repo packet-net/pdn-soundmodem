@@ -54,7 +54,7 @@ public class TrafficPttTests
 
         public int Read(Span<float> buffer)
         {
-            if (Interlocked.Increment(ref _reads) > 500)
+            if (Interlocked.Increment(ref _reads) > 460)
             {
                 return 0;
             }
@@ -84,9 +84,9 @@ public class TrafficPttTests
             }
         }
 
-        var ptt = new OrderedPtt(Note);
         var output = new BlockingOutput(48000);
         var input = new RunningInput(48000);
+        var ptt = new OrderedPtt(Note);
         var device = new FakeDevice(ptt, output, input);
         using var stopping = new Stopping(clock, line => Note("log:" + line), _ => { });
         var options = new ToolOptions
@@ -101,19 +101,31 @@ public class TrafficPttTests
             DurationSeconds = 300,
         };
 
-        Task<int> run = Runner.RunAsync(options, clock, stopping, line => Note("log:" + line), (_, _) => device);
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Output(string line)
+        {
+            Note("log:" + line);
+            if (line.Contains("Sent 1 datagram", StringComparison.Ordinal) || line.Contains("Sent identification as", StringComparison.Ordinal))
+            {
+                sent.TrySetResult();
+            }
+        }
+
+        Task<int> run = Runner.RunAsync(options, clock, stopping, Output, (_, _) => device);
         try
         {
-            await Eventually.SignalAsync(output.Writing.Task, "the traffic command to key the PTT");
+            await output.Writing.Task;
+            await sent.Task;
             lock (gate)
             {
                 order.Should().Contain("ptt:key");
+                order.Add("test:interrupt");
             }
 
             stopping.Interrupt(keyboard: true);
-            await Eventually.SignalAsync(ptt.Unkeyed.Task, "Ctrl-C to release the PTT");
+            await ptt.Unkeyed.Task;
             output.LetGo();
-            _ = await Eventually.SignalAsync(run, "the traffic run to end");
+            _ = await run;
 
             string[] snapshot;
             lock (gate)
@@ -121,12 +133,15 @@ public class TrafficPttTests
                 snapshot = [.. order];
             }
 
+            int trigger = Array.IndexOf(snapshot, "test:interrupt");
             int unkey = Array.IndexOf(snapshot, "ptt:unkey");
+            int firstLogAfterTrigger = Array.FindIndex(snapshot, trigger + 1, l => l.StartsWith("log:", StringComparison.Ordinal));
             int summary = Array.FindIndex(snapshot, l => l.Contains("log:", StringComparison.Ordinal)
                 && l.Contains("Traffic sent to M0XYZ-1: ", StringComparison.Ordinal));
-            unkey.Should().BeGreaterThanOrEqualTo(0, "the PTT was keyed and released");
-            summary.Should().BeGreaterThanOrEqualTo(0, "the traffic summary was printed");
-            unkey.Should().BeLessThan(summary, "the PTT is released before the summary and the rest of the shutdown");
+            trigger.Should().BeGreaterThanOrEqualTo(0);
+            unkey.Should().BeGreaterThan(trigger, "Ctrl-C released the PTT");
+            firstLogAfterTrigger.Should().BeGreaterThan(unkey, "the PTT release precedes every output line after Ctrl-C: {0}", string.Join(" | ", snapshot));
+            summary.Should().BeGreaterThan(unkey, "the traffic summary is printed after the release");
         }
         finally
         {

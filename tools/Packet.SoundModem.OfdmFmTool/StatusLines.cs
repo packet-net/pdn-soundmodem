@@ -61,11 +61,12 @@ internal static class StatusLines
         return $"Neighbour {name}: {string.Join(", ", parts)}";
     }
 
-    /// <summary>Reads a Detail trace's measured line: the neighbour's name and the held format if the line says it is held.</summary>
-    public static bool TryReadMeasured(string text, out string name, out int? heldFormat)
+    /// <summary>Reads a Detail trace's measured line: the neighbour's name, the held format if the line says it is held, and whether it is a failed burst's opening-only line.</summary>
+    public static bool TryReadMeasured(string text, out string name, out int? heldFormat, out bool openingOnly)
     {
         name = "";
         heldFormat = null;
+        openingOnly = false;
         if (!text.StartsWith("Measured ", StringComparison.Ordinal))
         {
             return false;
@@ -78,10 +79,11 @@ internal static class StatusLines
         }
 
         name = text[9..colon];
-        const string openingOnly = " from the opening only";
-        if (name.EndsWith(openingOnly, StringComparison.Ordinal))
+        const string openingSuffix = " from the opening only";
+        if (name.EndsWith(openingSuffix, StringComparison.Ordinal))
         {
-            name = name[..^openingOnly.Length];
+            name = name[..^openingSuffix.Length];
+            openingOnly = true;
         }
 
         int holdAt = text.IndexOf("held to format ", colon, StringComparison.Ordinal);
@@ -106,24 +108,49 @@ internal static class StatusLines
         return true;
     }
 
-    /// <summary>The format whose rate the link state gives as the rate back, or null when the rate matches no format.</summary>
+    /// <summary>Applies one Detail trace line to a neighbour's held formats: a held format is kept, and only a decoded burst's measured line without one clears it.</summary>
+    public static void ApplyMeasuredHold(Dictionary<string, int> holds, string text)
+    {
+        if (!TryReadMeasured(text, out string name, out int? heldFormat, out bool openingOnly))
+        {
+            return;
+        }
+
+        if (heldFormat is int format)
+        {
+            holds[name] = format;
+        }
+        else if (!openingOnly)
+        {
+            holds.Remove(name);
+        }
+    }
+
+    /// <summary>The format whose rate and band the link state gives for the rate back, or null when no single format matches.</summary>
     public static int? BackFormat(LinkStateEvent? link)
     {
-        if (link is not { } known || known.RecommendedRateBitsPerSecond is not double bitsPerSecond)
+        if (link is not { Located: true } known || known.RecommendedRateBitsPerSecond is not double bitsPerSecond || known.Format is not int outFormat)
         {
             return null;
         }
 
         double kbit = bitsPerSecond / 1000.0;
+        int band = StandardFormats.Describe(outFormat).Band;
+        int? match = null;
         for (int format = 0; format < StandardFormats.Count; format++)
         {
-            if (Math.Abs(StandardFormats.Rate(format) - kbit) <= 1e-6)
+            if (StandardFormats.Describe(format).Band == band && Math.Abs(StandardFormats.Rate(format) - kbit) <= 1e-6)
             {
-                return format;
+                if (match is not null)
+                {
+                    return null;
+                }
+
+                match = format;
             }
         }
 
-        return null;
+        return match;
     }
 
     private static string Rate(double bitsPerSecond) => PingSummary.Rate(bitsPerSecond);

@@ -7,7 +7,7 @@ namespace Packet.SoundModem.OfdmFmTool;
 /// </summary>
 /// <remarks>
 /// <para><b>Ctrl-C or SIGTERM, the first time.</b> The command winds up: a call sends its DISC and waits a few seconds for the answer, an answer stops answering. The transmitter keeps running for that, and
-/// the PTT is released first thing when the command has ended. A deadline of <see cref="Limit"/> starts at the same moment; if the run has not ended by then, the PTT is released and the process exits with code 1.</para>
+/// the PTT is released first thing when the command has ended. A command armed with <see cref="Arm"/>'s release-before-say releases its PTT before this line is printed. A deadline of <see cref="Limit"/> starts at the same moment; if the run has not ended by then, the PTT is released and the process exits with code 1.</para>
 /// <para><b>Ctrl-C or SIGTERM again.</b> The PTT is released at once and the signal's default action ends the process.</para>
 /// <para><b>SIGHUP or SIGQUIT.</b> The terminal or the session has gone (an ssh connection that dropped): the PTT is released at once, and the command stops without winding up. Without a handler the kernel
 /// ends the process on SIGHUP with nothing run at all, and a CM108's GPIO stays latched with the radio keyed.</para>
@@ -28,6 +28,7 @@ internal sealed class Stopping : IDisposable
     private readonly Lock _gate = new();
     private Action<string> _say;
     private Action? _release;
+    private bool _releaseBeforeSay;
     private ITimer? _deadline;
     private int _requests;
     private bool _finished;
@@ -48,13 +49,14 @@ internal sealed class Stopping : IDisposable
     /// <summary>Cancelled when there is no time to wind up: the PTT has been released, so nothing more can be sent.</summary>
     public CancellationToken AtOnce => _atOnce.Token;
 
-    /// <summary>Gives the release for the PTT now open, and the run's log.</summary>
-    public void Arm(Action release, Action<string> say)
+    /// <summary>Gives the release for the PTT now open, and the run's log. With <paramref name="releaseBeforeSay"/> the first Ctrl-C or SIGTERM releases the PTT before it prints its line.</summary>
+    public void Arm(Action release, Action<string> say, bool releaseBeforeSay = false)
     {
         lock (_gate)
         {
             _release = release;
             _say = say;
+            _releaseBeforeSay = releaseBeforeSay;
         }
     }
 
@@ -63,6 +65,17 @@ internal sealed class Stopping : IDisposable
     {
         if (Interlocked.Increment(ref _requests) == 1)
         {
+            bool releaseFirst;
+            lock (_gate)
+            {
+                releaseFirst = _releaseBeforeSay;
+            }
+
+            if (releaseFirst)
+            {
+                ReleaseNow();
+            }
+
             Say(keyboard ? "Stopping; Ctrl-C again to stop at once" : "Stopping");
             Begin();
             _windUp.Cancel();
