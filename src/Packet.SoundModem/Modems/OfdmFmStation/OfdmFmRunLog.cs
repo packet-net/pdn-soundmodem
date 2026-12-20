@@ -137,10 +137,7 @@ internal sealed class OfdmFmRunLog : IDisposable
             }
 
             Dictionary<string, object?> record = Record(pending.Address ?? address, "rx", kind, ptt);
-            int? format = pending.Format;
-            record["format"] = format;
-            record["band"] = BandOf(format);
-            record["rate_kbit_s"] = RateOf(format);
+            record["path_format"] = pending.PathFormat;
             if (kind is "decoded" or "identification")
             {
                 double? quality = pending.QualityDb ?? pending.SignalDb;
@@ -188,6 +185,7 @@ internal sealed class OfdmFmRunLog : IDisposable
                 RateKbitPerSecond = e.RateBitsPerSecond / 1000.0,
                 AirtimeSeconds = e.AirtimeSeconds,
                 Burst = e.Burst,
+                Ptt = ptt,
             };
             _transmit.Tags.Add(e.Tag.Value);
             if (trafficSequence is uint sequence)
@@ -197,15 +195,15 @@ internal sealed class OfdmFmRunLog : IDisposable
         }
     }
 
-    public void FlushTransmits(bool ptt)
+    public void FlushTransmits()
     {
         lock (_gate)
         {
-            FlushTransmitLocked(ptt);
+            FlushTransmitLocked();
         }
     }
 
-    private void FlushTransmitLocked(bool ptt = false)
+    private void FlushTransmitLocked()
     {
         if (_transmit is not { } pending)
         {
@@ -213,7 +211,7 @@ internal sealed class OfdmFmRunLog : IDisposable
         }
 
         _transmit = null;
-        Dictionary<string, object?> record = Record(pending.Address, "tx", "transmitted", ptt);
+        Dictionary<string, object?> record = Record(pending.Address, "tx", "transmitted", pending.Ptt);
         record["format"] = pending.Format;
         record["band"] = BandOf(pending.Format);
         record["rate_kbit_s"] = Num(pending.RateKbitPerSecond);
@@ -387,7 +385,7 @@ internal sealed class OfdmFmRunLog : IDisposable
 
                 if (int.TryParse(text.AsSpan(from, end - from), NumberStyles.None, CultureInfo.InvariantCulture, out int format) && format is >= 0 and < StandardFormats.Count)
                 {
-                    pending.Format = format;
+                    pending.PathFormat = format;
                 }
             }
 
@@ -449,23 +447,27 @@ internal sealed class OfdmFmRunLog : IDisposable
         const string CanSend = " it can send at ";
         const string NotDecoded = " its burst was not decoded";
         const string IsHere = " that ";
-        int at = text.IndexOf(CanSend, StringComparison.Ordinal);
-        if (at > 5)
+        int notDecodedAt = text.IndexOf(NotDecoded, StringComparison.Ordinal);
+        int canSendAt = text.IndexOf(CanSend, StringComparison.Ordinal);
+        int cut = -1;
+        if (notDecodedAt > 5 && (canSendAt < 0 || notDecodedAt < canSendAt))
         {
-            _reportTrace = new PendingReportTrace { Target = text[5..at] };
-            return;
+            cut = notDecodedAt;
+        }
+        else if (canSendAt > 5)
+        {
+            cut = canSendAt;
         }
 
-        at = text.IndexOf(NotDecoded, StringComparison.Ordinal);
-        if (at > 5)
+        if (cut > 5)
         {
-            _reportTrace = new PendingReportTrace { Target = text[5..at] };
+            _reportTrace = new PendingReportTrace { Target = text[5..cut] };
             return;
         }
 
         if (text.EndsWith(" is here", StringComparison.Ordinal))
         {
-            at = text.IndexOf(IsHere, StringComparison.Ordinal);
+            int at = text.IndexOf(IsHere, StringComparison.Ordinal);
             if (at > 5)
             {
                 _reportTrace = new PendingReportTrace { Target = text[5..at] };
@@ -489,6 +491,7 @@ internal sealed class OfdmFmRunLog : IDisposable
             ["format"] = null,
             ["band"] = null,
             ["rate_kbit_s"] = null,
+            ["path_format"] = null,
             ["airtime_s"] = null,
             ["burst"] = null,
             ["quality_db"] = null,
@@ -554,7 +557,7 @@ internal sealed class OfdmFmRunLog : IDisposable
 
         public string? Classification { get; set; }
 
-        public int? Format { get; set; }
+        public int? PathFormat { get; set; }
 
         public int? RecommendedFormat { get; set; }
 
@@ -583,6 +586,8 @@ internal sealed class OfdmFmRunLog : IDisposable
         public double AirtimeSeconds { get; init; }
 
         public int Burst { get; init; }
+
+        public bool Ptt { get; init; }
 
         public List<long> Tags { get; } = [];
 

@@ -950,7 +950,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
             }
         }
 
-        _runLog?.FlushTransmits(_pttDown);
+        _runLog?.FlushTransmits();
         _runLog?.Dispose();
         fault?.Throw();
     }
@@ -1066,7 +1066,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
             _book.Heard(samples);
             HandOver();
             ReleaseDelayed();
-            _runLog?.FlushTransmits(_pttDown);
+            _runLog?.FlushTransmits();
         }
     }
 
@@ -1084,7 +1084,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
             _book.Keyed(count);
             HandOver();
             ReleaseDelayed();
-            _runLog?.FlushTransmits(_pttDown);
+            _runLog?.FlushTransmits();
         }
     }
 

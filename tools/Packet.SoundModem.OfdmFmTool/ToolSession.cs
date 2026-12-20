@@ -42,7 +42,7 @@ internal sealed class ToolSession : IAsyncDisposable
     private readonly Dictionary<uint, (int Decoded, int Failed)> _windowBursts = [];
     private readonly Dictionary<uint, (int Decoded, int Failed)> _totalBursts = [];
     private readonly Dictionary<uint, double> _signals = [];
-    private readonly Dictionary<uint, int> _backFormats = [];
+    private readonly Dictionary<string, int> _holds = [];
     private readonly HashSet<uint> _knownKeys = [];
     private readonly Lock _restGate = new();
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -60,6 +60,7 @@ internal sealed class ToolSession : IAsyncDisposable
     private TrafficSentTracker? _trafficSent;
     private long _startedTimestamp;
     private long _trafficStart;
+    private long? _trafficEnd;
     private long _replyTag;
     private bool _started;
 
@@ -68,7 +69,7 @@ internal sealed class ToolSession : IAsyncDisposable
         Dictionary<uint, (int Decoded, int Failed)> Window,
         HashSet<uint> KnownKeys,
         Dictionary<uint, double> Signals,
-        Dictionary<uint, int> BackFormats);
+        Dictionary<string, int> Holds);
 
     /// <param name="host">The station host.</param>
     /// <param name="call">This station's callsign, and the link address it sends from and answers to.</param>
@@ -163,8 +164,19 @@ internal sealed class ToolSession : IAsyncDisposable
     /// <returns>Null when it is ready, else one line saying why not.</returns>
     public string? Start()
     {
-        _host.Trace += e => _log.Write(e.Text);
-        _host.TraceLevel = _detail ? TraceLevel.Detail : TraceLevel.Flow;
+        _host.Trace += e =>
+        {
+            if (_detail || e.Level == TraceLevel.Flow)
+            {
+                _log.Write(e.Text);
+            }
+
+            if (!Ax25Mode && e.Level == TraceLevel.Detail)
+            {
+                ObserveDetailTrace(e.Text);
+            }
+        };
+        _host.TraceLevel = Ax25Mode ? (_detail ? TraceLevel.Detail : TraceLevel.Flow) : TraceLevel.Detail;
         _host.Notice += _log.Write;
 
         // Raised inside the host's lock on the receive thread: the line is queued, never printed here. EndOfRun reads the figures after that thread has stopped.
@@ -242,6 +254,10 @@ internal sealed class ToolSession : IAsyncDisposable
         catch (OperationCanceledException)
         {
         }
+        finally
+        {
+            _trafficEnd ??= _time.GetTimestamp();
+        }
     }
 
     /// <summary>Sends one datagram of text to the other station and waits until it has been transmitted or dropped.</summary>
@@ -300,67 +316,98 @@ internal sealed class ToolSession : IAsyncDisposable
         var sent = new TrafficSentTracker(to, to.Key, Name(to.Key));
         _trafficSent = sent;
         _trafficStart = _time.GetTimestamp();
+        _trafficEnd = null;
         long start = _trafficStart;
         uint sequence = 1;
         int size = requestedSize ?? CurrentRoom(to);
-        while (!stop.IsCancellationRequested)
+        try
         {
-            if (_time.GetElapsedTime(start, _time.GetTimestamp()) >= duration)
+            while (!stop.IsCancellationRequested)
             {
-                break;
-            }
-
-            byte[] datagram = Traffic.Make(sequence, _time.GetUtcNow(), size);
-            var tag = new HostTag(sequence);
-            var fate = new TaskCompletionSource<Fate>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _fates[tag.Value] = f => Wake(fate, f);
-            SendResult result = _host.Send(datagram, to, _from, Traffic.Protocol, tag, reportWanted: false);
-            if (result != SendResult.Accepted)
-            {
-                _fates.TryRemove(tag.Value, out _);
-                _log.Write(Refusal(result, size, to));
-                break;
-            }
-
-            sent.Sent++;
-            sequence++;
-            try
-            {
-                Fate outcome;
-                try
+                TimeSpan elapsed = _time.GetElapsedTime(start, _time.GetTimestamp());
+                if (elapsed >= duration)
                 {
-                    outcome = await fate.Task.WaitAsync(stop);
-                }
-                catch (OperationCanceledException)
-                {
-                    _fates.TryRemove(tag.Value, out _);
-                    _log.Write("Stopped before it was sent");
                     break;
                 }
 
-                BeforeAct?.Invoke();
-                if (outcome.Sent)
+                byte[] datagram = Traffic.Make(sequence, _time.GetUtcNow(), size);
+                var tag = new HostTag(sequence);
+                var wait = new TaskCompletionSource<TrafficWake>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _fates[tag.Value] = f => Wake(wait, new TrafficWake(f, false));
+                SendResult result = _host.Send(datagram, to, _from, Traffic.Protocol, tag, reportWanted: false);
+                if (result != SendResult.Accepted)
                 {
-                    sent.Transmitted++;
-                    sent.Bytes += size;
+                    _fates.TryRemove(tag.Value, out _);
+                    _log.Write(Refusal(result, size, to));
+                    break;
                 }
-                else
+
+                sent.Sent++;
+                sequence++;
+                TimeSpan waitLimit = duration - elapsed + TimeSpan.FromSeconds(10);
+                if (waitLimit < TimeSpan.Zero)
                 {
-                    sent.Dropped++;
+                    waitLimit = TimeSpan.Zero;
+                }
+
+                using ITimer timer = _time.CreateTimer(_ => Wake(wait, new TrafficWake(null, true)), null, waitLimit, Timeout.InfiniteTimeSpan);
+                try
+                {
+                    TrafficWake woken;
+                    try
+                    {
+                        woken = await wait.Task.WaitAsync(stop);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        StopPendingDatagram(tag);
+                        break;
+                    }
+
+                    if (woken.TimedOut)
+                    {
+                        StopPendingDatagram(tag);
+                        break;
+                    }
+
+                    BeforeAct?.Invoke();
+                    Fate outcome = woken.Fate!;
+                    if (outcome.Sent)
+                    {
+                        sent.Transmitted++;
+                        sent.Bytes += size;
+                    }
+                    else
+                    {
+                        sent.Dropped++;
+                    }
+                }
+                finally
+                {
+                    _fates.TryRemove(tag.Value, out _);
+                    if (wait.Task.IsCompletedSuccessfully)
+                    {
+                        Carried();
+                    }
                 }
             }
-            finally
-            {
-                _fates.TryRemove(tag.Value, out _);
-                if (fate.Task.IsCompletedSuccessfully)
-                {
-                    Carried();
-                }
-            }
+        }
+        finally
+        {
+            _trafficEnd = _time.GetTimestamp();
         }
 
         return SnapshotTrafficSummary();
     }
+
+    private void StopPendingDatagram(HostTag tag)
+    {
+        _fates.TryRemove(tag.Value, out _);
+        _host.Cancel(tag);
+        _log.Write("Cancelled the pending datagram; its fate is unknown");
+    }
+
+    private readonly record struct TrafficWake(Fate? Fate, bool TimedOut);
 
     private int CurrentRoom(LinkAddress to)
     {
@@ -614,7 +661,7 @@ internal sealed class ToolSession : IAsyncDisposable
 
         if (e.Protocol == Traffic.Protocol)
         {
-            if (Traffic.TryRead(datagram, out uint trafficSequence, out _))
+            if (Traffic.TryRead(datagram, out uint trafficSequence, out DateTimeOffset sentUtc))
             {
                 lock (_stateGate)
                 {
@@ -624,7 +671,7 @@ internal sealed class ToolSession : IAsyncDisposable
                         _trafficCounts[senderKey] = counts;
                     }
 
-                    counts.Add(trafficSequence, datagram.Length);
+                    counts.Add(trafficSequence, sentUtc, datagram.Length);
                 }
             }
 
@@ -721,10 +768,26 @@ internal sealed class ToolSession : IAsyncDisposable
             if (!e.Address.IsEmpty && !e.Address.IsEveryone)
             {
                 _knownKeys.Add(e.Address.Key);
-                if (e.RecommendedFormat is int format)
-                {
-                    _backFormats[e.Address.Key] = format;
-                }
+            }
+        }
+    }
+
+    private void ObserveDetailTrace(string text)
+    {
+        if (!StatusLines.TryReadMeasured(text, out string name, out int? held))
+        {
+            return;
+        }
+
+        lock (_stateGate)
+        {
+            if (held is int format)
+            {
+                _holds[name] = format;
+            }
+            else
+            {
+                _holds.Remove(name);
             }
         }
     }
@@ -756,7 +819,7 @@ internal sealed class ToolSession : IAsyncDisposable
                 window,
                 [.. _knownKeys],
                 new Dictionary<uint, double>(_signals),
-                new Dictionary<uint, int>(_backFormats));
+                new Dictionary<string, int>(_holds));
         }
     }
 
@@ -828,10 +891,12 @@ internal sealed class ToolSession : IAsyncDisposable
             }
 
             (int decoded, int failed) = tick.Window.TryGetValue(key, out (int Decoded, int Failed) window) ? window : (0, 0);
-            tick.BackFormats.TryGetValue(key, out int backFormat);
-            int? format = backFormat == 0 ? null : backFormat;
-            double? backRate = format is int recommended ? StandardFormats.Rate(recommended) * 1000.0 : null;
-            lines.Add(StatusLines.Format(Name(key), link, backRate, format, signal, leadIn, decoded, failed));
+            string neighbour = Name(key);
+            int? held = tick.Holds.TryGetValue(neighbour, out int heldFormat)
+                || tick.Holds.TryGetValue($"address {key.ToString("x8", CultureInfo.InvariantCulture)}", out heldFormat)
+                ? heldFormat
+                : null;
+            lines.Add(StatusLines.Format(neighbour, link, signal, leadIn, held, decoded, failed));
         }
 
         return lines;
@@ -843,7 +908,7 @@ internal sealed class ToolSession : IAsyncDisposable
         TrafficSentSummary? sentSummary = null;
         lock (_stateGate)
         {
-            elapsed = _time.GetElapsedTime(_trafficStart, _time.GetTimestamp()).TotalSeconds;
+            elapsed = _time.GetElapsedTime(_trafficStart, _trafficEnd ?? _time.GetTimestamp()).TotalSeconds;
             if (_trafficSent is { } sent)
             {
                 double rate = elapsed > 0 ? sent.Bytes * 8.0 / elapsed / 1000.0 : 0;

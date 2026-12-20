@@ -30,12 +30,13 @@ internal sealed record TrafficSummary(TrafficSentSummary? Sent, IReadOnlyList<Tr
     private static string Rate(double kbit) => PingSummary.Rate(kbit * 1000.0);
 }
 
-/// <summary>Counts one sender's traffic datagrams by sequence number: gaps and duplicates included.</summary>
+/// <summary>Counts one sender's traffic datagrams by sequence number: gaps, duplicates, reordering and a restarted far end included.</summary>
 internal sealed class TrafficCounts
 {
     private readonly HashSet<uint> _seen = [];
+    private DateTimeOffset? _lastSentUtc;
 
-    public uint NextExpected { get; private set; } = 1;
+    public uint NextExpected { get; private set; }
 
     public long Received { get; private set; }
 
@@ -45,13 +46,29 @@ internal sealed class TrafficCounts
 
     public long Bytes { get; private set; }
 
-    public void Add(uint sequence, int bytes)
+    public void Add(uint sequence, int bytes) => Add(sequence, DateTimeOffset.UnixEpoch, bytes);
+
+    public void Add(uint sequence, DateTimeOffset sentUtc, int bytes)
     {
+        bool duplicateFirst = _seen.Count == 1 && _seen.Contains(1) && _lastSentUtc == sentUtc;
+        bool restart = _seen.Count > 0 && ((sequence == 1 && !duplicateFirst) || (_lastSentUtc is { } last && sentUtc < last));
+        if (restart)
+        {
+            Reset();
+        }
+
+        _lastSentUtc = sentUtc;
         Received++;
         Bytes += bytes;
         if (!_seen.Add(sequence))
         {
             Duplicates++;
+            return;
+        }
+
+        if (_seen.Count == 1)
+        {
+            NextExpected = sequence + 1;
             return;
         }
 
@@ -64,6 +81,21 @@ internal sealed class TrafficCounts
         {
             NextExpected++;
         }
+        else if (Lost > 0)
+        {
+            Lost--;
+        }
+    }
+
+    private void Reset()
+    {
+        _seen.Clear();
+        _lastSentUtc = null;
+        NextExpected = 0;
+        Received = 0;
+        Lost = 0;
+        Duplicates = 0;
+        Bytes = 0;
     }
 }
 

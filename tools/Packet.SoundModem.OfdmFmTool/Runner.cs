@@ -28,7 +28,7 @@ internal static class Runner
 {
     private const int Rate = 48000;
 
-    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console)
+    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null)
     {
         FileStream? logFile = null;
         StreamWriter? fileWriter = null;
@@ -51,7 +51,7 @@ internal static class Runner
         log.Write(Versions.Line());
         try
         {
-            return await RunOpenAsync(options, time, stopping, log);
+            return await RunOpenAsync(options, time, stopping, log, deviceFactory);
         }
         finally
         {
@@ -106,7 +106,7 @@ internal static class Runner
         return owned;
     }
 
-    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log)
+    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory)
     {
         bool canTransmit = options.Ptt is not null;
         PttConfig? pttConfig = null;
@@ -123,7 +123,8 @@ internal static class Runner
         StationDevice device;
         try
         {
-            device = DeviceKinds.Resolve(options.Device, null, new DeviceSettings(null, HasWaterfall: false));
+            var settings = new DeviceSettings(null, HasWaterfall: false);
+            device = deviceFactory is not null ? deviceFactory(options.Device, settings) : DeviceKinds.Resolve(options.Device, null, settings);
         }
         catch (InvalidDataException malformed)
         {

@@ -87,7 +87,7 @@ The first ping includes both stations identifying; the rest take what the radio 
 
 Every run also says how busy the channel was: a line at each whole minute the station has run, and one at the end for the whole run. Each splits the time into busy, this station's own transmissions, other stations' bursts that were read, and the rest (a signal that could not be read).
 
-Every 10 s in `listen`, `ping` and `traffic`, and in any other long run, there is one status line per known neighbour: what the station has learned of it, with the out and back rates in kbit/s and format numbers, the latest signal quality in dB, the lead-in in ms, and how many of its bursts were decoded and failed in the last 10 s. There is no option for the interval. A neighbour nothing has been heard from gets no line.
+Every 10 s in `listen`, `ping` and `traffic`, and in any other long run, there is one status line per known neighbour: what the station has learned of it, with the out and back rates in kbit/s and format numbers, the latest signal quality in dB, the key-up lead in ms (the neighbour's median measured lead), any hold the station reported on the rate, and how many of its bursts were decoded and failed in the last 10 s. There is no option for the interval. A neighbour nothing has been heard from gets no line.
 
 At exit it gives each sender's key-up leads, as its receiver saw them: the carrier's edge to the burst's first training symbol, with the middle and the range. A lead the station could not time (the carrier was already up when it started listening, or the edge was another station's) is counted as not measured. `--carrier` or an open receiver gives the edge; without either every burst is not measured.
 
@@ -108,7 +108,7 @@ Traffic sent to M0XYZ-1: 12 sent, 12 transmitted, 0 dropped, 3.2 kbit/s out
 Traffic from M0XYZ-1: 11 received, 1 lost, 0 duplicates, 1408 bytes, 2.9 kbit/s in, 11 bursts decoded, 0 failed
 ```
 
-Throughput is payload over the run's elapsed time from the handover of the first datagram (or from the start of `listen`) to the summary. In `listen` only the received lines are printed, one per sender that sent traffic.
+Throughput is payload over the run's elapsed time from the handover of the first datagram (or from the start of `listen`) to the end of the command, not including shutdown. In `listen` only the received lines are printed, one per sender that sent traffic.
 
 ## Building from source
 

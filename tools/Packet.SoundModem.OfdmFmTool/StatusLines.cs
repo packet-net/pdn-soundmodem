@@ -1,4 +1,5 @@
 using System.Globalization;
+using M0LTE.OfdmFm;
 using Packet.ModemHost;
 
 namespace Packet.SoundModem.OfdmFmTool;
@@ -9,10 +10,9 @@ internal static class StatusLines
     public static string Format(
         string name,
         LinkStateEvent? link,
-        double? backRateBitsPerSecond,
-        int? backFormat,
         double? signalDb,
         double? leadInMilliseconds,
+        int? heldFormat,
         int decoded,
         int failed)
     {
@@ -30,21 +30,21 @@ internal static class StatusLines
                 parts.Add(outPart);
             }
 
-            double? back = known.RecommendedRateBitsPerSecond ?? backRateBitsPerSecond;
-            if (back is double backRate)
+            if (known.RecommendedRateBitsPerSecond is double backRate)
             {
                 string backPart = $"back {Rate(backRate)} kbit/s";
-                if (backFormat is int recommendedFormat)
+                if (BackFormat(known) is int backFormat)
                 {
-                    backPart += $" (format {recommendedFormat})";
+                    backPart += $" (format {backFormat})";
                 }
 
                 parts.Add(backPart);
             }
         }
-        else if (backRateBitsPerSecond is double backRate)
+
+        if (heldFormat is int held)
         {
-            parts.Add($"back {Rate(backRate)} kbit/s");
+            parts.Add($"held to format {held}");
         }
 
         if (signalDb is double signal && double.IsFinite(signal))
@@ -54,11 +54,76 @@ internal static class StatusLines
 
         if (leadInMilliseconds is double lead && double.IsFinite(lead))
         {
-            parts.Add($"lead-in {lead.ToString("F0", CultureInfo.InvariantCulture)} ms");
+            parts.Add($"key-up lead {lead.ToString("F0", CultureInfo.InvariantCulture)} ms");
         }
 
         parts.Add($"{decoded} decoded, {failed} failed in the last 10 s");
         return $"Neighbour {name}: {string.Join(", ", parts)}";
+    }
+
+    /// <summary>Reads a Detail trace's measured line: the neighbour's name and the held format if the line says it is held.</summary>
+    public static bool TryReadMeasured(string text, out string name, out int? heldFormat)
+    {
+        name = "";
+        heldFormat = null;
+        if (!text.StartsWith("Measured ", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        int colon = text.IndexOf(':', StringComparison.Ordinal);
+        if (colon <= 9)
+        {
+            return false;
+        }
+
+        name = text[9..colon];
+        const string openingOnly = " from the opening only";
+        if (name.EndsWith(openingOnly, StringComparison.Ordinal))
+        {
+            name = name[..^openingOnly.Length];
+        }
+
+        int holdAt = text.IndexOf("held to format ", colon, StringComparison.Ordinal);
+        if (holdAt < 0)
+        {
+            return true;
+        }
+
+        int from = holdAt + 15;
+        int end = from;
+        while (end < text.Length && char.IsAsciiDigit(text[end]))
+        {
+            end++;
+        }
+
+        if (int.TryParse(text.AsSpan(from, end - from), NumberStyles.None, CultureInfo.InvariantCulture, out int format)
+            && format is >= 0 and < 256)
+        {
+            heldFormat = format;
+        }
+
+        return true;
+    }
+
+    /// <summary>The format whose rate the link state gives as the rate back, or null when the rate matches no format.</summary>
+    public static int? BackFormat(LinkStateEvent? link)
+    {
+        if (link is not { } known || known.RecommendedRateBitsPerSecond is not double bitsPerSecond)
+        {
+            return null;
+        }
+
+        double kbit = bitsPerSecond / 1000.0;
+        for (int format = 0; format < StandardFormats.Count; format++)
+        {
+            if (Math.Abs(StandardFormats.Rate(format) - kbit) <= 1e-6)
+            {
+                return format;
+            }
+        }
+
+        return null;
     }
 
     private static string Rate(double bitsPerSecond) => PingSummary.Rate(bitsPerSecond);
