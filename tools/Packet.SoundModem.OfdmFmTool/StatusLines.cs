@@ -136,21 +136,40 @@ internal static class StatusLines
 
         double kbit = bitsPerSecond / 1000.0;
         int band = StandardFormats.Describe(outFormat).Band;
-        int? match = null;
+        int? inBand = null;
         for (int format = 0; format < StandardFormats.Count; format++)
         {
             if (StandardFormats.Describe(format).Band == band && Math.Abs(StandardFormats.Rate(format) - kbit) <= 1e-6)
             {
-                if (match is not null)
+                if (inBand is not null)
                 {
                     return null;
                 }
 
-                match = format;
+                inBand = format;
             }
         }
 
-        return match;
+        if (inBand is not null)
+        {
+            return inBand;
+        }
+
+        int? overall = null;
+        for (int format = 0; format < StandardFormats.Count; format++)
+        {
+            if (Math.Abs(StandardFormats.Rate(format) - kbit) <= 1e-6)
+            {
+                if (overall is not null)
+                {
+                    return null;
+                }
+
+                overall = format;
+            }
+        }
+
+        return overall;
     }
 
     private static string Rate(double bitsPerSecond) => PingSummary.Rate(bitsPerSecond);

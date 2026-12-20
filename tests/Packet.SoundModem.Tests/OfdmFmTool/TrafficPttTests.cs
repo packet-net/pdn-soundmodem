@@ -48,19 +48,27 @@ public class TrafficPttTests
 
     private sealed class RunningInput(int sampleRate) : IAudioInput
     {
+        private volatile bool _stop;
         private int _reads;
 
         public int SampleRate { get; } = sampleRate;
 
+        public void Stop() => _stop = true;
+
         public int Read(Span<float> buffer)
         {
-            if (Interlocked.Increment(ref _reads) > 460)
+            // 20 ms blocks: ending the input on the Sent-line signal normally stops it at the first
+            // keyup, and the 450-read cap is a hard ceiling of 9 s on the station clock, above the
+            // worst first grant (5 s start-up, 0.8 s clear and one 0.9 s slot) and below the 10 s
+            // occupancy report, so no occupancy line can print while the keyup is blocked.
+            if (_stop || Interlocked.Increment(ref _reads) > 450)
             {
                 return 0;
             }
 
-            buffer.Clear();
-            return buffer.Length;
+            int count = Math.Min(buffer.Length, 960);
+            buffer[..count].Clear();
+            return count;
         }
     }
 
@@ -107,15 +115,17 @@ public class TrafficPttTests
             Note("log:" + line);
             if (line.Contains("Sent 1 datagram", StringComparison.Ordinal) || line.Contains("Sent identification as", StringComparison.Ordinal))
             {
+                input.Stop();
                 sent.TrySetResult();
             }
         }
 
+        var timeout = TimeSpan.FromSeconds(60);
         Task<int> run = Runner.RunAsync(options, clock, stopping, Output, (_, _) => device);
         try
         {
-            await output.Writing.Task;
-            await sent.Task;
+            await output.Writing.Task.WaitAsync(timeout);
+            await sent.Task.WaitAsync(timeout);
             lock (gate)
             {
                 order.Should().Contain("ptt:key");
@@ -123,9 +133,9 @@ public class TrafficPttTests
             }
 
             stopping.Interrupt(keyboard: true);
-            await ptt.Unkeyed.Task;
+            await ptt.Unkeyed.Task.WaitAsync(timeout);
             output.LetGo();
-            _ = await run;
+            _ = await run.WaitAsync(timeout);
 
             string[] snapshot;
             lock (gate)

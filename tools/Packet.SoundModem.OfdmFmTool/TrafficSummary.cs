@@ -38,6 +38,7 @@ internal sealed class TrafficCounts
 {
     private readonly HashSet<uint> _seen = [];
     private DateTimeOffset? _lastSentUtc;
+    private DateTimeOffset? _firstOneSentUtc;
 
     public uint NextExpected { get; private set; }
 
@@ -54,13 +55,24 @@ internal sealed class TrafficCounts
     public TrafficRestart? Add(uint sequence, DateTimeOffset sentUtc, int bytes)
     {
         TrafficRestart? restart = null;
-        if (sequence == 1 && _seen.Count > 0 && _lastSentUtc is { } last && sentUtc > last)
+        if (sequence == 1 && _seen.Count > 0)
         {
-            restart = new TrafficRestart(Received, Lost, Duplicates, Bytes);
-            Reset();
+            bool restartAtOne = _firstOneSentUtc is { } firstOne
+                ? sentUtc != firstOne
+                : _lastSentUtc is { } last && sentUtc > last;
+            if (restartAtOne)
+            {
+                restart = new TrafficRestart(Received, Lost, Duplicates, Bytes);
+                Reset();
+            }
         }
 
         _lastSentUtc = sentUtc;
+        if (sequence == 1)
+        {
+            _firstOneSentUtc ??= sentUtc;
+        }
+
         Received++;
         Bytes += bytes;
         if (!_seen.Add(sequence))
@@ -96,6 +108,7 @@ internal sealed class TrafficCounts
     {
         _seen.Clear();
         _lastSentUtc = null;
+        _firstOneSentUtc = null;
         NextExpected = 0;
         Received = 0;
         Lost = 0;

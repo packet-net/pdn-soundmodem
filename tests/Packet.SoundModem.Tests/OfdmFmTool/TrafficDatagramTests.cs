@@ -139,7 +139,23 @@ public class TrafficDatagramTests
     }
 
     [Fact]
-    public void A_repeat_of_sequence_1_with_an_older_time_is_a_duplicate_not_a_restart()
+    public void A_repeat_of_sequence_1_with_the_first_ones_send_time_is_a_duplicate_not_a_restart()
+    {
+        var counts = new TrafficCounts();
+        DateTimeOffset time = DateTimeOffset.FromUnixTimeMilliseconds(1000);
+        counts.Add(1, time.AddSeconds(10), 32);
+        counts.Add(2, time.AddSeconds(11), 32);
+        TrafficRestart? restart = counts.Add(1, time.AddSeconds(10), 32);
+
+        restart.Should().BeNull("a late copy of sequence 1 carries the first sequence 1's send time");
+        counts.Received.Should().Be(3);
+        counts.Duplicates.Should().Be(1);
+        counts.Lost.Should().Be(0);
+        counts.NextExpected.Should().Be(3);
+    }
+
+    [Fact]
+    public void Sequence_1_with_a_different_send_time_restarts_even_after_a_clock_step()
     {
         var counts = new TrafficCounts();
         DateTimeOffset time = DateTimeOffset.FromUnixTimeMilliseconds(1000);
@@ -147,11 +163,12 @@ public class TrafficDatagramTests
         counts.Add(2, time.AddSeconds(11), 32);
         TrafficRestart? restart = counts.Add(1, time.AddSeconds(5), 32);
 
-        restart.Should().BeNull();
-        counts.Received.Should().Be(3);
+        restart.Should().Be(new TrafficRestart(2, 0, 0, 64), "the clock stepped back and the far end restarted");
+        counts.Received.Should().Be(1);
+        counts.Bytes.Should().Be(32);
+        counts.NextExpected.Should().Be(2);
+        counts.Add(1, time.AddSeconds(5), 32).Should().BeNull("the same sequence 1 send time is now a duplicate");
         counts.Duplicates.Should().Be(1);
-        counts.Lost.Should().Be(0);
-        counts.NextExpected.Should().Be(3);
     }
 
     [Fact]
@@ -191,8 +208,12 @@ public class TrafficDatagramTests
         line.Should().Contain($"back {PingSummary.Rate(StandardFormats.Rate(0) * 1000.0)} kbit/s (format 0)");
 
         var otherBand = new LinkStateEvent(address, true, StandardFormats.FirstContact, 250, StandardFormats.Rate(0) * 1000.0, 300, LinkKnowledge.Report, 2, false, 280, 1.2, 2.4, LinkPathState.Up);
-        StatusLines.BackFormat(otherBand).Should().BeNull("the recommended rate belongs to another band, so the format is omitted");
-        StatusLines.Format("M0XYZ-1", otherBand, null, null, null, 0, 0).Should().NotContain("(format 0)");
+        StatusLines.BackFormat(otherBand).Should().Be(0, "no format in the out band matches, so the one matching format overall is used");
+        StatusLines.Format("M0XYZ-1", otherBand, null, null, null, 0, 0).Should().Contain($"back {PingSummary.Rate(StandardFormats.Rate(0) * 1000.0)} kbit/s (format 0)");
+
+        var notFound = new LinkStateEvent(address, true, 31, 70_400, 12_345.0, 300, LinkKnowledge.Report, 2, false, 280, 1.2, 2.4, LinkPathState.Up);
+        StatusLines.BackFormat(notFound).Should().BeNull("no format matches the rate");
+        StatusLines.Format("M0XYZ-1", notFound, null, null, null, 0, 0).Should().Contain("back 12.3 kbit/s").And.NotContain("back 12.3 kbit/s (format");
     }
 
     [Fact]
