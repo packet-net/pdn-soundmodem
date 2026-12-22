@@ -6,7 +6,7 @@ If your node is the [PDN node](https://github.com/packet-net/packet.net), stop h
 
 ## Before you start
 
-- Two stations, each a Linux machine with a radio, both running this mode. It talks only to another OFDM-FM station.
+- Two stations, each a Linux machine with a radio. OFDM-FM talks only to another OFDM-FM station.
 - A radio and interface for each (below).
 - A KISS host on each machine: LinBPQ, Linux kernel AX.25 through `kissattach`, or any KISS client.
 - A clear channel you are allowed to use for data, and someone at the other end.
@@ -37,7 +37,7 @@ Open the squelch fully, or set it as low as it goes. The modem decides for itsel
 Set them as in [04-levels.md](04-levels.md), with two differences.
 
 - **Receive.** With the squelch open the meter shows hiss all the time. Set the RX gain so neither the hiss nor a strong signal from the other station clips.
-- **Transmit.** Use the single-tone test to set the deviation for your channel spacing. The modem's bursts peak a little higher than the test tone (0.95 of full scale against 0.8), so if anything err low.
+- **Transmit.** Use the single-tone test, but set the null about a fifth below your target deviation. The test tone peaks at 0.8 of full scale and the modem's bursts at 0.95, about 19% higher, so a tone nulled at the full target would take the bursts past it. On a 12.5 kHz channel (3.0 kHz target) null the 999 Hz tone, at 2.4 kHz. On a 25 kHz channel (5.0 kHz target) aim for about 4.2 kHz: type 1746 Hz into the One tone entry.
 
 ## Write the config
 
@@ -52,7 +52,7 @@ Stop the service, then write `/etc/pdn-soundmodem/soundmodem.json`:
 }
 ```
 
-`occupiedBandwidthKhz` is the widest signal the station may put out. Set `11` on a 12.5 kHz channel and `16` on a 25 kHz one. Leave it out and there is no limit.
+`occupiedBandwidthKhz` is the widest signal the station may put out. Set `11` on a 12.5 kHz channel and `16` on a 25 kHz one. Leave it out and there is no limit. The cap relies on the deviation being set as above: until the other station has measured your transmitter, it assumes 5.85 kHz peak deviation at full scale, and a radio driven harder than that can exceed it.
 
 The station runs alone on its radio: no other modems in the list, and no `ardop`, `paging`, `s5066` or `polyglot` sections. There is no callsign in the file either; that comes from your KISS host.
 
@@ -81,9 +81,9 @@ KISS is on port 8105, as for any other mode ([06-connect-your-software.md](06-co
 **Your host gives the station its callsign.** Until it does, the station listens and passes on what it hears, but sends nothing. There are two ways:
 
 - KISS SETHW (command 6) with the callsign as ASCII text, such as `G4ABC-1`.
-- A UI frame to `PDNID`, with the callsign as its text. The station keeps that frame and never transmits it.
+- A UI frame direct to `PDNID`, with no digipeaters and the callsign as its text. The station keeps that frame and never transmits it.
 
-The journal then says `ofdm-fm: transmitting as G4ABC-1`. The station does not remember it: after a restart the host has to give it again. The same callsign again is fine; a different one is refused until the service restarts.
+The journal then says `modem 0: SETHW -> transmitting as G4ABC-1` after SETHW, or `ofdm-fm: transmitting as G4ABC-1` after the `PDNID` frame. The station does not remember it: after a restart the host has to give it again. The same callsign again is fine; a different one is refused until the service restarts.
 
 A frame sent before then is dropped, and the host gets a UI frame back from `PDNID` saying what to do (at most once a minute):
 
@@ -95,15 +95,15 @@ tx[0] DROPPED G4ABC-1>M0XYZ-1 31 bytes: no callsign set, not sent
 PDNID>G4ABC-1: no transmitter callsign: send SETHW or a UI frame to PDNID
 ```
 
-**The station runs the channel itself.** TXDELAY, persistence, slot time and TXTAIL are ignored. The journal says so once for each (`ofdm-fm: txdelay ignored, set by the modem`), which is expected. It also sends its own identification, in the burst and now and then in Morse, so your host does not need to.
+**The station runs the channel itself.** TXDELAY, persistence, slot time and TXTAIL are ignored. The journal says so once for each (`ofdm-fm: txdelay ignored, set by the modem`), which is expected. The station also sends its own identification, in the burst and now and then in Morse, so your host does not need to.
 
-**A frame can take several seconds.** The first frames to a new station go at the slowest rate, after an identification, and can take 10 to 20 seconds to arrive. Once the two stations have heard each other, a few seconds is normal. Set your host's timers to match:
+**A frame can take several seconds.** The first frames to a new station go at the slowest rate, after an identification, and can take 10 to 20 seconds to arrive. Once the two stations have heard each other, a few seconds is normal. These timers are starting values from one tested LinBPQ pair, not tuned. A first connection may time out and retry once or twice before the stations have learned each other:
 
 | Setting | Start with | Why |
 |---|---|---|
-| T1 (FRACK) | 15 s | long enough for a slow burst and the reply |
+| T1 (FRACK) | 15 s | covers a burst and its reply once the link is up |
 | T2 (RESPTIME) | 1 s | answer promptly, inside the reply turn |
-| Window (MAXFRAME) | 4 | four frames go in one burst |
+| Window (MAXFRAME) | 4 | up to four frames can share a burst |
 | Frame size (PACLEN) | 236 to 256 | every frame always fits one burst |
 | Retries | 10 | a first contact may need a few |
 
@@ -182,7 +182,7 @@ When pings come back, start the service again at both ends, attach your KISS hos
 
 ## What to look at
 
-**The station page** (`http://<machine>:8107/`) has an OFDM-FM panel under the spectrum. It shows the station's callsign, or `listening, no callsign` in amber until the host has given one. Below that is one line per station it has heard: the rate out and back, how many bytes one burst can carry, and where that came from (`report` from the other end, its own `estimate`, or `first contact`) with its age. A count of each ignored KISS setting is there too.
+**The station page** (`http://localhost:8107/` on the station itself; to reach it from elsewhere see [who can reach these ports](06-connect-your-software.md#who-can-reach-these-ports)) has an OFDM-FM panel under the spectrum. It shows the station's callsign, or `listening, no callsign` in amber until the host has given one. Below that is one line per station it has heard: the rate out and back, how many bytes one burst can carry, and where that came from (`report` from the other end, its own `estimate`, or `first contact`) with its age. A count of each ignored KISS setting is there too.
 
 **The journal** has a line for each frame (`tx[0]`, `rx[0]`) and a line each time a rate changes:
 
@@ -199,7 +199,8 @@ Lines worth knowing:
 | `ofdm-fm: M0XYZ-1 heard a burst from us and could not decode it` | The other end heard you and could not read the burst. Now and then is normal. Often means your transmit level, deviation or path. |
 | `ofdm-fm: M0XYZ-1 gone` | Nothing heard from it for ten minutes. |
 | `ofdm-fm: station number clash, moving to another number` | Two stations picked the same short number on air. It sorts itself out. |
-| `ofdm-fm: refused callsign "..."` | The host sent a callsign that is not valid, or a second, different one. |
+| `ofdm-fm: refused callsign "..."` | A `PDNID` frame carried a callsign that is not valid, or a second, different one. |
+| `modem 0: SETHW ignored - refused ...` | The same, for a callsign sent by SETHW. |
 | `cannot write the identification time to /nonexistent/...` | Harmless in this release ([#1105](https://github.com/packet-net/pdn-soundmodem/issues/1105)). |
 
 ## What to send back
@@ -208,15 +209,14 @@ Everything helps, including a test that did not work. Please send:
 
 - **When and where:** the date and UTC time of each test, both stations' locations, the frequency and channel spacing, and the power.
 - **The kit:** radio, interface, how it is wired (data port or mic and speaker) and the machine.
-- **The journal** for the test, from both stations: `journalctl -u pdn-soundmodem --since "2026-12-22 19:00" --until "2026-12-22 20:00" > journal.txt`.
+- **The journal** for the test, from both stations: `journalctl --utc -u pdn-soundmodem --since "2026-12-22 19:00" --until "2026-12-22 20:00" > journal.txt` (with `--utc` the times are UTC).
 - **pdn-ofdm runs**, with a log and a run log from both ends. Add `--log ping.txt --runlog ping.jsonl` to the command. The run log is one line for every burst, and is what we analyse.
 - **Recordings**, if you can spare the space: `--record rx.wav` writes what the modem heard, 48 kHz mono, about 6 MB a minute.
 - **The version line** that starts the journal and each `pdn-ofdm` run.
 
 ## Known limits
 
-- Point to point. It talks only to other stations running this mode, and works best between two.
-- The station runs alone on its radio: no other modems, ARDOP or paging on the same sound card.
+- Point to point: it works best between two stations.
 - A frame for everyone (a UI frame with no digipeater) goes at the slowest rate, so beacons and UI traffic are slow. Connected traffic to one station gets the fast rates.
 - This is a trial. Rates, timings and journal wording may change between releases.
 
