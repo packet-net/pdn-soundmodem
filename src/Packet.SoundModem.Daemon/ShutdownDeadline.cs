@@ -13,7 +13,8 @@ namespace Packet.SoundModem.Daemon;
 /// something outside this process; the cause found then is fixed where it was, and this is what
 /// makes the next one cost 20 seconds rather than a slot.</para>
 /// <para><b>What it does.</b> <see cref="Begin"/> starts the clock, from whichever door stopping
-/// came through: a lost radio, a station fault, an applied configuration change, Ctrl-C or SIGTERM.
+/// came through: a lost radio, a station fault, an applied configuration change, Ctrl-C, SIGTERM,
+/// SIGHUP or SIGQUIT.
 /// <see cref="Dispose"/> stops it, and is the last thing the orderly shutdown does. If the clock
 /// runs out first, one journal line names what had not closed and the process exits with code 1,
 /// which the shipped unit's <c>Restart=on-failure</c> restarts. A fixed value, no setting: there
@@ -65,7 +66,7 @@ internal sealed class ShutdownDeadline : IDisposable
     internal static readonly TimeSpan LastUnkeyWait = TimeSpan.FromSeconds(1);
 
     /// <summary>
-    /// Releases the station's PTT, called once just before a forced exit. The transmitter unkeys
+    /// Releases the station's PTT, called just before a forced exit, on a hang-up and as the process ends. The transmitter unkeys
     /// itself on the way down; this is for the case where it never got that far. A process that
     /// ends keyed leaves a CM108 pin or a rigctld transmitting until something opens it again,
     /// which after <c>systemctl stop</c> is never. Run on a thread of its own and waited for at
@@ -96,6 +97,28 @@ internal sealed class ShutdownDeadline : IDisposable
             _stopping = true;
             _clock = _time.CreateTimer(_ => Expire(), null, _limit, Timeout.InfiniteTimeSpan);
         }
+    }
+
+    /// <summary>Releases the PTT now through <see cref="LastUnkey"/>, waiting at most
+    /// <see cref="LastUnkeyWait"/>. Nothing happens before there is a PTT to release.</summary>
+    public void ReleasePtt() => TryLastUnkey();
+
+    /// <summary>A forced exit the host decides on itself (a stalled receive loop, which the orderly
+    /// shutdown cannot get past): release the PTT, then exit.</summary>
+    public void ExitNow(int code)
+    {
+        ReleasePtt();
+        _exit(code);
+    }
+
+    /// <summary>SIGHUP or SIGQUIT: release the PTT at once, start the clock, then
+    /// <paramref name="stop"/> the station in order.</summary>
+    public void HangUp(Action stop)
+    {
+        ArgumentNullException.ThrowIfNull(stop);
+        ReleasePtt();
+        Begin();
+        stop();
     }
 
     /// <summary>Registers a part the shutdown closes by disposing it, and hands back the thing to

@@ -204,4 +204,69 @@ public class ShutdownDeadlineTests
         harness.Journal.Should().OnlyContain(l => l.All(c => c < 0x80));
         ShutdownDeadline.Refusal.All(c => c < 0x80).Should().BeTrue();
     }
+
+    private sealed class OrderPtt(List<string> order) : M0LTE.Radio.Audio.IPttControl
+    {
+        public void Key() => order.Add("key");
+
+        public void Unkey() => order.Add("unkey");
+    }
+
+    [Fact]
+    public void A_Stalled_Receive_Loop_Releases_The_Ptt_Before_The_Exit()
+    {
+        var order = new List<string>();
+        var ptt = new ReleasablePtt(new OrderPtt(order));
+        using var deadline = new ShutdownDeadline(_ => { }, code => order.Add($"exit {code}"), new FakeTimeProvider())
+        {
+            LastUnkey = ptt.Release,
+        };
+        ptt.Key();
+
+        deadline.ExitNow(1);
+
+        order.Should().Equal("key", "unkey", "exit 1");
+        ptt.Released.Should().BeTrue("nothing may key the radio on the way out");
+    }
+
+    [Fact]
+    public void A_Hang_Up_Releases_The_Ptt_Before_The_Station_Stops()
+    {
+        var order = new List<string>();
+        var ptt = new ReleasablePtt(new OrderPtt(order));
+        using var deadline = new ShutdownDeadline(_ => { }, _ => { }, new FakeTimeProvider())
+        {
+            LastUnkey = ptt.Release,
+        };
+        ptt.Key();
+
+        deadline.HangUp(() => order.Add("stop"));
+
+        order.Should().Equal("key", "unkey", "stop");
+        deadline.IsStopping.Should().BeTrue();
+    }
+
+    /// <summary>The daemon's top-level program cannot be run here, so its wiring is read.</summary>
+    [Theory]
+    [InlineData("shutdown.ExitNow(1);")]
+    [InlineData("PosixSignal.SIGHUP, HangUp)")]
+    [InlineData("PosixSignal.SIGQUIT, HangUp)")]
+    [InlineData("shutdown.HangUp(cancellation.Cancel);")]
+    [InlineData("ProcessExit += (_, _) => shutdown.ReleasePtt();")]
+    [InlineData("UnhandledException += (_, _) => shutdown.ReleasePtt();")]
+    public void The_Daemon_Is_Wired_To_Release_The_Ptt(string wiring)
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "pdn-soundmodem.slnx")))
+        {
+            root = root.Parent;
+        }
+
+        root.Should().NotBeNull();
+        string program = File.ReadAllText(
+            Path.Combine(root!.FullName, "src", "Packet.SoundModem.Daemon", "Program.cs"));
+
+        program.Should().Contain(wiring);
+        program.Should().NotContain("Environment.Exit(1)", "every forced exit releases the PTT first");
+    }
 }
