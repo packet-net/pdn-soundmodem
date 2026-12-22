@@ -44,13 +44,13 @@ sudo apt install --only-upgrade pdn-ofdm
 
 ### Permissions
 
-The user that runs `pdn-ofdm` needs the `audio` group for the sound card and a CM108 or AIOC PTT, and the `dialout` group for a serial PTT. `id` lists the groups you are in; on Raspberry Pi OS and Debian the first user is usually in `audio` already. To add them:
+The user that runs `pdn-ofdm` needs the `audio` group for the sound card and a CM108 or AIOC PTT, and the `dialout` group for a serial PTT. `id` shows the groups you are in. To add them:
 
 ```sh
 sudo usermod -aG audio,dialout $USER
 ```
 
-Then log out and in. The package installs a udev rule that gives the `audio` group the hidraw device of a C-Media CM108 family interface or an AIOC. Another make of interface needs a rule of its own.
+Then log out and in. The package installs a udev rule that gives the `audio` group the hidraw device of a C-Media CM108 family interface or an AIOC. Another make of interface needs [a rule of its own](https://github.com/packet-net/pdn-soundmodem/blob/main/docs/02-first-station.md#choose-the-ptt-line).
 
 ## Commands
 

@@ -205,6 +205,7 @@ Architecture: $ARCH
 Maintainer: Tom Fanning M0LTE <tom@m0lte.uk>
 Installed-Size: $INSTALLED_SIZE
 Depends: libc6 (>= $GLIBC_MIN), libgcc-s1, libstdc++6 (>= $STDCXX_MIN), libasound2t64 | libasound2, libsqlite3-0 (>= $SQLITE_MIN)
+Recommends: alsa-utils
 Section: hamradio
 Priority: optional
 Homepage: https://github.com/packet-net/pdn-soundmodem
@@ -234,6 +235,7 @@ if [ "$1" = configure ]; then
 fi
 EOF
 chmod 0755 "$STAGE/root/DEBIAN/postinst"
+sh -n "$STAGE/root/DEBIAN/postinst"
 
 mkdir -p "$OUTDIR"
 DEB="$OUTDIR/pdn-ofdm_${VERSION}_${ARCH}.deb"
