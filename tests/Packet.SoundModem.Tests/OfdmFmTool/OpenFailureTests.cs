@@ -26,7 +26,7 @@ public class OpenFailureTests
     /// <summary>A path that exists stands for a node the user may not open.</summary>
     [Theory]
     [InlineData("cm108", HidrawRemedy)]
-    [InlineData("serial", "Run: sudo usermod -aG dialout $USER, then log in again")]
+    [InlineData("serial", "Run: sudo usermod -aG dialout $USER, then log in again; if already in dialout, stop what is using it, such as: sudo systemctl stop pdn-soundmodem")]
     public void A_Ptt_Node_That_Is_There_Says_Which_Group(string type, string remedy)
     {
         string node = Path.GetTempFileName();

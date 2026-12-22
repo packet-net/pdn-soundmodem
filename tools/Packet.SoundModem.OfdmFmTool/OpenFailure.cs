@@ -53,7 +53,7 @@ internal static class OpenFailure
         if (first.StartsWith("cannot open the serial PTT", StringComparison.Ordinal))
         {
             return File.Exists(Device(first))
-                ? "Run: sudo usermod -aG dialout $USER, then log in again"
+                ? "Run: sudo usermod -aG dialout $USER, then log in again; if already in dialout, stop what is using it, such as: sudo systemctl stop pdn-soundmodem"
                 : "List the ports: ls -l /dev/serial/by-id/ /dev/ttyUSB* /dev/ttyACM*";
         }
 
