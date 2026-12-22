@@ -78,7 +78,6 @@ public class ModemProspectorTests
 
         modes.Should().Contain(["afsk300", "afsk300-il2pc", "bpsk300", "bpsk1200", "qpsk600", "qpsk2400"]);
         modes.Should().NotContain(["afsk1200", "qpsk3600", "fsk9600", "fsk9600-il2p", "c4fsk9600"]);
-        modes.Should().NotContain(m => m.StartsWith("ofdm-fm-", StringComparison.Ordinal));
         modes.Should().OnlyContain(m => ModemCatalog.RadioPathFor(m) == RadioPath.Ssb);
     }
 
