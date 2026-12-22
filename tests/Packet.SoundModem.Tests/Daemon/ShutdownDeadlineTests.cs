@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Time.Testing;
+using Packet.SoundModem.Channel;
 using Packet.SoundModem.Daemon;
 
 namespace Packet.SoundModem.Tests.Daemon;
@@ -203,5 +204,145 @@ public class ShutdownDeadlineTests
 
         harness.Journal.Should().OnlyContain(l => l.All(c => c < 0x80));
         ShutdownDeadline.Refusal.All(c => c < 0x80).Should().BeTrue();
+    }
+
+    private sealed class OrderPtt(List<string> order) : M0LTE.Radio.Audio.IPttControl
+    {
+        public void Key() => order.Add("key");
+
+        public void Unkey() => order.Add("unkey");
+    }
+
+    /// <summary>A deadline wired to a PTT as the daemon wires it, and what reached both.</summary>
+    private static (ShutdownDeadline Deadline, ReleasablePtt Ptt, List<string> Order, FakeTimeProvider Time) Wired()
+    {
+        var order = new List<string>();
+        var time = new FakeTimeProvider();
+        var ptt = new ReleasablePtt(new OrderPtt(order));
+        var deadline = new ShutdownDeadline(_ => { }, code => order.Add($"exit {code}"), time);
+        deadline.Guard(ptt);
+        return (deadline, ptt, order, time);
+    }
+
+    [Fact]
+    public void The_First_Station_Fault_Releases_The_Ptt_Before_Stopping()
+    {
+        (ShutdownDeadline deadline, ReleasablePtt ptt, List<string> order, _) = Wired();
+        using var disposing = deadline;
+        ptt.Key();
+
+        deadline.StationFaulted(stalled: false, () => order.Add("stop"));
+
+        order.Should().Equal("key", "unkey", "stop");
+    }
+
+    [Fact]
+    public void A_Stalled_Fault_Releases_The_Ptt_Before_The_Exit()
+    {
+        (ShutdownDeadline deadline, ReleasablePtt ptt, List<string> order, _) = Wired();
+        using var disposing = deadline;
+        ptt.Key();
+
+        deadline.StationFaulted(stalled: true, () => order.Add("stop"));
+
+        order.Should().Equal("key", "unkey", "exit 1");
+    }
+
+    [Fact]
+    public void The_Last_Unkey_Is_Sent_Once_However_Many_Ask()
+    {
+        (ShutdownDeadline deadline, ReleasablePtt ptt, List<string> order, _) = Wired();
+        using var disposing = deadline;
+        ptt.Key();
+
+        deadline.StationFaulted(stalled: false, () => { });
+        deadline.StationFaulted(stalled: true, () => { });
+        deadline.ReleasePtt();    // what ProcessExit does on the way out
+
+        order.Should().Equal("key", "unkey", "exit 1");
+    }
+
+    [Fact]
+    public void A_Hang_Up_Releases_The_Ptt_Before_The_Station_Stops()
+    {
+        (ShutdownDeadline deadline, ReleasablePtt ptt, List<string> order, _) = Wired();
+        using var disposing = deadline;
+        ptt.Key();
+
+        deadline.HangUp(() => order.Add("stop"));
+
+        order.Should().Equal("key", "unkey", "stop");
+        deadline.IsStopping.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_Keyup_Still_Going_After_The_Grace_Is_Released()
+    {
+        (ShutdownDeadline deadline, ReleasablePtt ptt, List<string> order, FakeTimeProvider time) = Wired();
+        using var disposing = deadline;
+        ptt.Key();
+
+        deadline.Begin();
+        time.Advance(ShutdownDeadline.KeyupGrace - TimeSpan.FromMilliseconds(1));
+        order.Should().Equal("key");
+
+        time.Advance(TimeSpan.FromMilliseconds(1));
+
+        order.Should().Equal("key", "unkey");
+        ptt.Released.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_Keyup_That_Ends_At_The_Clean_Stop_Is_Not_Cut()
+    {
+        (ShutdownDeadline deadline, ReleasablePtt ptt, List<string> order, FakeTimeProvider time) = Wired();
+        using var disposing = deadline;
+        ptt.Key();
+
+        deadline.Begin();
+        time.Advance(TimeSpan.FromSeconds(SoundModemChannel.StopLatencySeconds));
+        order.Should().Equal("key");
+        ptt.Unkey();
+        time.Advance(ShutdownDeadline.KeyupGrace);
+
+        order.Should().Equal("key", "unkey");
+        ptt.Released.Should().BeFalse("there was nothing left to release");
+    }
+
+    /// <summary>A PTT whose first unkey fails, as a hidraw write does with EIO.</summary>
+    private sealed class FailsFirstUnkey : M0LTE.Radio.Audio.IPttControl
+    {
+        private int _unkeys;
+
+        public bool Keyed { get; private set; }
+
+        public void Key() => Keyed = true;
+
+        public void Unkey()
+        {
+            if (_unkeys++ == 0)
+            {
+                throw new IOException("EIO");
+            }
+
+            Keyed = false;
+        }
+    }
+
+    [Fact]
+    public void A_Release_That_Failed_Is_Tried_Again_At_The_Exit()
+    {
+        var radio = new FailsFirstUnkey();
+        var ptt = new ReleasablePtt(radio);
+        bool? keyedAtExit = null;
+        using var deadline = new ShutdownDeadline(_ => { }, _ => keyedAtExit = radio.Keyed, new FakeTimeProvider());
+        deadline.Guard(ptt);
+        ptt.Key();
+
+        deadline.StationFaulted(stalled: false, () => { });
+        radio.Keyed.Should().BeTrue("the first unkey threw");
+        deadline.StationFaulted(stalled: true, () => { });
+
+        keyedAtExit.Should().BeFalse();
     }
 }

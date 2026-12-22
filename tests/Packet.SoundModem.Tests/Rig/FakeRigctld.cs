@@ -46,6 +46,9 @@ internal sealed class FakeRigctld : IAsyncDisposable
 
     internal bool Ptt { get; set; }
 
+    /// <summary>Raised for each command as it arrives, after it is recorded.</summary>
+    internal event Action<string>? Received;
+
     /// <summary>False: accept, then close at once.</summary>
     internal bool Accepting { get; set; } = true;
 
@@ -194,6 +197,7 @@ internal sealed class FakeRigctld : IAsyncDisposable
                     }
                 }
 
+                Received?.Invoke(command);
                 if (IgnoresChkVfo && command == "\\chk_vfo")
                 {
                     continue;

@@ -3615,7 +3615,7 @@ public sealed class SoundModemChannel
     /// station that is stopping checks between these, so it is roughly how long a stop can take
     /// to unkey in the middle of a long burst (issue #790).
     /// </summary>
-    private const int StopLatencySeconds = 5;
+    internal const int StopLatencySeconds = 5;
 
     /// <summary>
     /// Writes one item's audio, in blocks it can be asked to stop between rather than as a single

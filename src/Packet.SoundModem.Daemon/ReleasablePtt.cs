@@ -22,9 +22,13 @@ internal sealed class ReleasablePtt(IPttControl inner) : IPttControl
 
     private readonly Lock _gate = new();
     private volatile bool _released;
+    private volatile bool _keyed;
 
     /// <summary>Whether <see cref="Release"/> has been called.</summary>
     internal bool Released => _released;
+
+    /// <summary>Whether a keyup has been asked for and not yet undone.</summary>
+    internal bool Keyed => _keyed;
 
     /// <inheritdoc />
     public void Key()
@@ -36,6 +40,7 @@ internal sealed class ReleasablePtt(IPttControl inner) : IPttControl
                 throw new InvalidOperationException(Refusal);
             }
 
+            _keyed = true;
             inner.Key();
         }
     }
@@ -46,6 +51,7 @@ internal sealed class ReleasablePtt(IPttControl inner) : IPttControl
         lock (_gate)
         {
             inner.Unkey();
+            _keyed = false;
         }
     }
 
@@ -56,6 +62,7 @@ internal sealed class ReleasablePtt(IPttControl inner) : IPttControl
         lock (_gate)
         {
             inner.Unkey();
+            _keyed = false;
         }
     }
 }
