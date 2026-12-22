@@ -195,9 +195,11 @@ internal static class Runner
         string[] openLines = said.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (opened.ExitCode is int refused)
         {
-            log.Write(openLines.Length > 1 && openLines[0].StartsWith("cannot open", StringComparison.Ordinal)
-                ? $"{openLines[0]}: {openLines[1]}"
-                : openLines.FirstOrDefault() ?? "cannot open the device");
+            foreach (string line in OpenFailure.Lines(openLines))
+            {
+                log.Write(line);
+            }
+
             return refused;
         }
 

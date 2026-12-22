@@ -309,6 +309,8 @@ jobs:
             grep -q 'usr/lib/pdn-ofdm/BUILD\.txt$' <<<"$listing"
             grep -q 'usr/share/doc/pdn-ofdm/README\.md$' <<<"$listing"
             grep -q 'usr/share/doc/pdn-ofdm/copyright$' <<<"$listing"
+            # CM108 and AIOC PTT for a user in the audio group without a hand-written udev rule.
+            grep -q 'usr/lib/udev/rules.d/70-pdn-ofdm\.rules$' <<<"$listing"
             # A tool, not a daemon: no unit, no config, no user.
             if grep -q 'usr/lib/systemd/system/pdn-ofdm' <<<"$listing"; then
               echo "::error::pdn-ofdm ships a systemd unit; it is meant to be run by hand"

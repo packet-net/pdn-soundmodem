@@ -42,6 +42,16 @@ sudo apt install --only-upgrade pdn-ofdm
 
 `pdn-ofdm --version` prints the tool version and the modem library it was built with, and so does the first line of every run. `/usr/lib/pdn-ofdm/BUILD.txt` names the source commit and the library version as well.
 
+### Permissions
+
+The user that runs `pdn-ofdm` needs the `audio` group for the sound card and a CM108 or AIOC PTT, and the `dialout` group for a serial PTT. `id` shows the groups you are in. To add them:
+
+```sh
+sudo usermod -aG audio,dialout $USER
+```
+
+Then log out and in. The package installs a udev rule that gives the `audio` group the hidraw device of a C-Media CM108 family interface or an AIOC. Another make of interface needs [a rule of its own](https://github.com/packet-net/pdn-soundmodem/blob/main/docs/02-first-station.md#choose-the-ptt-line).
+
 ## Commands
 
 - `listen` prints the modem's trace and every datagram received. With `--ptt` it answers pings. Without it the station is receive-only and cannot key.
@@ -87,7 +97,7 @@ The first ping includes both stations identifying; the rest take what the radio 
 
 Every run also says how busy the channel was: a line at each whole minute the station has run, and one at the end for the whole run. Each splits the time into busy, this station's own transmissions, other stations' bursts that were read, and the rest (a signal that could not be read).
 
-Every 10 s in `listen`, `ping` and `traffic`, and in any other long run, there is one status line per known neighbour: what the station has learned of it, with the out and back rates in kbit/s and format numbers, the latest signal quality in dB, the key-up lead in ms (the neighbour's median measured lead), any hold the station reported on the rate (read from the Detail trace, so shown only with `--detail` or `--runlog`), and how many of its bursts were decoded and failed in the last 10 s. There is no option for the interval. A neighbour nothing has been heard from gets no line.
+Every 10 s in `listen`, `ping` and `traffic` (not `call` or `answer`) there is one status line per known neighbour: what the station has learned of it, with the out and back rates in kbit/s and format numbers, the latest signal quality in dB, the key-up lead in ms (the neighbour's median measured lead), any hold the station reported on the rate (read from the Detail trace, so shown only with `--detail` or `--runlog`), and how many of its bursts were decoded and failed in the last 10 s. There is no option for the interval. A neighbour nothing has been heard from gets no line.
 
 At exit it gives each sender's key-up leads, as its receiver saw them: the carrier's edge to the burst's first training symbol, with the middle and the range. A lead the station could not time (the carrier was already up when it started listening, or the edge was another station's) is counted as not measured. `--carrier` or an open receiver gives the edge; without either every burst is not measured.
 

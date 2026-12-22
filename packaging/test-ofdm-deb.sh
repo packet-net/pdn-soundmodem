@@ -56,6 +56,7 @@ check "native shim shipped"             "[ -f /usr/lib/pdn-ofdm/libSystem.IO.Por
 check "sqlite is a link to the distro's" "[ -L /usr/lib/pdn-ofdm/libe_sqlite3.so ]"
 check "sqlite link resolves"             "[ -e /usr/lib/pdn-ofdm/libe_sqlite3.so ]"
 check "BUILD.txt names the library"      "grep -q '^M0LTE.OfdmFm [0-9]' /usr/lib/pdn-ofdm/BUILD.txt"
+check "udev rule shipped"               "grep -q 0d8c /usr/lib/udev/rules.d/70-pdn-ofdm.rules"
 check "copyright is shipped"              "[ -f /usr/share/doc/pdn-ofdm/copyright ]"
 check "description names the library"    "dpkg-query -W -f='\${Description}' pdn-ofdm | grep -q 'M0LTE.OfdmFm [0-9]'"
 # No service, no config and no user: this package is a tool, not a daemon.

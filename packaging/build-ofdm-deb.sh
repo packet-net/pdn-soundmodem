@@ -6,8 +6,8 @@
 # Produces <outdir>/pdn-ofdm_<version>_<arch>.deb containing a self-contained
 # single-file build (no .NET runtime dependency on the target) of the bench and
 # field tool, installed under /usr/lib/pdn-ofdm with /usr/bin/pdn-ofdm a symlink
-# into it. There is no service, no config file and no system user: the tool is
-# run by hand.
+# into it, and a udev rule for CM108 and AIOC PTT. There is no service, no config
+# file and no system user: the tool is run by hand.
 #
 # The binary and the package description both name the M0LTE.OfdmFm version it
 # was built with, and /usr/lib/pdn-ofdm/BUILD.txt adds the source commit and
@@ -39,6 +39,7 @@ trap 'rm -rf "$STAGE"' EXIT
 
 PKGDIR=/usr/lib/pdn-ofdm
 DOCDIR=/usr/share/doc/pdn-ofdm
+UDEVDIR=/usr/lib/udev/rules.d
 
 LIBRARY_VERSION="$(grep 'Include="M0LTE.OfdmFm"' "$ROOT/Directory.Packages.props" \
   | grep -o 'Version="[^"]*"' | head -1 | cut -d'"' -f2)"
@@ -64,6 +65,7 @@ dotnet publish "$ROOT/tools/Packet.SoundModem.OfdmFmTool/Packet.SoundModem.OfdmF
 mkdir -p "$STAGE/root$PKGDIR" \
          "$STAGE/root/usr/bin" \
          "$STAGE/root$DOCDIR" \
+         "$STAGE/root$UDEVDIR" \
          "$STAGE/root/DEBIAN"
 
 install -m 0755 "$STAGE/publish/pdn-ofdm" "$STAGE/root$PKGDIR/pdn-ofdm"
@@ -84,6 +86,9 @@ if [ -e "$STAGE/root$PKGDIR/libe_sqlite3.so" ]; then
   ln -s "../$TRIPLET/libsqlite3.so.0" "$STAGE/root$PKGDIR/libe_sqlite3.so"
 fi
 
+# CM108 and AIOC hidraw nodes to the audio group, so a user in it can key the radio: the same
+# rule as pdn-soundmodem's, under a name of its own because dpkg refuses two packages one path.
+install -m 0644 "$HERE/70-pdn-soundmodem.rules" "$STAGE/root$UDEVDIR/70-pdn-ofdm.rules"
 install -m 0644 "$HERE/copyright" "$STAGE/root$DOCDIR/copyright"
 install -m 0644 "$ROOT/tools/Packet.SoundModem.OfdmFmTool/README.md" "$STAGE/root$DOCDIR/README.md"
 
@@ -200,6 +205,7 @@ Architecture: $ARCH
 Maintainer: Tom Fanning M0LTE <tom@m0lte.uk>
 Installed-Size: $INSTALLED_SIZE
 Depends: libc6 (>= $GLIBC_MIN), libgcc-s1, libstdc++6 (>= $STDCXX_MIN), libasound2t64 | libasound2, libsqlite3-0 (>= $SQLITE_MIN)
+Recommends: alsa-utils
 Section: hamradio
 Priority: optional
 Homepage: https://github.com/packet-net/pdn-soundmodem
@@ -215,6 +221,21 @@ Description: Adaptive OFDM-FM packet-radio tool for bench and field work
  Self-contained: it carries its own .NET runtime. The package installs no
  service, no config file and no system user; run it by hand.
 EOF
+
+cat > "$STAGE/root/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    # Apply the hidraw rule to interfaces already plugged in. Skipped where udev is not running
+    # (a container, a chroot).
+    if [ -d /run/udev ] && command -v udevadm >/dev/null; then
+        udevadm control --reload-rules >/dev/null 2>&1 || true
+        udevadm trigger --subsystem-match=hidraw --action=change >/dev/null 2>&1 || true
+    fi
+fi
+EOF
+chmod 0755 "$STAGE/root/DEBIAN/postinst"
+sh -n "$STAGE/root/DEBIAN/postinst"
 
 mkdir -p "$OUTDIR"
 DEB="$OUTDIR/pdn-ofdm_${VERSION}_${ARCH}.deb"
