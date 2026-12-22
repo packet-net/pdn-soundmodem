@@ -157,6 +157,8 @@ ARDOP and POCSAG take `frequency` or `rfFrequency` like a modem, and both share 
 
 The adaptive OFDM-FM station is not a catalogue mode either: it is a whole station with its own channel access, and it runs alone on its radio. Give it no callsign: the callsign comes from a host, and until one gives it the station listens and never transmits. Its one setting is [`occupiedBandwidthKhz`](reference/config.md#modems). It will not key for longer than 30 seconds in one burst: a burst that would exceed that is refused back to the station, which offers it again by its own rules.
 
+To set one up and trial it with your KISS software, see [17-trial-ofdm-fm.md](17-trial-ofdm-fm.md).
+
 [06-connect-your-software.md](06-connect-your-software.md) sets up ARDOP and POCSAG, and [reference/ports-and-endpoints.md](reference/ports-and-endpoints.md) has their protocols.
 
 ## Related
@@ -165,4 +167,5 @@ The adaptive OFDM-FM station is not a catalogue mode either: it is a whole stati
 - [08-hf.md](08-hf.md) places several modes in one HF passband.
 - [06-connect-your-software.md](06-connect-your-software.md) attaches your node or APRS software to a sub-channel.
 - [reference/config.md](reference/config.md#modems) lists every key of a `modems` entry.
+- [17-trial-ofdm-fm.md](17-trial-ofdm-fm.md) sets up two OFDM-FM stations for a trial.
 - [dev/mode-validation.md](dev/mode-validation.md) records how each mode was proven.
