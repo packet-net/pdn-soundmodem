@@ -32,6 +32,7 @@ The two hardware pages are what to build to wire a CM108 interface to a radio: [
 - Set my receive level: [04-levels.md](04-levels.md#set-the-rx-gain).
 - Set my TX level: [04-levels.md](04-levels.md#send-a-transmit-test).
 - Choose a mode: [05-modes.md](05-modes.md#which-family-you-want).
+- Try the adaptive OFDM-FM modem on an FM radio: the [OFDM-FM guide](https://m0lte.github.io/M0LTE.OfdmFm/).
 - Set TXDELAY and the channel timing: [06-connect-your-software.md](06-connect-your-software.md#channel-access-is-your-softwares-to-set).
 - Connect LinBPQ: [06-connect-your-software.md](06-connect-your-software.md#linbpq).
 - Connect APRS software: [06-connect-your-software.md](06-connect-your-software.md#aprs-software).

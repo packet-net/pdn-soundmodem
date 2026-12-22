@@ -75,6 +75,8 @@ Codec2 OFDM burst waveforms for HF SSB. The payload is the same IL2P+CRC bit str
 
 ## OFDM-FM modes
 
+These eight are the older, fixed OFDM-FM modes. The adaptive modem, `"mode": "ofdm-fm"`, is a different modem and cannot talk to them: it is under [ARDOP, POCSAG and OFDM-FM](#ardop-pocsag-and-ofdm-fm) below, and it has its own guide at [https://m0lte.github.io/M0LTE.OfdmFm/](https://m0lte.github.io/M0LTE.OfdmFm/). If you are joining the OFDM-FM trial, that is the one you want.
+
 OFDM across the audio path of an ordinary FM transceiver, so the radio emits standard FM and regulatory compliance rides on that. Real-FFT symbols with a cyclic prefix, a self-correlating sync symbol, a channel estimate from a known preamble, pilot-tracked residual phase, Gray-coded constellations, a convolutional code with soft Viterbi decoding, and a burst whose header announces its own constellation, coding and length, so one station's rate is its own setting and the other end follows it burst by burst.
 
 The payload is **one AX.25 frame, opaque**, with no IL2P: the burst already supplies sync, a length, a CRC and forward error correction. These modes run at 48 kHz and occupy the audio band from just above DC, so they take no centre frequency.
@@ -155,7 +157,7 @@ None of these is a catalogue mode, so none appears in the tables above and none 
 
 ARDOP and POCSAG take `frequency` or `rfFrequency` like a modem, and both share the channel, the carrier sense and the PTT line with the packet modems. The OFDM-FM station refuses both: it occupies the audio band from DC upwards and runs alone on its radio. The journal names the paging service `pocsag1200` (or 512 or 2400, by baud), which is a label and not a mode you write.
 
-The adaptive OFDM-FM station is not a catalogue mode either: it is a whole station with its own channel access, and it runs alone on its radio. Give it no callsign: the callsign comes from a host, and until one gives it the station listens and never transmits. Its one setting is [`occupiedBandwidthKhz`](reference/config.md#modems). It will not key for longer than 30 seconds in one burst: a burst that would exceed that is refused back to the station, which offers it again by its own rules.
+The adaptive OFDM-FM station has its own guide, from wiring the radio to a first contact: [https://m0lte.github.io/M0LTE.OfdmFm/](https://m0lte.github.io/M0LTE.OfdmFm/). It needs your radio's squelch open. It is not a catalogue mode either: it is a whole station with its own channel access, and it runs alone on its radio. Give it no callsign: the callsign comes from a host, and until one gives it the station listens and never transmits. Its one setting is [`occupiedBandwidthKhz`](reference/config.md#modems). It will not key for longer than 30 seconds in one burst: a burst that would exceed that is refused back to the station, which offers it again by its own rules.
 
 To set one up and trial it with your KISS software, see [17-trial-ofdm-fm.md](17-trial-ofdm-fm.md).
 
