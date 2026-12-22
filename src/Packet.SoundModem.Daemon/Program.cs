@@ -1903,9 +1903,10 @@ Console.CancelKeyPress += (_, e) =>
     cancellation.Cancel();
 };
 
-// A terminal or ssh session that has gone (SIGHUP, and SIGQUIT from the keyboard): without a
-// handler the process ends with nothing run, and a CM108's GPIO stays latched with the radio keyed.
-// The PTT is released at once, then the station stops in order. systemd does not send either.
+// A terminal or ssh session that has gone (SIGHUP): without a handler the process ends with
+// nothing run, and a CM108's GPIO stays latched with the radio keyed. The PTT is released at once,
+// then the station stops in order. systemd does not send it. SIGQUIT keeps its default action: an
+// immediate end with nothing run, for whoever asks for that.
 void HangUp(System.Runtime.InteropServices.PosixSignalContext context)
 {
     context.Cancel = true;
@@ -1914,8 +1915,6 @@ void HangUp(System.Runtime.InteropServices.PosixSignalContext context)
 
 using var sighup = System.Runtime.InteropServices.PosixSignalRegistration.Create(
     System.Runtime.InteropServices.PosixSignal.SIGHUP, HangUp);
-using var sigquit = System.Runtime.InteropServices.PosixSignalRegistration.Create(
-    System.Runtime.InteropServices.PosixSignal.SIGQUIT, HangUp);
 
 // systemctl stop sends SIGTERM, and until this existed only Ctrl-C ran the graceful path -
 // a stopped service skipped every disposal, which on a headless Flex leaks the created slice
@@ -2677,8 +2676,10 @@ if (flex is not null)
 // Behind one lock with the last unkey a forced exit makes (issue #790), so the two never
 // interleave inside the PTT, and nothing keys again once that unkey has been made.
 var stationPtt = new ReleasablePtt(rig is null ? ptt : rig.HoldTransmissions(channel, ptt));
-// The last unkey, for a forced exit, a hang-up, or the process ending any other way.
+// The last unkey: for a forced exit, a hang-up, a station fault, a key-up still going 2 s after
+// stopping began, process exit and an unhandled exception.
 shutdown.LastUnkey = stationPtt.Release;
+shutdown.StillKeyed = () => stationPtt.Keyed;
 AppDomain.CurrentDomain.ProcessExit += (_, _) => shutdown.ReleasePtt();
 AppDomain.CurrentDomain.UnhandledException += (_, _) => shutdown.ReleasePtt();
 Task transmitter = channel.RunTransmitterAsync(playback, stationPtt, cancellation.Token);
@@ -3197,18 +3198,14 @@ station.Faulted += fault =>
 {
     stationJournal.WriteError(fault.Reason);
 
-    if (fault.Stalled)
+    // The PTT is released on any fault: a stalled card is first reported 15 s before it is declared
+    // past saving. Stalled means the receive loop is wedged inside a blocked Read, so the orderly
+    // shutdown can never run and the process is ended; systemd restarts either way.
+    shutdown.StationFaulted(fault.Stalled, () =>
     {
-        // The receive loop is wedged inside a blocked Read (the ALSA stall family), so the
-        // orderly shutdown below can never run. Ending the process is the host's to do and
-        // never the station's; systemd restarts either way. The PTT is released first: the
-        // stall may have come mid-burst.
-        shutdown.ExitNow(1);
-    }
-
-    radioLost = true;
-    shutdown.Begin();
-    cancellation.Cancel();
+        radioLost = true;
+        cancellation.Cancel();
+    });
 };
 
 // Registered after everything the shutdown disposes (only the receive loop comes later), so a

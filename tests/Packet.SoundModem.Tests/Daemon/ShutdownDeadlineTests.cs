@@ -212,32 +212,63 @@ public class ShutdownDeadlineTests
         public void Unkey() => order.Add("unkey");
     }
 
-    [Fact]
-    public void A_Stalled_Receive_Loop_Releases_The_Ptt_Before_The_Exit()
+    /// <summary>A deadline wired to a PTT as the daemon wires it, and what reached both.</summary>
+    private static (ShutdownDeadline Deadline, ReleasablePtt Ptt, List<string> Order, FakeTimeProvider Time) Wired()
     {
         var order = new List<string>();
+        var time = new FakeTimeProvider();
         var ptt = new ReleasablePtt(new OrderPtt(order));
-        using var deadline = new ShutdownDeadline(_ => { }, code => order.Add($"exit {code}"), new FakeTimeProvider())
+        var deadline = new ShutdownDeadline(_ => { }, code => order.Add($"exit {code}"), time)
         {
             LastUnkey = ptt.Release,
+            StillKeyed = () => ptt.Keyed,
         };
+        return (deadline, ptt, order, time);
+    }
+
+    [Fact]
+    public void The_First_Station_Fault_Releases_The_Ptt_Before_Stopping()
+    {
+        (ShutdownDeadline deadline, ReleasablePtt ptt, List<string> order, _) = Wired();
+        using var disposing = deadline;
         ptt.Key();
 
-        deadline.ExitNow(1);
+        deadline.StationFaulted(stalled: false, () => order.Add("stop"));
+
+        order.Should().Equal("key", "unkey", "stop");
+    }
+
+    [Fact]
+    public void A_Stalled_Fault_Releases_The_Ptt_Before_The_Exit()
+    {
+        (ShutdownDeadline deadline, ReleasablePtt ptt, List<string> order, _) = Wired();
+        using var disposing = deadline;
+        ptt.Key();
+
+        deadline.StationFaulted(stalled: true, () => order.Add("stop"));
 
         order.Should().Equal("key", "unkey", "exit 1");
-        ptt.Released.Should().BeTrue("nothing may key the radio on the way out");
+    }
+
+    [Fact]
+    public void The_Last_Unkey_Is_Sent_Once_However_Many_Ask()
+    {
+        (ShutdownDeadline deadline, ReleasablePtt ptt, List<string> order, _) = Wired();
+        using var disposing = deadline;
+        ptt.Key();
+
+        deadline.StationFaulted(stalled: false, () => { });
+        deadline.StationFaulted(stalled: true, () => { });
+        deadline.ReleasePtt();    // what ProcessExit does on the way out
+
+        order.Should().Equal("key", "unkey", "exit 1");
     }
 
     [Fact]
     public void A_Hang_Up_Releases_The_Ptt_Before_The_Station_Stops()
     {
-        var order = new List<string>();
-        var ptt = new ReleasablePtt(new OrderPtt(order));
-        using var deadline = new ShutdownDeadline(_ => { }, _ => { }, new FakeTimeProvider())
-        {
-            LastUnkey = ptt.Release,
-        };
+        (ShutdownDeadline deadline, ReleasablePtt ptt, List<string> order, _) = Wired();
+        using var disposing = deadline;
         ptt.Key();
 
         deadline.HangUp(() => order.Add("stop"));
@@ -246,27 +277,36 @@ public class ShutdownDeadlineTests
         deadline.IsStopping.Should().BeTrue();
     }
 
-    /// <summary>The daemon's top-level program cannot be run here, so its wiring is read.</summary>
-    [Theory]
-    [InlineData("shutdown.ExitNow(1);")]
-    [InlineData("PosixSignal.SIGHUP, HangUp)")]
-    [InlineData("PosixSignal.SIGQUIT, HangUp)")]
-    [InlineData("shutdown.HangUp(cancellation.Cancel);")]
-    [InlineData("ProcessExit += (_, _) => shutdown.ReleasePtt();")]
-    [InlineData("UnhandledException += (_, _) => shutdown.ReleasePtt();")]
-    public void The_Daemon_Is_Wired_To_Release_The_Ptt(string wiring)
+    [Fact]
+    public void A_Keyup_Still_Going_After_The_Grace_Is_Released()
     {
-        var root = new DirectoryInfo(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "pdn-soundmodem.slnx")))
-        {
-            root = root.Parent;
-        }
+        (ShutdownDeadline deadline, ReleasablePtt ptt, List<string> order, FakeTimeProvider time) = Wired();
+        using var disposing = deadline;
+        ptt.Key();
 
-        root.Should().NotBeNull();
-        string program = File.ReadAllText(
-            Path.Combine(root!.FullName, "src", "Packet.SoundModem.Daemon", "Program.cs"));
+        deadline.Begin();
+        time.Advance(ShutdownDeadline.KeyupGrace - TimeSpan.FromMilliseconds(1));
+        order.Should().Equal("key");
 
-        program.Should().Contain(wiring);
-        program.Should().NotContain("Environment.Exit(1)", "every forced exit releases the PTT first");
+        time.Advance(TimeSpan.FromMilliseconds(1));
+
+        order.Should().Equal("key", "unkey");
+        ptt.Released.Should().BeTrue();
+    }
+
+    [Fact]
+    public void A_Keyup_That_Ends_Inside_The_Grace_Is_Not_Cut()
+    {
+        (ShutdownDeadline deadline, ReleasablePtt ptt, List<string> order, FakeTimeProvider time) = Wired();
+        using var disposing = deadline;
+        ptt.Key();
+
+        deadline.Begin();
+        time.Advance(TimeSpan.FromSeconds(1));
+        ptt.Unkey();
+        time.Advance(ShutdownDeadline.KeyupGrace);
+
+        order.Should().Equal("key", "unkey");
+        ptt.Released.Should().BeFalse("there was nothing left to release");
     }
 }

@@ -13,8 +13,8 @@ namespace Packet.SoundModem.Daemon;
 /// something outside this process; the cause found then is fixed where it was, and this is what
 /// makes the next one cost 20 seconds rather than a slot.</para>
 /// <para><b>What it does.</b> <see cref="Begin"/> starts the clock, from whichever door stopping
-/// came through: a lost radio, a station fault, an applied configuration change, Ctrl-C, SIGTERM,
-/// SIGHUP or SIGQUIT.
+/// came through: a lost radio, a station fault, an applied configuration change, Ctrl-C, SIGTERM
+/// or SIGHUP.
 /// <see cref="Dispose"/> stops it, and is the last thing the orderly shutdown does. If the clock
 /// runs out first, one journal line names what had not closed and the process exits with code 1,
 /// which the shipped unit's <c>Restart=on-failure</c> restarts. A fixed value, no setting: there
@@ -42,6 +42,9 @@ internal sealed class ShutdownDeadline : IDisposable
     private readonly Lock _gate = new();
     private readonly List<Part> _parts = [];
     private ITimer? _clock;
+    private ITimer? _keyupClock;
+    private Thread? _releasing;
+    private long _releaseStarted;
     private bool _finished;
     private volatile bool _stopping;
 
@@ -65,15 +68,23 @@ internal sealed class ShutdownDeadline : IDisposable
     /// anyway.</summary>
     internal static readonly TimeSpan LastUnkeyWait = TimeSpan.FromSeconds(1);
 
+    /// <summary>How long a key-up in progress has to end by itself once stopping begins, before the
+    /// PTT is released under it (an audio output that has blocked never ends it).</summary>
+    internal static readonly TimeSpan KeyupGrace = TimeSpan.FromSeconds(2);
+
     /// <summary>
-    /// Releases the station's PTT, called just before a forced exit, on a hang-up and as the process ends. The transmitter unkeys
-    /// itself on the way down; this is for the case where it never got that far. A process that
-    /// ends keyed leaves a CM108 pin or a rigctld transmitting until something opens it again,
-    /// which after <c>systemctl stop</c> is never. Run on a thread of its own and waited for at
-    /// most <see cref="LastUnkeyWait"/>, so an unkey that would block (a radio that is gone)
-    /// costs that second and no more. Null for a station that cannot key.
+    /// Releases the station's PTT for good. The transmitter unkeys itself on the way down; this is
+    /// for the case where it never got that far. A process that ends keyed leaves a CM108 pin or a
+    /// rigctld transmitting until something opens it again, which after <c>systemctl stop</c> is
+    /// never. Run once, on a thread of its own, however many callers ask; together they wait at
+    /// most <see cref="LastUnkeyWait"/> from when it started, so an unkey that would block (a radio
+    /// that is gone) costs that second and no more. Null for a station that cannot key.
     /// </summary>
     public Action? LastUnkey { get; set; }
+
+    /// <summary>Whether the transmitter has a key-up it has not finished; null is taken as
+    /// yes.</summary>
+    public Func<bool>? StillKeyed { get; set; }
 
     /// <summary>Whether stopping has begun. Work that would never be carried out is refused from
     /// then on.</summary>
@@ -96,23 +107,34 @@ internal sealed class ShutdownDeadline : IDisposable
 
             _stopping = true;
             _clock = _time.CreateTimer(_ => Expire(), null, _limit, Timeout.InfiniteTimeSpan);
+            _keyupClock = _time.CreateTimer(
+                _ => ReleaseIfStillKeyed(), null, KeyupGrace, Timeout.InfiniteTimeSpan);
         }
     }
 
-    /// <summary>Releases the PTT now through <see cref="LastUnkey"/>, waiting at most
-    /// <see cref="LastUnkeyWait"/>. Nothing happens before there is a PTT to release.</summary>
+    /// <summary>Releases the PTT now through <see cref="LastUnkey"/>. Nothing happens before there
+    /// is a PTT to release.</summary>
     public void ReleasePtt() => TryLastUnkey();
 
-    /// <summary>A forced exit the host decides on itself (a stalled receive loop, which the orderly
-    /// shutdown cannot get past): release the PTT, then exit.</summary>
-    public void ExitNow(int code)
+    /// <summary>A station fault: release the PTT, then either <paramref name="stop"/> the station in
+    /// order or, when <paramref name="stalled"/> (the orderly shutdown cannot get past a wedged
+    /// receive loop), exit with code 1.</summary>
+    public void StationFaulted(bool stalled, Action stop)
     {
+        ArgumentNullException.ThrowIfNull(stop);
+        Begin();
         ReleasePtt();
-        _exit(code);
+        if (stalled)
+        {
+            _exit(1);
+            return;
+        }
+
+        stop();
     }
 
-    /// <summary>SIGHUP or SIGQUIT: release the PTT at once, start the clock, then
-    /// <paramref name="stop"/> the station in order.</summary>
+    /// <summary>SIGHUP: release the PTT at once, start the clock, then <paramref name="stop"/> the
+    /// station in order.</summary>
     public void HangUp(Action stop)
     {
         ArgumentNullException.ThrowIfNull(stop);
@@ -171,14 +193,18 @@ internal sealed class ShutdownDeadline : IDisposable
     public void Dispose()
     {
         ITimer? clock;
+        ITimer? keyupClock;
         lock (_gate)
         {
             _finished = true;
             clock = _clock;
+            keyupClock = _keyupClock;
             _clock = null;
+            _keyupClock = null;
         }
 
         clock?.Dispose();
+        keyupClock?.Dispose();
     }
 
     /// <summary>The parts not yet closed, in the order the shutdown closes them (the reverse of
@@ -237,30 +263,62 @@ internal sealed class ShutdownDeadline : IDisposable
         _exit(1);
     }
 
-    private void TryLastUnkey()
+    private void ReleaseIfStillKeyed()
     {
-        if (LastUnkey is not { } unkey)
+        lock (_gate)
         {
-            return;
+            if (_finished)
+            {
+                return;
+            }
         }
 
-        var releasing = new Thread(() =>
+        if (StillKeyed?.Invoke() ?? true)
         {
-            try
-            {
-                unkey();
-            }
-            catch (Exception)
-            {
-                // Best effort: the exit goes ahead whatever the PTT says.
-            }
-        })
+            TryLastUnkey();
+        }
+    }
+
+    private void TryLastUnkey()
+    {
+        Thread releasing;
+        TimeSpan left;
+        lock (_gate)
         {
-            IsBackground = true,
-            Name = "shutdown-unkey",
-        };
-        releasing.Start();
-        releasing.Join(LastUnkeyWait);
+            if (_releasing is null)
+            {
+                if (LastUnkey is not { } unkey)
+                {
+                    return;
+                }
+
+                _releasing = new Thread(() =>
+                {
+                    try
+                    {
+                        unkey();
+                    }
+                    catch (Exception)
+                    {
+                        // Best effort: the exit goes ahead whatever the PTT says.
+                    }
+                })
+                {
+                    IsBackground = true,
+                    Name = "shutdown-unkey",
+                };
+                _releaseStarted = _time.GetTimestamp();
+                _releasing.Start();
+            }
+
+            releasing = _releasing;
+            left = LastUnkeyWait - _time.GetElapsedTime(_releaseStarted);
+        }
+
+        if (left > TimeSpan.Zero)
+        {
+            releasing.Join(left);
+        }
     }
 
     private sealed class Part(string name)
