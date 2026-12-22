@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Time.Testing;
+using Packet.SoundModem.Channel;
 using Packet.SoundModem.Daemon;
 
 namespace Packet.SoundModem.Tests.Daemon;
@@ -218,11 +219,8 @@ public class ShutdownDeadlineTests
         var order = new List<string>();
         var time = new FakeTimeProvider();
         var ptt = new ReleasablePtt(new OrderPtt(order));
-        var deadline = new ShutdownDeadline(_ => { }, code => order.Add($"exit {code}"), time)
-        {
-            LastUnkey = ptt.Release,
-            StillKeyed = () => ptt.Keyed,
-        };
+        var deadline = new ShutdownDeadline(_ => { }, code => order.Add($"exit {code}"), time);
+        deadline.Guard(ptt);
         return (deadline, ptt, order, time);
     }
 
@@ -295,18 +293,56 @@ public class ShutdownDeadlineTests
     }
 
     [Fact]
-    public void A_Keyup_That_Ends_Inside_The_Grace_Is_Not_Cut()
+    public void A_Keyup_That_Ends_At_The_Clean_Stop_Is_Not_Cut()
     {
         (ShutdownDeadline deadline, ReleasablePtt ptt, List<string> order, FakeTimeProvider time) = Wired();
         using var disposing = deadline;
         ptt.Key();
 
         deadline.Begin();
-        time.Advance(TimeSpan.FromSeconds(1));
+        time.Advance(TimeSpan.FromSeconds(SoundModemChannel.StopLatencySeconds));
+        order.Should().Equal("key");
         ptt.Unkey();
         time.Advance(ShutdownDeadline.KeyupGrace);
 
         order.Should().Equal("key", "unkey");
         ptt.Released.Should().BeFalse("there was nothing left to release");
+    }
+
+    /// <summary>A PTT whose first unkey fails, as a hidraw write does with EIO.</summary>
+    private sealed class FailsFirstUnkey : M0LTE.Radio.Audio.IPttControl
+    {
+        private int _unkeys;
+
+        public bool Keyed { get; private set; }
+
+        public void Key() => Keyed = true;
+
+        public void Unkey()
+        {
+            if (_unkeys++ == 0)
+            {
+                throw new IOException("EIO");
+            }
+
+            Keyed = false;
+        }
+    }
+
+    [Fact]
+    public void A_Release_That_Failed_Is_Tried_Again_At_The_Exit()
+    {
+        var radio = new FailsFirstUnkey();
+        var ptt = new ReleasablePtt(radio);
+        bool? keyedAtExit = null;
+        using var deadline = new ShutdownDeadline(_ => { }, _ => keyedAtExit = radio.Keyed, new FakeTimeProvider());
+        deadline.Guard(ptt);
+        ptt.Key();
+
+        deadline.StationFaulted(stalled: false, () => { });
+        radio.Keyed.Should().BeTrue("the first unkey threw");
+        deadline.StationFaulted(stalled: true, () => { });
+
+        keyedAtExit.Should().BeFalse();
     }
 }

@@ -2676,10 +2676,9 @@ if (flex is not null)
 // Behind one lock with the last unkey a forced exit makes (issue #790), so the two never
 // interleave inside the PTT, and nothing keys again once that unkey has been made.
 var stationPtt = new ReleasablePtt(rig is null ? ptt : rig.HoldTransmissions(channel, ptt));
-// The last unkey: for a forced exit, a hang-up, a station fault, a key-up still going 2 s after
-// stopping began, process exit and an unhandled exception.
-shutdown.LastUnkey = stationPtt.Release;
-shutdown.StillKeyed = () => stationPtt.Keyed;
+// The last unkey: for a forced exit, a hang-up, a station fault, a key-up still going some seconds
+// after stopping began, process exit and an unhandled exception.
+shutdown.Guard(stationPtt);
 AppDomain.CurrentDomain.ProcessExit += (_, _) => shutdown.ReleasePtt();
 AppDomain.CurrentDomain.UnhandledException += (_, _) => shutdown.ReleasePtt();
 Task transmitter = channel.RunTransmitterAsync(playback, stationPtt, cancellation.Token);

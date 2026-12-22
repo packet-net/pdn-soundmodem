@@ -1,3 +1,5 @@
+using Packet.SoundModem.Channel;
+
 namespace Packet.SoundModem.Daemon;
 
 /// <summary>
@@ -45,6 +47,7 @@ internal sealed class ShutdownDeadline : IDisposable
     private ITimer? _keyupClock;
     private Thread? _releasing;
     private long _releaseStarted;
+    private volatile bool _releaseFailed;
     private bool _finished;
     private volatile bool _stopping;
 
@@ -69,22 +72,37 @@ internal sealed class ShutdownDeadline : IDisposable
     internal static readonly TimeSpan LastUnkeyWait = TimeSpan.FromSeconds(1);
 
     /// <summary>How long a key-up in progress has to end by itself once stopping begins, before the
-    /// PTT is released under it (an audio output that has blocked never ends it).</summary>
-    internal static readonly TimeSpan KeyupGrace = TimeSpan.FromSeconds(2);
+    /// PTT is released under it (an audio output that has blocked never ends it). A stopping
+    /// transmitter still sends up to <see cref="SoundModemChannel.StopLatencySeconds"/> of audio
+    /// whole and fades a longer burst, and the frame is then reported sent, so the grace is that
+    /// plus 2 s for the drain and the unkey: a shorter one cuts frames that would have gone
+    /// out.</summary>
+    internal static readonly TimeSpan KeyupGrace =
+        TimeSpan.FromSeconds(SoundModemChannel.StopLatencySeconds + 2);
 
     /// <summary>
     /// Releases the station's PTT for good. The transmitter unkeys itself on the way down; this is
     /// for the case where it never got that far. A process that ends keyed leaves a CM108 pin or a
     /// rigctld transmitting until something opens it again, which after <c>systemctl stop</c> is
-    /// never. Run once, on a thread of its own, however many callers ask; together they wait at
+    /// never. Run on a thread of its own, once however many callers ask; together they wait at
     /// most <see cref="LastUnkeyWait"/> from when it started, so an unkey that would block (a radio
-    /// that is gone) costs that second and no more. Null for a station that cannot key.
+    /// that is gone) costs that second and no more. An attempt that threw is tried again by the
+    /// next caller. Null for a station that cannot key.
     /// </summary>
     public Action? LastUnkey { get; set; }
 
     /// <summary>Whether the transmitter has a key-up it has not finished; null is taken as
     /// yes.</summary>
     public Func<bool>? StillKeyed { get; set; }
+
+    /// <summary>Wires <see cref="LastUnkey"/> and <see cref="StillKeyed"/> to the station's
+    /// PTT.</summary>
+    internal void Guard(ReleasablePtt ptt)
+    {
+        ArgumentNullException.ThrowIfNull(ptt);
+        LastUnkey = ptt.Release;
+        StillKeyed = () => ptt.Keyed;
+    }
 
     /// <summary>Whether stopping has begun. Work that would never be carried out is refused from
     /// then on.</summary>
@@ -285,13 +303,14 @@ internal sealed class ShutdownDeadline : IDisposable
         TimeSpan left;
         lock (_gate)
         {
-            if (_releasing is null)
+            if (_releasing is null || _releaseFailed)
             {
                 if (LastUnkey is not { } unkey)
                 {
                     return;
                 }
 
+                _releaseFailed = false;
                 _releasing = new Thread(() =>
                 {
                     try
@@ -301,6 +320,7 @@ internal sealed class ShutdownDeadline : IDisposable
                     catch (Exception)
                     {
                         // Best effort: the exit goes ahead whatever the PTT says.
+                        _releaseFailed = true;
                     }
                 })
                 {

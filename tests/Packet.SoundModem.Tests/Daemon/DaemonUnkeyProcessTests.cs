@@ -19,13 +19,6 @@ public sealed class DaemonUnkeyProcessTests : IDisposable
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
-    private static int FreePort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
-    }
-
     /// <summary>A UI frame from N0CALL to TEST, in KISS.</summary>
     private static byte[] Frame() =>
     [
@@ -39,7 +32,7 @@ public sealed class DaemonUnkeyProcessTests : IDisposable
 
     [Theory]
     [InlineData("HUP")]
-    [InlineData("TERM")]
+    [InlineData("TERM")]    // released when the key-up grace runs out, not at once
     public async Task A_Signal_With_The_Audio_Output_Blocked_Releases_The_Ptt(string signal)
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "named pipes and signals");
@@ -59,7 +52,7 @@ public sealed class DaemonUnkeyProcessTests : IDisposable
             }
         };
 
-        int kiss = FreePort();
+        int kiss = FreePorts.Next();
         string output = Path.Combine(_dir, "out");
         string config = Path.Combine(_dir, "soundmodem.json");
         File.WriteAllText(config, $$"""

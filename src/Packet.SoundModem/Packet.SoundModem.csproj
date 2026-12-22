@@ -140,6 +140,8 @@
     <!-- The OFDM-FM bench instrument (tools/Packet.SoundModem.OfdmFmLab) renders bursts and reads
          recordings stage by stage. Bench instrument, not deployment surface. -->
     <InternalsVisibleTo Include="sm-ofdmlab" />
+    <!-- The daemon times its release of a stuck PTT from the channel's StopLatencySeconds. -->
+    <InternalsVisibleTo Include="pdn-soundmodem" />
   </ItemGroup>
 
 </Project>
