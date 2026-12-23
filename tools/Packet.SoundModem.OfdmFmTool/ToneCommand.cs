@@ -1,6 +1,8 @@
 using System.Globalization;
 using Packet.SoundModem.Audio;
+using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Channel;
+using Packet.SoundModem.Daemon;
 using Packet.SoundModem.Ident;
 using Packet.SoundModem.Modems.OfdmFmStation;
 
@@ -49,9 +51,13 @@ internal static class ToneCommand
     public const int MaxSeconds = 25;
 
     /// <returns>0 when the tone went on the air, whether it ran out or was stopped, and the PTT was released; otherwise 1.</returns>
-    public static async Task<int> RunAsync(ToolOptions options, SoundModemChannel channel, Transmitter transmitter, IdentificationNote? note, StampedLog log, TimeProvider time, CancellationToken stop)
+    /// <param name="carrier">The radio's carrier indication, or null for none.</param>
+    /// <param name="afterIdentification">A test's hook, run between the two keyups.</param>
+    public static async Task<int> RunAsync(
+        ToolOptions options, SoundModemChannel channel, Transmitter transmitter, IChannelBusySource? carrier, IdentificationNote? note, StampedLog log, TimeProvider time,
+        CancellationToken stop, Action<Transmitter>? afterIdentification = null)
     {
-        // Key as soon as the channel is clear. With no modem on the channel, only --carrier can say it is not; without it nothing is listened to.
+        // Key as soon as the channel is clear. With no modem on the channel, only a carrier the radio has reported can say it is not.
         channel.Csma.Persistence = 255;
         var morse = new OfdmFmStationHostOptions();
         double hz = DeviationTone.ToneHz(options.DeviationKhz);
@@ -63,7 +69,13 @@ internal static class ToneCommand
         // In Morse unless one has gone from this callsign and device within the identification interval. It goes first, so that stopping the tone early cannot lose it.
         bool identify = !(note?.ReadMorse() is { } last && time.GetUtcNow() - last <= OfdmFmStationHostOptions.DefaultIdentificationInterval);
         string what = (identify ? $"{call} in Morse, then " : "") + $"{tone} for {options.ToneSeconds} s. Ctrl-C stops.";
-        log.Write(options.Carrier is null ? $"Transmitting without listening first: {what}" : $"Waiting for a clear channel, then {what}");
+        log.Write((options.Carrier is null ? null : carrier?.Busy) switch
+        {
+            true => $"Waiting for a clear channel, then {what}",
+            false => $"Channel clear, transmitting: {what}",
+            null when options.Carrier is not null => $"Carrier state unknown, transmitting without listening first: {what}",
+            null => $"Transmitting without listening first: {what}",
+        });
 
         bool toneStarted = false;
         Exception? failure = null;
@@ -81,6 +93,7 @@ internal static class ToneCommand
 
             if (!transmitter.Failed)
             {
+                afterIdentification?.Invoke(transmitter);
                 await SendAsync(
                     channel,
                     () =>
@@ -97,6 +110,10 @@ internal static class ToneCommand
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
+        }
+        catch (InvalidOperationException e) when (e.Message == ReleasablePtt.Refusal)
+        {
+            // The PTT was released, by a stop, before this keyup: a stop like any other, whether or not its token has been cancelled yet.
         }
         catch (Exception e)
         {

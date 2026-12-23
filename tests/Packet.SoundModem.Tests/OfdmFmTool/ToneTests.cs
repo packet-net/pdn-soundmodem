@@ -201,6 +201,67 @@ public class ToneTests
         rig.Events.Count(e => e == "key").Should().Be(2);
     }
 
+    [Theory]
+    [InlineData(null, "Carrier state unknown, transmitting without listening first: G4ABC-1 in Morse")]
+    [InlineData(false, "Channel clear, transmitting: G4ABC-1 in Morse")]
+    public async Task It_claims_to_wait_only_for_a_carrier_that_is_reported(bool? busy, string expected)
+    {
+        await using var rig = new Rig("--channel 12.5 --seconds 1 --carrier tait:/dev/fake", carrier: new FakeCarrier(busy));
+
+        (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
+
+        rig.Lines.Should().ContainSingle(line => line.Contains(expected, StringComparison.Ordinal));
+        rig.Lines.Should().NotContain(line => line.Contains("Waiting for a clear channel", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_stop_between_the_two_keyups_is_a_stop_not_a_failure(bool cancelled)
+    {
+        // Ctrl-C releases the PTT before it cancels the command: without the cancel, this is that gap.
+        Rig? rig = null;
+        await using Rig made = rig = new Rig("--channel 12.5 --seconds 1", holdDrain: 1, afterIdentification: transmitter =>
+        {
+            if (cancelled)
+            {
+                rig!.Stopping.Interrupt(keyboard: true);
+            }
+            else
+            {
+                transmitter.Release();
+            }
+        });
+        rig.Output.LetGo();
+
+        (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(1);
+
+        rig.Events.Count(e => e == "key").Should().Be(1);
+        rig.Lines[^1].Should().EndWith("Stopped before the tone; PTT released");
+        rig.Lines.Should().NotContain(line => line.Contains("failed", StringComparison.Ordinal) || line.Contains("ptt: ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("Listen", false, 0)]
+    [InlineData("Listen", true, 1)]
+    [InlineData("Send", false, 0)]
+    [InlineData("Send", true, 1)]
+    public async Task A_command_whose_ptt_is_not_released_at_the_end_does_not_exit_0(string command, bool stuck, int expected)
+    {
+        Verb verb = Enum.Parse<Verb>(command);
+        var options = new ToolOptions { Verb = verb, Device = "fake", Ptt = "serial:/dev/fake", Call = "G4ABC-1", To = "M0XYZ-1", Text = "hello" };
+        await using var rig = new Rig(options, failUnkey: stuck ? 1 : 0, forGood: true);
+        if (verb == Verb.Listen)
+        {
+            await rig.Listening.Task.WaitAsync(Rig.Patience);
+            rig.Stopping.Interrupt(keyboard: true);
+        }
+
+        (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(expected);
+
+        rig.Lines.Any(line => line.Contains("PTT release failed: check the radio", StringComparison.Ordinal)).Should().Be(stuck);
+    }
+
     [Fact]
     public async Task A_ptt_that_will_not_key_sends_nothing_further()
     {
@@ -261,9 +322,9 @@ public class ToneTests
         said.Should().Equal(expected);
     }
 
-    private sealed class FakeCarrier : IChannelBusySource
+    private sealed class FakeCarrier(bool? state = true) : IChannelBusySource
     {
-        private volatile bool _busy = true;
+        private volatile bool _cleared;
 
         public TaskCompletionSource Asked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -272,11 +333,11 @@ public class ToneTests
             get
             {
                 Asked.TrySetResult();
-                return _busy;
+                return _cleared ? false : state;
             }
         }
 
-        public void Clear() => _busy = false;
+        public void Clear() => _cleared = true;
     }
 
     private static ParseResult Parse(string rest) =>
@@ -305,14 +366,30 @@ public class ToneTests
         private readonly Lock _gate = new();
         private readonly List<string> _events = [];
         private readonly List<string> _lines = [];
+        private volatile bool _ended;
 
         public Rig(
             string arguments, int blockKeyup = 0, int holdDrain = 0, int failWrite = 0, int failDrain = 0, int failKey = 0, int failUnkey = 0, bool forGood = false,
-            int? morseSecondsAgo = null, IChannelBusySource? carrier = null)
+            int? morseSecondsAgo = null, IChannelBusySource? carrier = null, Action<Transmitter>? afterIdentification = null)
+            : this(Parse(arguments).Options!, blockKeyup, holdDrain, failWrite, failDrain, failKey, failUnkey, forGood, morseSecondsAgo, carrier, afterIdentification)
+        {
+        }
+
+        public Rig(
+            ToolOptions options, int blockKeyup = 0, int holdDrain = 0, int failWrite = 0, int failDrain = 0, int failKey = 0, int failUnkey = 0, bool forGood = false,
+            int? morseSecondsAgo = null, IChannelBusySource? carrier = null, Action<Transmitter>? afterIdentification = null)
         {
             Output = new FakeOutput(this, blockKeyup, holdDrain, failWrite, failDrain);
             Stopping = new Stopping(Clock, Say, _ => { });
-            var device = new FakeDevice(new FakePtt(this, failKey, failUnkey, forGood), Output);
+            // A command with a station needs audio, and the fake clock keeps pace with it, as its transmissions wait their slot on that clock. Not while keyed: a key-up is timed on it too.
+            // tone reads no audio.
+            var device = new FakeDevice(new FakePtt(this, failKey, failUnkey, forGood), Output, new SilentInput(() => _ended || Run is { IsCompleted: true }, () =>
+            {
+                if (Events is not [.., "key"] and not [.., "key", "drain"])
+                {
+                    Clock.Advance(TimeSpan.FromMilliseconds(20));
+                }
+            }));
             if (morseSecondsAgo is int ago)
             {
                 var note = new IdentificationNote(Path.Combine(State, "pdn-ofdm", IdentificationNote.FileName("G4ABC-1", "d")), Clock, _ => { });
@@ -320,11 +397,14 @@ public class ToneTests
             }
 
             Run = Runner.RunAsync(
-                Parse(arguments).Options!, Clock, Stopping, Say, (_, _) => device, name => name == "XDG_STATE_HOME" ? State : null,
-                carrier is null ? null : () => carrier);
+                options, Clock, Stopping, Say, (_, _) => device, name => name == "XDG_STATE_HOME" ? State : null,
+                carrier is null ? null : () => carrier, afterIdentification);
         }
 
         public FakeTimeProvider Clock { get; } = new();
+
+        /// <summary>Completes when listen says it is listening.</summary>
+        public TaskCompletionSource Listening { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         /// <summary>Completes when the line saying it is about to transmit has been printed.</summary>
         public TaskCompletionSource Warned { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -390,10 +470,16 @@ public class ToneTests
             {
                 Warned.TrySetResult();
             }
+
+            if (line.Contains("Listening as", StringComparison.Ordinal))
+            {
+                Listening.TrySetResult();
+            }
         }
 
         public async ValueTask DisposeAsync()
         {
+            _ended = true;
             Output.LetGo();
             await Run.WaitAsync(Patience);
             Stopping.Dispose();
@@ -507,16 +593,29 @@ public class ToneTests
         public void LetGo() => _letGo.Set();
     }
 
-    private sealed class SilentInput : IAudioInput
+    /// <summary>Silence until the run is over.</summary>
+    private sealed class SilentInput(Func<bool> over, Action tick) : IAudioInput
     {
         public int SampleRate => Rate;
 
-        public int Read(Span<float> buffer) => 0;
+        public int Read(Span<float> buffer)
+        {
+            if (over())
+            {
+                return 0;
+            }
+
+            tick();
+            Thread.Yield();
+            int count = Math.Min(buffer.Length, 960);
+            buffer[..count].Clear();
+            return count;
+        }
     }
 
-    private sealed class FakeDevice(IPttControl ptt, IAudioOutput output) : StationDevice(DeviceKinds.Pipe, "fake")
+    private sealed class FakeDevice(IPttControl ptt, IAudioOutput output, IAudioInput input) : StationDevice(DeviceKinds.Pipe, "fake")
     {
         public override Task<DeviceOpening> OpenAsync(DeviceOpenContext context) =>
-            Task.FromResult(new DeviceOpening { Ptt = ptt, Playback = output, Input = new SilentInput() });
+            Task.FromResult(new DeviceOpening { Ptt = ptt, Playback = output, Input = input });
     }
 }

@@ -29,7 +29,7 @@ internal static class Runner
 {
     private const int Rate = 48000;
 
-    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null)
+    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null, Action<Transmitter>? afterIdentification = null)
     {
         FileStream? logFile = null;
         StreamWriter? fileWriter = null;
@@ -52,7 +52,7 @@ internal static class Runner
         log.Write(Versions.Line());
         try
         {
-            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener);
+            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener, afterIdentification);
         }
         finally
         {
@@ -107,7 +107,7 @@ internal static class Runner
         return owned;
     }
 
-    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener)
+    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener, Action<Transmitter>? afterIdentification)
     {
         bool canTransmit = options.Ptt is not null;
         PttConfig? pttConfig = null;
@@ -257,10 +257,10 @@ internal static class Runner
                 channel.KeyedReceiveBlock += recorder.Keyed;
             }
 
-            // tone prints one line for a PTT that will not unkey, which is the transmitter's.
+            // tone prints one line for a PTT that will not unkey, which is the transmitter's, and none for a keyup refused because a stop had released it.
             channel.PttFailed += failure =>
             {
-                if (options.Verb != Verb.Tone || !transmitter.UnkeyFailed)
+                if (options.Verb != Verb.Tone || !(transmitter.UnkeyFailed || failure.Message == ReleasablePtt.Refusal))
                 {
                     log.Write($"ptt: {failure.Message}");
                 }
@@ -297,7 +297,7 @@ internal static class Runner
                     return 2;
                 }
 
-                int toned = await ToneCommand.RunAsync(options, channel, transmitter, note, log, time, cancellation.Token);
+                int toned = await ToneCommand.RunAsync(options, channel, transmitter, carrier, note, log, time, cancellation.Token, afterIdentification);
                 return faulted ? 1 : toned;
             }
 
@@ -377,7 +377,9 @@ internal static class Runner
                     break;
             }
 
-            return faulted ? 1 : code;
+            // Released here as well as in the finally, so that the exit code can say the PTT would not unkey.
+            bool released = transmitter.Release();
+            return faulted || !released ? 1 : code;
         }
         finally
         {
