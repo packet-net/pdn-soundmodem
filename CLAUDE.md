@@ -100,6 +100,10 @@ row in the matrix. A fix isn't finished until the ledger records it.
   the measurements are above and in
   [docs/dev/archive/plan-amendment-log.md](docs/dev/archive/plan-amendment-log.md), and #632 is
   the start-up on a card other than the bench CM108 that has not been run yet.
+  **Exception:** the OFDM-FM receive level setter reads and writes the capture control from the
+  receive thread once audio is flowing, because it has to hear the card. It asks the mixer
+  nothing when `Program.cs` builds it (`StartUpOrderTests` pins that), and a start on a real
+  CM108 with it has not been run yet.
 - CI: every job that builds, tests or packages MUST target `[self-hosted, Linux, X64]` - no
   GitHub-hosted runners (no minutes budget). Same rule as packet.net. **One carve-out, added
   2026-09-17**: a job that only moves files about may use `ubuntu-latest`, and `pages.yml`
