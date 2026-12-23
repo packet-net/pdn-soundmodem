@@ -12,6 +12,7 @@ internal enum Verb
     Answer,
     Call,
     Formats,
+    Tone,
 }
 
 /// <summary>What the command line asked for. Addresses are upper case, as they go on the air.</summary>
@@ -41,6 +42,12 @@ internal sealed record ToolOptions
 
     /// <summary>For call: ask for this many bytes and time them, instead of an interactive session.</summary>
     public int? Get { get; init; }
+
+    /// <summary>For tone: the peak deviation the modem's bursts are to reach, kHz, from --channel or --deviation.</summary>
+    public double DeviationKhz { get; init; }
+
+    /// <summary>For tone: how long the tone lasts, seconds.</summary>
+    public int ToneSeconds { get; init; } = ToneCommand.DefaultSeconds;
 
     /// <summary>Where the radio's own carrier indication comes from (<c>tait:DEVICE</c>), or null for none.</summary>
     public string? Carrier { get; init; }
@@ -98,7 +105,7 @@ internal static class CommandLine
 {
     private const string SeeHelp = ": see pdn-ofdm --help";
 
-    private static readonly string[] ValueOptions = ["--device", "--ptt", "--call", "--to", "--count", "--size", "--duration", "--get", "--carrier", "--txdelay", "--log", "--record", "--runlog", "--format", "--level", "--occupied-bandwidth-khz"];
+    private static readonly string[] ValueOptions = ["--device", "--ptt", "--call", "--to", "--count", "--size", "--duration", "--get", "--carrier", "--txdelay", "--log", "--record", "--runlog", "--format", "--level", "--occupied-bandwidth-khz", "--channel", "--deviation", "--seconds"];
 
     public static ParseResult Parse(IReadOnlyList<string> args)
     {
@@ -137,6 +144,9 @@ internal static class CommandLine
                 break;
             case "call":
                 verb = Verb.Call;
+                break;
+            case "tone":
+                verb = Verb.Tone;
                 break;
             default:
                 return ParseResult.Fail($"unknown command {args[0]}{SeeHelp}");
@@ -199,6 +209,11 @@ internal static class CommandLine
             return ParseResult.Fail($"--once does not apply to {args[0]}{SeeHelp}");
         }
 
+        if (detail && verb == Verb.Tone)
+        {
+            return ParseResult.Fail($"--detail does not apply to tone{SeeHelp}");
+        }
+
         foreach (string option in values.Keys)
         {
             bool applies = option switch
@@ -209,7 +224,9 @@ internal static class CommandLine
                 "--duration" => verb == Verb.Traffic,
                 "--get" => verb == Verb.Call,
                 "--format" => verb == Verb.Send,
-                _ => true,
+                "--channel" or "--deviation" or "--seconds" => verb == Verb.Tone,
+                "--device" or "--ptt" or "--call" or "--level" or "--log" => true,
+                _ => verb != Verb.Tone,
             };
             if (!applies)
             {
@@ -240,7 +257,7 @@ internal static class CommandLine
         }
 
         string? to = null;
-        if (verb == Verb.Answer && ptt is null)
+        if (verb is Verb.Answer or Verb.Tone && ptt is null)
         {
             return ParseResult.Fail($"--ptt is needed{SeeHelp}");
         }
@@ -276,6 +293,38 @@ internal static class CommandLine
             if (text.Length == 0)
             {
                 return ParseResult.Fail($"no text to send{SeeHelp}");
+            }
+        }
+
+        double deviationKhz = 0;
+        int toneSeconds = ToneCommand.DefaultSeconds;
+        if (verb == Verb.Tone)
+        {
+            bool spaced = values.TryGetValue("--channel", out string? spacing);
+            bool direct = values.TryGetValue("--deviation", out string? deviationText);
+            if (spaced == direct)
+            {
+                return ParseResult.Fail("tone needs one of --channel 12.5|25 and --deviation KHZ");
+            }
+
+            if (spaced)
+            {
+                if (spacing is not ("12.5" or "25"))
+                {
+                    return ParseResult.Fail("--channel is 12.5 or 25; for another target use --deviation KHZ");
+                }
+
+                deviationKhz = spacing == "25" ? DeviationTone.Deviation25Khz : DeviationTone.Deviation12Khz5;
+            }
+            else if (!double.TryParse(deviationText, NumberStyles.Float, CultureInfo.InvariantCulture, out deviationKhz)
+                || !(deviationKhz >= DeviationTone.MinDeviationKhz && deviationKhz <= DeviationTone.MaxDeviationKhz))
+            {
+                return ParseResult.Fail($"--deviation needs a number of kHz from {DeviationTone.MinDeviationKhz.ToString(CultureInfo.InvariantCulture)} to {DeviationTone.MaxDeviationKhz.ToString(CultureInfo.InvariantCulture)}");
+            }
+
+            if (values.TryGetValue("--seconds", out string? secondsText) && !TryWhole(secondsText, 1, ToneCommand.MaxSeconds, out toneSeconds))
+            {
+                return ParseResult.Fail($"--seconds needs a whole number from 1 to {ToneCommand.MaxSeconds}: a key-up is released at {Transmitter.KeyUpLimit.TotalSeconds.ToString("0", CultureInfo.InvariantCulture)} s");
             }
         }
 
@@ -381,6 +430,8 @@ internal static class CommandLine
             SizeGiven = values.ContainsKey("--size"),
             DurationSeconds = duration,
             Get = get,
+            DeviationKhz = deviationKhz,
+            ToneSeconds = toneSeconds,
             Carrier = carrier,
             LeadInMilliseconds = leadIn,
             Format = format,

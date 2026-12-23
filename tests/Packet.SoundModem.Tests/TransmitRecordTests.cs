@@ -83,6 +83,10 @@ public class TransmitRecordTests
             "the CW ident: recorded in Program.cs beside owed.NoteIdentified(), with the ident text as the "
             + "payload because an ident is not a frame"),
 
+        new("tools/Packet.SoundModem.OfdmFmTool/ToneCommand.cs",
+            "stopEarly: stopEarly",
+            "pdn-ofdm tone and its Morse ident: a tool run by hand with no frame log; its own lines, on the console and in --log, say the callsign went and the tone started and stopped"),
+
         new("src/Packet.SoundModem.Daemon/TxTest.cs",
             "source: run",
             "the operator's test tone: TxTestOptions.Recorded, which Program.cs turns into "

@@ -11,7 +11,7 @@ namespace Packet.SoundModem.OfdmFmTool;
 /// <remarks>
 /// <para><b>Release first.</b> <see cref="DisposeAsync"/> releases the PTT before anything else, then stops the loop and waits for it for at most <see cref="StopWait"/>. A write to the device that never returns
 /// (a pipe whose reader has stopped, a driver that stalls instead of failing) therefore cannot hold the radio keyed, and cannot hold up the rest of the shutdown for longer than that.</para>
-/// <para><b>Key-up limit.</b> No transmission the tool makes is keyed for more than about 17.3 s (an identification with a 16-character callsign in Morse; see <see cref="Runner"/>). A key-up still running after
+/// <para><b>Key-up limit.</b> No transmission the tool makes is keyed for more than about 25.3 s (the longest <c>tone</c>; see <see cref="Runner"/>). A key-up still running after
 /// <see cref="KeyUpLimit"/> is a device that has stopped taking audio, so the PTT is released for good, whatever the loop is doing, and the owner is told.</para>
 /// <para><b>Its own cancellation.</b> The loop is not stopped by the command's stop: a call that is asked to stop still has a DISC to send, and an answer still has its reply to one.</para>
 /// </remarks>
