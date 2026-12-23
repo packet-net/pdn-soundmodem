@@ -80,6 +80,23 @@ Then log out and in. The package installs a udev rule that gives the `audio` gro
 - `call` connects to a callsign and is interactive: each line typed is sent, each line received is printed. With `--get BYTES` it asks for that many bytes, times them from the request to the last byte, prints the throughput and how many frames the other side sent again, and disconnects.
   The link is modulo 128 (SABME; the stack falls back for a peer that cannot), 256 bytes a frame. Its window and acknowledgement timer follow what the modem says about the link: one frame and 30 s until the peer is located and a rate is known each way, then the frames one burst's room carries (at most 32) and a timer covering the modem's upper reply wait for the burst that just went, a full reply burst at the rate back, our decode of it and the channel wait until the link layer can suspend T1 on the busy signal (story 2.4). The reply wait assumes the peer's stack acknowledges within about 1 s (packet.net's T2); a longer T2, such as the Linux kernel AX.25's 3 s, waits for story 2.2's measured turn-round. Delay 1 s, idle poll 120 s, 10 retries. `--get` also prints the modem's rate each way.
 
+## Receive level
+
+The receive level sets itself. Start with the squelch open. Before the station is ready, the tool listens to the receiver's hiss for about 4 s and sets the sound card's capture control so the hiss is at -24 dBFS, give or take 3 dB. After that it only turns the level down if the audio clips, by at most 6 dB in all. It does not use a saved level: every run sets it afresh. A carrier that lasts the whole of the listening can be taken for hiss, so start on a clear channel. `tone` receives nothing and sets nothing, and neither does a `pipe:` device.
+
+| Line | Meaning |
+| --- | --- |
+| `Receive level set: capture 14 dB (hiss at -24 dBFS)` | Set. |
+| `Receive level good: capture 14 dB (hiss at -23 dBFS)` | It was already right. |
+| `No receiver noise heard: open the squelch, or check the audio lead` | Nothing to set from. The level is as it was. Open the squelch or fix the lead, then run it again. |
+| `Receive level not set: the audio is not steady noise` | Something else was on the air or in the lead for 10 s. Run it again on a clear channel. |
+| `Receive level: hiss is too quiet at -40 dBFS with capture at its maximum, 23 dB` | The control cannot reach it. Turn up the radio's receive audio. `too loud` and `minimum`: turn it down. |
+| `Receive level: hiss is too loud at -12 dBFS and there is no capture control to set` | Set the level at the radio. |
+| `Receive level: hiss is too quiet at -40 dBFS and the capture control would not move` | The card refused the change. Set the level with `alsamixer`. |
+| `Receive audio clipping: capture turned down to 11 dB` | A strong signal clipped. |
+| `Receive audio still clipping: restart to set the level again` | Already 6 dB down. Run it again with the channel clear; if it still clips, turn down the radio's receive audio. |
+| `Receive audio clipping: turn the radio's receive audio down` | The card's control has no further to go. |
+
 ## Output
 
 The OFDM-FM host adds no silence of its own before a burst: the renderer already begins every burst with 88 ms of it, more than the bench radios needed. `--txdelay MS` asks for that much silence before the burst's own lead-in, for a bench run that wants it; the protocol holds it to 300 ms so a peer can find the start of the transmission during its reserved reply turn, and a higher value is capped to that and reported once.

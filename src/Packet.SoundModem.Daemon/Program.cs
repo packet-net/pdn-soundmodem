@@ -2637,6 +2637,9 @@ string mixerWhyNot = opened.MixerWhyNot;
 using AlsaMixer? mixerLifetime = mixer;
 using AlsaMixer? playbackMixerLifetime = playbackMixer;
 
+// The adaptive OFDM-FM station sets a sound card's receive level itself once audio flows (the one thing that writes to the mixer with the device open: it has to hear the card first).
+ofdmFmStation?.SetReceiveLevel(alsaIn is not null, mixer, mixerRuntime, DspRate, alsaConfig?.Mixer?.ToSettings().CaptureControls);
+
 // The operator page's mixer group and any script that wants the card's state come through here,
 // under the same key as every other change - or under no key at all, where
 // "waterfall"."enableAudioControls" says so. A station with no mixer says so rather than 404ing,

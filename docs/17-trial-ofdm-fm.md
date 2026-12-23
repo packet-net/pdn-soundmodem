@@ -36,7 +36,11 @@ Open the squelch fully, or set it as low as it goes. The modem decides for itsel
 
 Set them as in [04-levels.md](04-levels.md), with two differences.
 
-- **Receive.** With the squelch open the meter shows hiss all the time. Set the RX gain so neither the hiss nor a strong signal from the other station clips.
+- **Receive.** Leave the squelch open. The level sets itself: at start the station listens to the receiver's hiss for about 4 s, sets the sound card's capture control so the hiss is at -24 dBFS (give or take 3 dB), and only then is ready. Later it only turns the level down if the audio clips. Start on a clear channel: a carrier that lasts the whole 4 s can be taken for hiss. A level you have set yourself, with `"captureGainDb"` in the config or the RX gain slider on the page, is left alone; to hand it back, remove the config key and `mixer-state.json` and restart. The lines, in the journal with `ofdm-fm:` in front and in `pdn-ofdm` with the time:
+  - `Receive level set: capture 14 dB (hiss at -24 dBFS)`, or `good` in place of `set` when it was already right.
+  - `No receiver noise heard: open the squelch, or check the audio lead`. The level is as it was. Fix either and restart.
+  - `Receive level left as set: capture 14 dB (hiss at -30 dBFS)`: your own setting.
+  - Anything else starting `Receive` says what could not be done; [the pdn-ofdm README](../tools/Packet.SoundModem.OfdmFmTool/README.md#receive-level) lists them.
 - **Transmit.** Use the single-tone test, but set the null about a fifth below your target deviation. The test tone peaks at 0.8 of full scale and the modem's bursts at 0.95, about 19% higher, so a tone nulled at the full target would take the bursts past it. On a 12.5 kHz channel (3.0 kHz target) null the 999 Hz tone, at 2.4 kHz. On a 25 kHz channel (5.0 kHz target) aim for about 4.2 kHz: type 1746 Hz into the One tone entry.
 
 ## Write the config

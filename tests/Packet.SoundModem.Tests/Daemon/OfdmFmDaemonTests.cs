@@ -4,6 +4,7 @@ using Packet.SoundModem.Channel;
 using Packet.SoundModem.Daemon;
 using Packet.SoundModem.Kiss;
 using Packet.SoundModem.Modems.OfdmFmStation;
+using Packet.SoundModem.Tests.Audio;
 using Packet.SoundModem.Tests.Kiss;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
 using System.Collections.Concurrent;
@@ -168,6 +169,55 @@ public class OfdmFmDaemonTests : IDisposable
         OfdmFmStationService.NotePath("/etc/pdn/soundmodem.json", "alsa", _ => null).Should().BeNull(
             "with no state directory and no home there is nowhere to keep it");
     }
+
+    [Theory]
+    [InlineData(null, null, "ofdm-fm: Receive level set: capture 21 dB (hiss at -24 dBFS)")]
+    [InlineData(5.0, null, "ofdm-fm: Receive level left as set: capture 5 dB (hiss at -40 dBFS)")]
+    [InlineData(null, 5.0, "ofdm-fm: Receive level left as set: capture 5 dB (hiss at -40 dBFS)")]
+    public void The_Receive_Level_Is_Set_Unless_The_Operator_Chose_One(double? configured, double? remembered, string expected)
+    {
+        var channel = new SoundModemChannel(48000);
+        var lines = new List<string>();
+        var journal = new StationJournal("", lines.Add, lines.Add);
+        var config = new ModemConfig { SubChannel = 0, Mode = "ofdm-fm" };
+        var card = FakeMixer.Cm108();
+        string state = Path.Combine(_dir, "mixer-state.json");
+        if (remembered is double db)
+        {
+            MixerStateFile.TryWrite(state, new MixerState { Device = "card", CaptureGainDb = db }, out _).Should().BeTrue();
+        }
+
+        MixerRuntime runtime = MixerRuntime.Start(
+            card, new AlsaMixerConfig { CaptureGainDb = configured, StateFile = state }, "soundmodem.json", "card", _ => { }, out _)!;
+        using var service = new OfdmFmStationService(channel, config, journal, page: null, options: new() { RunJobsInline = true });
+        service.SetReceiveLevel(soundCard: true, card, runtime, 48000, captureControls: null);
+        var air = new HissSource(card) { AtZeroDb = -40 - (card.CaptureDb("Mic")!.Value) };
+        if (expected.Contains("set: capture 21", StringComparison.Ordinal))
+        {
+            air.AtZeroDb = -45;
+        }
+
+        for (int i = 0; i < 60; i++)
+        {
+            channel.ProcessReceive(air.Noise(0.1));
+        }
+
+        lines.Should().Contain(expected);
+    }
+
+    [Fact]
+    public void A_Station_With_No_Sound_Card_Sets_No_Receive_Level()
+    {
+        var channel = new SoundModemChannel(48000);
+        var journal = new StationJournal("", _ => { }, _ => { });
+        var config = new ModemConfig { SubChannel = 0, Mode = "ofdm-fm" };
+        using var service = new OfdmFmStationService(channel, config, journal, page: null, options: new() { RunJobsInline = true });
+
+        service.SetReceiveLevel(soundCard: false, mixer: null, runtime: null, 48000, captureControls: null);
+
+        service.Host.ReceiveLevel.Should().BeNull();
+    }
+
     [Fact]
     public void A_Host_Callsign_Is_Accepted_And_The_Station_Will_Then_Transmit()
     {

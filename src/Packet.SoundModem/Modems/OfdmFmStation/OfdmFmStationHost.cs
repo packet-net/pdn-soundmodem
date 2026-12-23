@@ -175,6 +175,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     private readonly SemaphoreSlim _work = new(0);
     private readonly Thread[] _workers;
     private readonly Action? _beforeJob;
+    private Audio.ReceiveLevelSetter? _receiveLevel;
     private readonly int _decodeDelaySamples;
     private readonly Func<int>? _decodeDelaySource;
     private readonly Action<ReceivedEvent>? _decoded;
@@ -527,6 +528,29 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
                 {
                     _station.Trace -= OnTrace;
                 }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Sets the sound card's receive level at start (see <see cref="Audio.ReceiveLevelSetter"/>), or null (the default) where there is no card to set. Set it before the channel is given any audio.
+    /// The host gives it every block it hears, and gives the station nothing, and keys nothing, until it is <see cref="Audio.ReceiveLevelSetter.Ready"/>: the station takes its hiss floor at the level the card is left at.
+    /// </summary>
+    public Audio.ReceiveLevelSetter? ReceiveLevel
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _receiveLevel;
+            }
+        }
+
+        set
+        {
+            lock (_gate)
+            {
+                _receiveLevel = value;
             }
         }
     }
@@ -1063,6 +1087,17 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
                 return;
             }
 
+            if (_receiveLevel is { } level)
+            {
+                level.Process(samples);
+
+                // Not skipped, withheld: the station's clock starts when the level has settled. A Skip before it has a hiss floor would keep it from ever taking one.
+                if (!level.Ready)
+                {
+                    return;
+                }
+            }
+
             _pttDown = false;
             ApplyInbox();
             PollCarrier();
@@ -1078,6 +1113,11 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         lock (_gate)
         {
             if (_disposed)
+            {
+                return;
+            }
+
+            if (_receiveLevel is { Ready: false })
             {
                 return;
             }

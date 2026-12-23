@@ -232,6 +232,9 @@ internal sealed class MixerRuntime
             + "until the next start.";
     }
 
+    /// <summary>Where the capture level in force came from: anything but None is an operator's choice.</summary>
+    public MixerSource CaptureSource => Sources().CaptureGain;
+
     /// <summary>
     /// What pins each control now: the config file if it names it, else the state file if it
     /// holds it, else nothing.

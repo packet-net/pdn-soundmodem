@@ -1,5 +1,6 @@
 using System.Globalization;
 using M0LTE.OfdmFm;
+using Packet.SoundModem.Audio;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Modems.OfdmFmStation;
 using Packet.SoundModem.Waterfall;
@@ -221,6 +222,25 @@ internal sealed class OfdmFmStationService : IDisposable
             TimeProvider = time ?? options.TimeProvider,
             OccupiedBandwidthKhz = config.OccupiedBandwidthKhz,
         });
+    }
+
+    /// <summary>
+    /// Once the device is open and before any audio flows: the station sets its receive level at start, where there is a sound card. A capture level from the config file or the page (the state file)
+    /// is the operator's, and is never changed.
+    /// </summary>
+    /// <param name="soundCard">Whether the audio comes from a sound card, with or without a mixer.</param>
+    /// <param name="mixer">The capture card's mixer, or null when it has none.</param>
+    /// <param name="runtime">Where the operator's levels are known, or null.</param>
+    /// <param name="sampleRate">The channel's sample rate.</param>
+    /// <param name="captureControls">The config file's names for the capture control, or null for the usual ones.</param>
+    internal void SetReceiveLevel(bool soundCard, IAlsaMixer? mixer, MixerRuntime? runtime, int sampleRate, IReadOnlyList<string>? captureControls)
+    {
+        if (soundCard || mixer is not null)
+        {
+            _host.ReceiveLevel = new ReceiveLevelSetter(
+                mixer, sampleRate, line => _journal.Write($"ofdm-fm: {line}"),
+                () => runtime is not null && runtime.CaptureSource != MixerSource.None, captureControls);
+        }
     }
 
     /// <summary>The station host, for the identity a host gives it and for tests.</summary>
