@@ -21,10 +21,7 @@
 
   <ItemGroup>
     <!-- The frame log's store, for reading a written log back in FrameLogTests. -->
-    <!-- The FM link model the OFDM-FM ladder measures through. Same package the OTA tool
-         uses, so there is one definition of the channel and not two. -->
-    <PackageReference Include="M0LTE.FmChannel" />
-    <!-- Its HF counterpart: the Watterson channel and impulse noise, also used by the OTA tool. -->
+    <!-- The Watterson HF channel and impulse noise, also used by the OTA tool. -->
     <PackageReference Include="M0LTE.HfChannel" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="Jint" />

@@ -1,5 +1,7 @@
 # The fixed OFDM-FM modes
 
+Status: a record, checked 2026-12-23. Describes the design notes and on-air records of the fixed OFDM-FM modes, which have left this repository.
+
 Design notes and on-air records for the eight fixed `ofdm-fm-*` modes, removed in 0.124.0. Their code is in this repository's history: `src/Packet.SoundModem/Modems/OfdmFm/` and `tools/Packet.SoundModem.OfdmFmLab`. The adaptive station, `"mode": "ofdm-fm"`, is a different modem; see [docs/dev/ofdm-fm](../../ofdm-fm/README.md).
 
 | | |

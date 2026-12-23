@@ -60,7 +60,6 @@
          name M0LTE.Dsp directly drop their own reference when it is set and take the
          checkout through this project. -->
     <PackageReference Include="M0LTE.Dsp" Condition="'$(DspSourcePath)' == ''" />
-    <PackageReference Include="M0LTE.FecLdpc" />
     <PackageReference Include="M0LTE.Ofdm" />
     <!-- The MS110D waveform. Same local-checkout override as DspSourcePath:
          `-p:Ms110dSourcePath=/path/to/M0LTE.Ms110d/src/M0LTE.Ms110d/M0LTE.Ms110d.csproj`. -->
