@@ -29,7 +29,7 @@ internal static class Runner
 {
     private const int Rate = 48000;
 
-    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null, Action<Transmitter>? afterIdentification = null)
+    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null, Action<Transmitter>? afterIdentification = null, IAlsaMixer? testMixer = null)
     {
         FileStream? logFile = null;
         StreamWriter? fileWriter = null;
@@ -52,7 +52,7 @@ internal static class Runner
         log.Write(Versions.Line());
         try
         {
-            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener, afterIdentification);
+            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener, afterIdentification, testMixer);
         }
         finally
         {
@@ -107,7 +107,7 @@ internal static class Runner
         return owned;
     }
 
-    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener, Action<Transmitter>? afterIdentification)
+    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener, Action<Transmitter>? afterIdentification, IAlsaMixer? testMixer)
     {
         bool canTransmit = options.Ptt is not null;
         PttConfig? pttConfig = null;
@@ -320,6 +320,11 @@ internal static class Runner
                 return 2;
             }
 
+            // A sound card's receive level is set from the receiver's hiss before the station is given any audio. A pipe has none to set.
+            IAlsaMixer? captureMixer = testMixer ?? opened.Mixer;
+            ReceiveLevelSetter? receiveLevel = opened.AlsaIn is null && captureMixer is null ? null : new ReceiveLevelSetter(captureMixer, Rate, log.Write);
+            host.ReceiveLevel = receiveLevel;
+
             session = new ToolSession(host, options.Call, options.To, options.Detail, canTransmit, log, time, note) { Ax25Mode = options.Verb is Verb.Answer or Verb.Call };
             if (session.Start() is string notReady)
             {
@@ -350,6 +355,19 @@ internal static class Runner
             };
             listening = new Thread(station.Run) { IsBackground = true, Name = "receive" };
             listening.Start();
+
+            if (receiveLevel is not null)
+            {
+                try
+                {
+                    // An input that gives no samples never completes it; the receive loop's starvation watch ends the run and says so.
+                    await receiveLevel.Completed.WaitAsync(cancellation.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return !faulted && transmitter.Release() && options.Verb == Verb.Listen ? 0 : 1;
+                }
+            }
 
             int code = 0;
             switch (options.Verb)

@@ -36,8 +36,21 @@ Open the squelch fully, or set it as low as it goes. The modem decides for itsel
 
 Set them as in [04-levels.md](04-levels.md), with two differences.
 
-- **Receive.** With the squelch open the meter shows hiss all the time. Set the RX gain so neither the hiss nor a strong signal from the other station clips.
-- **Transmit.** Use the single-tone test, but set the null about a fifth below your target deviation. The test tone peaks at 0.8 of full scale and the modem's bursts at 0.95, about 19% higher, so a tone nulled at the full target would take the bursts past it. On a 12.5 kHz channel (3.0 kHz target) null the 999 Hz tone, at 2.4 kHz. On a 25 kHz channel (5.0 kHz target) aim for about 4.2 kHz: type 1746 Hz into the One tone entry.
+- **Receive.** Leave the squelch open. The level sets itself: at start the station is given no audio for the first few seconds, up to about 20, while it listens to the receiver's hiss and sets the sound card's capture control so the hiss is at -24 dBFS (give or take 3 dB). Later it only turns the level down if the audio clips, by 3 dB at most. Start on a clear channel: a carrier that lasts the whole of the listening can be taken for hiss. `pdn-ofdm` sets the level on every run, replacing anything set with `alsamixer`, and the card stays there afterwards; the daemon does the same unless a level is set with `"captureGainDb"` in the config or the RX gain slider on the page. To hand it back, remove the config key and `mixer-state.json` and restart. The lines, in the journal with `ofdm-fm:` in front and in `pdn-ofdm` with the time:
+  - `Receive level set: capture 14 dB (hiss at -24 dBFS)`, or `good` in place of `set` when it was already right.
+  - `No receiver noise heard: open the squelch, or check the audio lead`. The level is as it was. Fix either and restart.
+  - `Receive level left as set: capture 14 dB (hiss at -30 dBFS)`: your own setting. It adds `too quiet` or `too loud` when that setting is outside the working range.
+  - Anything else starting `Receive` says what could not be done; [the pdn-ofdm README](../tools/Packet.SoundModem.OfdmFmTool/README.md#receive-level) lists them.
+- **Transmit.** Aim for 2.5 kHz peak deviation on a 12.5 kHz channel, 5.0 kHz on a 25 kHz one. The quickest way is `pdn-ofdm tone --channel 12.5` (or `25`), which picks the tone and says what to do:
+
+  ```sh
+  sudo systemctl stop pdn-soundmodem
+  pdn-ofdm tone --device plughw:CARD=Device,DEV=0 --ptt cm108:/dev/hidraw0 --call G4ABC-1 --channel 12.5
+  ```
+
+  Stop the service first: the tool needs the card. It identifies, then sends one tone. Watch the carrier on an SDR waterfall or a narrow CW filter and raise the level from low until the carrier first vanishes. [Its README](../tools/Packet.SoundModem.OfdmFmTool/README.md#commands) has the rest.
+
+  Or use the station page's single-tone test: null an 875 Hz tone for 2.5 kHz, or a 1751 Hz tone for 5.0 kHz, typed into the One tone entry. The test tone peaks at 0.8 of full scale and the modem's bursts at 0.95, so these put the bursts on target.
 
 ## Write the config
 
