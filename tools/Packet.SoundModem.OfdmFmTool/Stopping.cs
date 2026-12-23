@@ -29,6 +29,7 @@ internal sealed class Stopping : IDisposable
     private Action<string> _say;
     private Action? _release;
     private bool _releaseBeforeSay;
+    private Func<bool>? _confirmed;
     private ITimer? _deadline;
     private int _requests;
     private bool _finished;
@@ -49,14 +50,15 @@ internal sealed class Stopping : IDisposable
     /// <summary>Cancelled when there is no time to wind up: the PTT has been released, so nothing more can be sent.</summary>
     public CancellationToken AtOnce => _atOnce.Token;
 
-    /// <summary>Gives the release for the PTT now open, and the run's log. With <paramref name="releaseBeforeSay"/> the first Ctrl-C or SIGTERM releases the PTT before it prints its line.</summary>
-    public void Arm(Action release, Action<string> say, bool releaseBeforeSay = false)
+    /// <summary>Gives the release for the PTT now open, and the run's log. With <paramref name="releaseBeforeSay"/> the first Ctrl-C or SIGTERM releases the PTT before it prints its line. <paramref name="confirmed"/> says whether the release unkeyed without error: "PTT released" is printed only then.</summary>
+    public void Arm(Action release, Action<string> say, bool releaseBeforeSay = false, Func<bool>? confirmed = null)
     {
         lock (_gate)
         {
             _release = release;
             _say = say;
             _releaseBeforeSay = releaseBeforeSay;
+            _confirmed = confirmed;
         }
     }
 
@@ -83,7 +85,7 @@ internal sealed class Stopping : IDisposable
         }
 
         ReleaseNow();
-        Say("Stopping at once; PTT released");
+        Say($"Stopping at once; {Released()}");
         _atOnce.Cancel();
         return false;
     }
@@ -93,7 +95,7 @@ internal sealed class Stopping : IDisposable
     {
         Interlocked.Increment(ref _requests);
         ReleaseNow();
-        Say("Hung up; PTT released, stopping");
+        Say($"Hung up; {Released()}, stopping");
         Begin();
         _atOnce.Cancel();
         _windUp.Cancel();
@@ -138,8 +140,19 @@ internal sealed class Stopping : IDisposable
         }
 
         ReleaseNow();
-        Say($"Not stopped {Limit.TotalSeconds.ToString("0", CultureInfo.InvariantCulture)} s after it was asked to; PTT released, exiting");
+        Say($"Not stopped {Limit.TotalSeconds.ToString("0", CultureInfo.InvariantCulture)} s after it was asked to; {Released()}, exiting");
         _exit(1);
+    }
+
+    private string Released()
+    {
+        Func<bool>? confirmed;
+        lock (_gate)
+        {
+            confirmed = _confirmed;
+        }
+
+        return confirmed is null || confirmed() ? "PTT released" : Transmitter.ReleaseFailedLine;
     }
 
     private void Say(string line)

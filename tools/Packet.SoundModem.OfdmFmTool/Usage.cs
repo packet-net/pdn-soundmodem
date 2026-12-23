@@ -15,6 +15,8 @@ internal static class Usage
           pdn-ofdm traffic --device SPEC --ptt SPEC --call CALL --to ADDRESS [--duration SECONDS] [--size BYTES] [OPTIONS]
           pdn-ofdm answer --device SPEC --ptt SPEC --call CALL [--once] [OPTIONS]
           pdn-ofdm call   --device SPEC --ptt SPEC --call CALL --to CALLSIGN [--get BYTES] [OPTIONS]
+          pdn-ofdm tone   --device SPEC --ptt SPEC --call CALL (--channel 12.5|25 | --deviation KHZ)
+                          [--seconds N] [--level DB] [--carrier SPEC] [--log FILE]
           pdn-ofdm formats [--size BYTES]
           pdn-ofdm --version
 
@@ -31,6 +33,10 @@ internal static class Usage
           --duration SECONDS
                            traffic: how long to send (default 300).
           --get BYTES      call: ask for BYTES, time them and disconnect.
+          --channel 12.5|25
+                           tone: the channel spacing; bursts peak at 2.5 or 5.0 kHz.
+          --deviation KHZ  tone: the peak deviation wanted of the bursts, 0.5 to 7.5.
+          --seconds N      tone: how long to send it (default 20, 1 to 25).
           --once           answer: stop after the first session has ended.
           --carrier SPEC   The radio's own carrier indication: tait:DEVICE (its control port).
           --txdelay MS     Silence from keying to the station's own 88 ms lead-in
@@ -38,7 +44,8 @@ internal static class Usage
           --format N       send: the standard format to use, whatever the link knows.
           --level DB       Scale the modem's bursts by DB from its own level
                            (default 0; -60 to +0.4, its peak being 0.95).
-                           The Morse identification keeps its own level.
+                           The Morse identification keeps its own level,
+                           except with tone, which scales it too.
           --occupied-bandwidth-khz KHZ
                            The station's occupied bandwidth, ITU 99 percent power,
                            in kHz: an emission limit, not a channel spacing. 11 for

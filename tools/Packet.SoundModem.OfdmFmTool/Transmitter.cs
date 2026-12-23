@@ -11,7 +11,7 @@ namespace Packet.SoundModem.OfdmFmTool;
 /// <remarks>
 /// <para><b>Release first.</b> <see cref="DisposeAsync"/> releases the PTT before anything else, then stops the loop and waits for it for at most <see cref="StopWait"/>. A write to the device that never returns
 /// (a pipe whose reader has stopped, a driver that stalls instead of failing) therefore cannot hold the radio keyed, and cannot hold up the rest of the shutdown for longer than that.</para>
-/// <para><b>Key-up limit.</b> No transmission the tool makes is keyed for more than about 17.3 s (an identification with a 16-character callsign in Morse; see <see cref="Runner"/>). A key-up still running after
+/// <para><b>Key-up limit.</b> No transmission the tool makes is keyed for more than about 25.3 s (the longest <c>tone</c>; see <see cref="Runner"/>). A key-up still running after
 /// <see cref="KeyUpLimit"/> is a device that has stopped taking audio, so the PTT is released for good, whatever the loop is doing, and the owner is told.</para>
 /// <para><b>Its own cancellation.</b> The loop is not stopped by the command's stop: a call that is asked to stop still has a DISC to send, and an answer still has its reply to one.</para>
 /// </remarks>
@@ -29,18 +29,43 @@ internal sealed class Transmitter : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _gate = new();
     private ITimer? _limit;
+    private readonly Action<string>? _releaseFailed;
     private long _keyups;
     private Task _loop = Task.CompletedTask;
+    private volatile bool _keyFailed;
+    private volatile bool _unkeyFailed;
+    private volatile bool _releaseConfirmed;
+    private volatile Exception? _audioFailure;
 
     /// <param name="ptt">The device's PTT.</param>
     /// <param name="time">The clock the key-up limit and the stop wait are measured on.</param>
     /// <param name="stalled">Called once, with a line to print, when a key-up ran past <see cref="KeyUpLimit"/> and the PTT was released.</param>
-    public Transmitter(IPttControl ptt, TimeProvider time, Action<string> stalled)
+    /// <param name="releaseFailed">Called once, with a line to print, the first time the PTT would not unkey.</param>
+    public Transmitter(IPttControl ptt, TimeProvider time, Action<string> stalled, Action<string>? releaseFailed = null)
     {
-        _releasable = new ReleasablePtt(ptt);
+        _releasable = new ReleasablePtt(new CheckedPtt(this, ptt));
         _time = time;
         _stalled = stalled;
+        _releaseFailed = releaseFailed;
     }
+
+    /// <summary>What is printed when the PTT would not unkey.</summary>
+    internal const string ReleaseFailedLine = "PTT release failed: check the radio";
+
+    /// <summary>Whether the PTT has thrown on a keyup or an unkey.</summary>
+    public bool PttFailed => _keyFailed || _unkeyFailed;
+
+    /// <summary>Whether the PTT or the audio output has thrown.</summary>
+    public bool Failed => PttFailed || _audioFailure is not null;
+
+    /// <summary>Whether the PTT has thrown on an unkey.</summary>
+    public bool UnkeyFailed => _unkeyFailed;
+
+    /// <summary>Whether a <see cref="Release"/> has unkeyed without error.</summary>
+    public bool ReleaseConfirmed => _releaseConfirmed;
+
+    /// <summary>What the audio output threw, or null.</summary>
+    public Exception? AudioFailure => _audioFailure;
 
     /// <summary>The transmit loop; complete until <see cref="Start"/>.</summary>
     public Task Loop => _loop;
@@ -50,10 +75,26 @@ internal sealed class Transmitter : IAsyncDisposable
 
     /// <summary>Starts the channel's transmit loop on <paramref name="output"/>, on a thread of its own (a keyup writes synchronously, and a write may block), keying through this transmitter's PTT.</summary>
     public void Start(SoundModemChannel channel, IAudioOutput output) =>
-        _loop = Task.Run(() => channel.RunTransmitterAsync(output, new WatchedPtt(this), _stop.Token));
+        _loop = Task.Run(() => channel.RunTransmitterAsync(new CheckedOutput(this, output), new WatchedPtt(this), _stop.Token));
 
-    /// <summary>Releases the PTT: unkeys it once any keyup in progress has finished, and refuses every keyup after. Safe from any thread, any number of times.</summary>
-    public void Release() => _releasable.Release();
+    /// <summary>Releases the PTT: unkeys it once any keyup in progress has finished, and refuses every keyup after. Safe from any thread, any number of times. Never throws.</summary>
+    /// <returns>False when the PTT would not unkey.</returns>
+    public bool Release()
+    {
+        try
+        {
+            _releasable.Release();
+        }
+        catch (Exception)
+        {
+            // CheckedPtt has noted it and said so.
+            _releaseConfirmed = false;
+            return false;
+        }
+
+        _releaseConfirmed = true;
+        return true;
+    }
 
     /// <summary>Releases the PTT, then stops the loop and waits for it for at most <see cref="StopWait"/>.</summary>
     public async ValueTask DisposeAsync()
@@ -113,8 +154,76 @@ internal sealed class Transmitter : IAsyncDisposable
             _limit = null;
         }
 
-        Release();
-        _stalled($"transmit: keyed for {KeyUpLimit.TotalSeconds.ToString("0", CultureInfo.InvariantCulture)} s and the audio output is not taking samples; PTT released");
+        string outcome = Release() ? "; PTT released" : "";
+        _stalled($"transmit: keyed for {KeyUpLimit.TotalSeconds.ToString("0", CultureInfo.InvariantCulture)} s and the audio output is not taking samples{outcome}");
+    }
+
+    /// <summary>The device's PTT, noting what it throws.</summary>
+    private sealed class CheckedPtt(Transmitter owner, IPttControl inner) : IPttControl
+    {
+        public void Key()
+        {
+            try
+            {
+                inner.Key();
+            }
+            catch (Exception)
+            {
+                owner._keyFailed = true;
+                throw;
+            }
+        }
+
+        public void Unkey()
+        {
+            try
+            {
+                inner.Unkey();
+            }
+            catch (Exception)
+            {
+                bool first = !owner._unkeyFailed;
+                owner._unkeyFailed = true;
+                if (first)
+                {
+                    owner._releaseFailed?.Invoke(ReleaseFailedLine);
+                }
+
+                throw;
+            }
+        }
+    }
+
+    /// <summary>The device's audio output, noting what it throws.</summary>
+    private sealed class CheckedOutput(Transmitter owner, IAudioOutput inner) : IAudioOutput
+    {
+        public int SampleRate => inner.SampleRate;
+
+        public void Write(ReadOnlySpan<float> samples)
+        {
+            try
+            {
+                inner.Write(samples);
+            }
+            catch (Exception e)
+            {
+                owner._audioFailure = e;
+                throw;
+            }
+        }
+
+        public void Drain()
+        {
+            try
+            {
+                inner.Drain();
+            }
+            catch (Exception e)
+            {
+                owner._audioFailure = e;
+                throw;
+            }
+        }
     }
 
     private sealed class WatchedPtt(Transmitter owner) : IPttControl

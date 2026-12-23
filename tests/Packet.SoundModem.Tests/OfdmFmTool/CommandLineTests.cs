@@ -218,7 +218,7 @@ public class CommandLineTests
     public void The_usage_text_is_plain_ascii_and_names_every_option()
     {
         Usage.Text.Should().MatchRegex("^[\\x20-\\x7e\\n]+$");
-        foreach (string option in new[] { "--device", "--ptt", "--call", "--to", "--count", "--size", "--duration", "--once", "--detail", "--log", "--record", "--runlog", "--txdelay", "--format", "--version", "formats", "traffic" })
+        foreach (string option in new[] { "--device", "--ptt", "--call", "--to", "--count", "--size", "--duration", "--once", "--detail", "--log", "--record", "--runlog", "--txdelay", "--format", "--version", "formats", "traffic", "tone", "--channel", "--deviation", "--seconds", "--level" })
         {
             Usage.Text.Should().Contain(option);
         }
