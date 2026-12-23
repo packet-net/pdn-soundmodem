@@ -1117,9 +1117,13 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
                 return;
             }
 
-            if (_receiveLevel is { Ready: false })
+            if (_receiveLevel is { } level)
             {
-                return;
+                level.NoteTransmission();
+                if (!level.Ready)
+                {
+                    return;
+                }
             }
 
             _pttDown = true;

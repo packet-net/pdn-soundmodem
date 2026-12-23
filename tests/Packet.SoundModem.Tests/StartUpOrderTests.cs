@@ -1,4 +1,5 @@
 using AwesomeAssertions;
+using Packet.SoundModem.Audio;
 
 namespace Packet.SoundModem.Tests;
 
@@ -166,6 +167,62 @@ public class StartUpOrderTests
                 "every ALSA mixer call must finish before the PCM is opened, so it belongs in "
                 + "AlsaStationDevice.Open above the AlsaAudioOutput/AlsaAudioInput construction, "
                 + "not in Program.cs after the device has opened its streams");
+        }
+    }
+
+    /// <summary>
+    /// The one thing built in <c>Program.cs</c> with the card's mixer after the device is open is the OFDM-FM station's receive level setter. Building it must ask the card nothing: it reads and
+    /// writes only once audio is being processed.
+    /// </summary>
+    [Fact]
+    public void Setting_Up_The_Receive_Level_Asks_The_Mixer_Nothing()
+    {
+        var mixer = new UntouchableMixer();
+
+        _ = new ReceiveLevelSetter(mixer, 48000, _ => { });
+
+        mixer.Touched.Should().BeEmpty();
+    }
+
+    private sealed class UntouchableMixer : IAlsaMixer
+    {
+        public List<string> Touched { get; } = [];
+
+        public string Card => Note("Card", "hw:1");
+
+        public IReadOnlyList<string> Controls => Note<IReadOnlyList<string>>("Controls", ["Mic"]);
+
+        public void Refresh() => Touched.Add("Refresh");
+
+        public bool TrySetDb(string control, MixerDirection direction, double decibels) => Note("TrySetDb", false);
+
+        public MixerDbRange? ReadDbRange(string control, MixerDirection direction) => Note<MixerDbRange?>("ReadDbRange", null);
+
+        public bool TrySetVolume(string control, MixerDirection direction, int percent) => Note("TrySetVolume", false);
+
+        public bool TryReadVolume(string control, MixerDirection direction, out int percent, out double? decibels)
+        {
+            percent = 0;
+            decibels = null;
+            return Note("TryReadVolume", false);
+        }
+
+        public bool TrySetSwitch(string control, bool on) => Note("TrySetSwitch", false);
+
+        public bool TryReadSwitch(string control, out bool on)
+        {
+            on = false;
+            return Note("TryReadSwitch", false);
+        }
+
+        public void Dispose()
+        {
+        }
+
+        private T Note<T>(string what, T value)
+        {
+            Touched.Add(what);
+            return value;
         }
     }
 

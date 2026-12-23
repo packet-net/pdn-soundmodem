@@ -2637,7 +2637,7 @@ string mixerWhyNot = opened.MixerWhyNot;
 using AlsaMixer? mixerLifetime = mixer;
 using AlsaMixer? playbackMixerLifetime = playbackMixer;
 
-// The adaptive OFDM-FM station sets a sound card's receive level itself once audio flows (the one thing that writes to the mixer with the device open: it has to hear the card first).
+// The adaptive OFDM-FM station sets a sound card's receive level itself. Nothing is asked of the mixer here: it has to hear the card first, so it reads and writes once audio flows, as the page's slider does.
 ofdmFmStation?.SetReceiveLevel(alsaIn is not null, mixer, mixerRuntime, DspRate, alsaConfig?.Mixer?.ToSettings().CaptureControls);
 
 // The operator page's mixer group and any script that wants the card's state come through here,

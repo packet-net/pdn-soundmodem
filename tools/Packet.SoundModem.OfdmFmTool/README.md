@@ -82,20 +82,25 @@ Then log out and in. The package installs a udev rule that gives the `audio` gro
 
 ## Receive level
 
-The receive level sets itself. Start with the squelch open. Before the station is ready, the tool listens to the receiver's hiss for about 4 s and sets the sound card's capture control so the hiss is at -24 dBFS, give or take 3 dB. After that it only turns the level down if the audio clips, by at most 6 dB in all. It does not use a saved level: every run sets it afresh. A carrier that lasts the whole of the listening can be taken for hiss, so start on a clear channel. `tone` receives nothing and sets nothing, and neither does a `pipe:` device.
+The receive level sets itself. At start the station is given no audio for the first few seconds, up to about 20, while the level is set. Start with the squelch open and the channel clear: the tool listens to the receiver's hiss and sets the sound card's capture control so the hiss is at -24 dBFS, give or take 3 dB. After that it only turns the level down if the audio clips, by 3 dB at most. A carrier that lasts the whole of the listening can be taken for hiss. `tone` receives nothing and sets nothing, and neither does a `pipe:` device.
+
+`pdn-ofdm` sets the level on every run, replacing anything set with `alsamixer`, and the card stays at the new level afterwards. The daemon's `ofdm-fm` station does the same unless a level is set in its config or on the station page.
 
 | Line | Meaning |
 | --- | --- |
 | `Receive level set: capture 14 dB (hiss at -24 dBFS)` | Set. |
 | `Receive level good: capture 14 dB (hiss at -23 dBFS)` | It was already right. |
-| `No receiver noise heard: open the squelch, or check the audio lead` | Nothing to set from. The level is as it was. Open the squelch or fix the lead, then run it again. |
-| `Receive level not set: the audio is not steady noise` | Something else was on the air or in the lead for 10 s. Run it again on a clear channel. |
-| `Receive level: hiss is too quiet at -40 dBFS with capture at its maximum, 23 dB` | The control cannot reach it. Turn up the radio's receive audio. `too loud` and `minimum`: turn it down. |
+| `No receiver noise heard: open the squelch, or check the audio lead` | Nothing to set from. The level is as it was. Fix either and run it again. |
+| `Receive level not set: the audio is not steady noise` or `the channel is not idle` | Something else was on the air or in the lead. The level is as it was. Run it again on a clear channel. |
+| `Receive level: hiss is too quiet at -54 dBFS, more than capture can make up; left at 8 dB` | Turn up the radio's receive audio, or check the channel is clear. |
+| `Receive level: hiss is too quiet at -32 dBFS with capture at its maximum, 23 dB` | Turn up the radio's receive audio. `too loud` and `minimum`: turn it down. |
+| `Receive level: hiss is still too quiet at -34 dBFS, capture left at 0 dB` | The card did not act on the changes. Check it with `alsamixer`. |
 | `Receive level: hiss is too loud at -12 dBFS and there is no capture control to set` | Set the level at the radio. |
-| `Receive level: hiss is too quiet at -40 dBFS and the capture control would not move` | The card refused the change. Set the level with `alsamixer`. |
+| `Receive level: hiss is too quiet at -40 dBFS and the capture control would not move` | The card refused the change. |
 | `Receive audio clipping: capture turned down to 11 dB` | A strong signal clipped. |
-| `Receive audio still clipping: restart to set the level again` | Already 6 dB down. Run it again with the channel clear; if it still clips, turn down the radio's receive audio. |
-| `Receive audio clipping: turn the radio's receive audio down` | The card's control has no further to go. |
+| `Receive audio still clipping: restart to set the level again` | Already turned down as far as allowed. Run it again on a clear channel; if it still clips, turn down the radio's receive audio. |
+| `Receive audio clipping: turn the radio's receive audio down` | The card's control cannot take a small enough step, or has none left. |
+| `Receive audio clipping: turn the receive level down` | There is no capture control to turn. |
 
 ## Output
 

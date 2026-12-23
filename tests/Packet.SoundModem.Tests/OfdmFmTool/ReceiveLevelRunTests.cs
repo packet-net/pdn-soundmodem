@@ -56,7 +56,7 @@ public class ReceiveLevelRunTests
     {
         var clock = new FakeTimeProvider();
         var card = FakeMixer.Cm108();
-        var air = new HissSource(card) { AtZeroDb = -45 };
+        var air = new HissSource(card) { AtZeroDb = -44 };
         var lines = new List<string>();
         var gate = new Lock();
         var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -82,7 +82,7 @@ public class ReceiveLevelRunTests
 
         lock (gate)
         {
-            int set = lines.FindIndex(l => l.EndsWith("Receive level set: capture 21 dB (hiss at -24 dBFS)", StringComparison.Ordinal));
+            int set = lines.FindIndex(l => l.EndsWith("Receive level set: capture 20 dB (hiss at -24 dBFS)", StringComparison.Ordinal));
             set.Should().BeGreaterThanOrEqualTo(0, string.Join(" | ", lines));
             set.Should().BeLessThan(lines.FindIndex(l => l.Contains("Listening as", StringComparison.Ordinal)));
         }

@@ -6,14 +6,19 @@ namespace Packet.SoundModem.Audio;
 /// Sets a sound card's capture level from an FM receiver's open-squelch hiss, once, at start; after that it only turns the level down, a little, if the audio clips.
 /// </summary>
 /// <remarks>
-/// <para><b>What the target is for.</b> A strong signal's audio is set by deviation, not by the hiss, and on the recordings it peaks up to about 13 dB above the hiss's rms. So a hiss at
-/// <see cref="TargetDbfs"/> leaves about 11 dB before the worst such peak clips. Downwards, the adaptive OFDM-FM station takes no hiss floor below 5e-3 rms (-46 dBFS) in the band above 10 kHz,
-/// which on the bench receiver sits 11.5 dB under the whole audio: about 10 dB of room. Within <see cref="ToleranceDb"/> of the target the level is left alone.</para>
-/// <para><b>What counts as hiss.</b> The loudest second of audio that is steady (every 100 ms within 3 dB) and noise-like (a peak at least 6 dB over its rms, or clipping) and above
-/// -60 dBFS. The loudest, because a carrier makes an FM receiver quieter; noise-like, so that a tone is not taken for hiss. A carrier that lasts the whole of the listening cannot be told from hiss.</para>
+/// <para><b>What the target is for.</b> A signal's audio is set by deviation, not by the hiss. On the recordings, bursts peak about level with the hiss's rms on the bench receiver and about 7 dB above it on the data ports;
+/// a discriminator model puts a 5 kHz deviation signal between -1 and +8 dB, and 10 kHz (twice too far) at up to +13 dB. So a hiss at <see cref="TargetDbfs"/> leaves at least 11 dB before any of those clips.
+/// Downwards, the adaptive OFDM-FM station takes no hiss floor below 5e-3 rms (-46 dBFS) in the band above 10 kHz, which on the bench receiver sits 11.5 dB under the whole audio: about 10 dB of room.
+/// Within <see cref="ToleranceDb"/> of the target the level is left alone.</para>
+/// <para><b>What counts as hiss.</b> The loudest second, in the last four, that is steady (every 100 ms within 3 dB), noise-like (a peak at least 6 dB over its rms, or clipping) and above -60 dBFS. The loudest,
+/// because a carrier makes an FM receiver quieter; noise-like, so that a tone is not taken for hiss. Anything else in those four seconds 6 dB or more above it means the channel is not idle, and it listens on
+/// (10 s at most). One raise is at most <see cref="MaxRaiseDb"/>, and more only after hiss is heard again where the raise should have put it. A hiss too quiet for the control to make usable is not raised at all.
+/// A carrier that lasts the whole of the listening cannot be told from hiss.</para>
 /// <para><b>Time</b> is the count of samples given to <see cref="Process"/>: there is no clock. Give it the audio the card heard, not the station's own transmissions, from one thread.</para>
-/// <para><b>Turning down.</b> Never more than <see cref="MaxTurnDownDb"/> in all. The adaptive station takes its hiss floor once and never moves it down, offers no way to take it again, and calls the channel
-/// busy for ever once the hiss is 10 dB under that floor; 6 dB is safely short of that. Past it, a restart sets the level afresh.</para>
+/// <para><b>Turning down.</b> Never more than <see cref="MaxTurnDownDb"/> in all. The adaptive station's hiss floor follows the hiss upward and never down, so it creeps a few dB above the hiss's mean, and after each
+/// transmission of its own it waits for half a second with no dip 10 dB under that floor before it senses carrier again. A 3 dB turn-down still passes that at once; 4.5 dB takes seconds and 6 dB never does.
+/// Past the bound, a restart sets the level afresh.</para>
+/// <para>The constructor does not touch the mixer: nothing is asked of the card until audio is being processed.</para>
 /// </remarks>
 public sealed class ReceiveLevelSetter
 {
@@ -24,10 +29,19 @@ public sealed class ReceiveLevelSetter
     public const double ToleranceDb = 3.0;
 
     /// <summary>The most the level is turned down after the start, in all, dB.</summary>
-    public const double MaxTurnDownDb = 6.0;
+    public const double MaxTurnDownDb = 3.0;
 
     /// <summary>One step of turning down, dB.</summary>
     public const double TurnDownStepDb = 3.0;
+
+    /// <summary>The most one change raises the level, dB.</summary>
+    public const double MaxRaiseDb = 12.0;
+
+    /// <summary>A hiss under this, dBFS rms, gives the station no floor (on the bench receiver), so carrier is not sensed.</summary>
+    public const double MinimumUsableDbfs = -34.5;
+
+    /// <summary>A hiss over this, dBFS rms, leaves no room for the strongest signals.</summary>
+    public const double MaximumUsableDbfs = -13.0;
 
     /// <summary>The line for silence, a closed squelch or a dead input.</summary>
     public const string NoNoiseLine = "No receiver noise heard: open the squelch, or check the audio lead";
@@ -36,6 +50,9 @@ public sealed class ReceiveLevelSetter
     private const float FullScale = 0.999f;
     private const int StretchBlocks = 10;
     private const int FirstListenBlocks = 40;
+
+    // Other audio this much above the hiss chosen (6 dB, a power ratio of 4) means the channel was not idle.
+    private const double BusyPowerRatio = 3.98;
     private const int FirstListenMostBlocks = 100;
     private const int LaterListenMostBlocks = 40;
     private const int MostSets = 3;
@@ -47,7 +64,9 @@ public sealed class ReceiveLevelSetter
     private const int HoldOffWindows = 5;
 
     private readonly IAlsaMixer? _mixer;
-    private readonly string? _control;
+    private readonly IReadOnlyList<string> _captureControls;
+    private string? _control;
+    private bool _controlSought;
     private readonly Action<string> _say;
     private readonly Func<bool> _operatorSet;
     private readonly int _blockSamples;
@@ -65,6 +84,8 @@ public sealed class ReceiveLevelSetter
     private int _clipped;
     private int _sets;
     private double _expectedDbfs;
+    private double _foundDb;
+    private bool _cappedRaise;
 
     private int _window;
     private readonly long[] _clippedWindows = new long[ClippedWindowsToAct];
@@ -87,7 +108,7 @@ public sealed class ReceiveLevelSetter
         _mixer = mixer;
         _say = say;
         _operatorSet = operatorSet ?? (static () => false);
-        _control = mixer is null ? null : MixerSetup.Find(mixer, captureControls ?? MixerSettings.DefaultCaptureControls);
+        _captureControls = captureControls ?? MixerSettings.DefaultCaptureControls;
         _blockSamples = sampleRate / 10;
         _skip = 2 * _blockSamples;
         ResetBlock();
@@ -98,6 +119,15 @@ public sealed class ReceiveLevelSetter
 
     /// <summary>Completes when <see cref="Ready"/> becomes true. It never does if no audio arrives.</summary>
     public Task Completed => _completed.Task;
+
+    /// <summary>
+    /// The station has been transmitting: the half second that follows is not listened to. A radio's receive audio can thump as it comes back, which is not a signal that clips.
+    /// </summary>
+    public void NoteTransmission()
+    {
+        ResetBlock();
+        _skip = Math.Max(_skip, 5 * _blockSamples);
+    }
 
     /// <summary>Takes a block of received audio.</summary>
     public void Process(ReadOnlySpan<float> samples)
@@ -169,9 +199,10 @@ public sealed class ReceiveLevelSetter
             return;
         }
 
-        if (LoudestHiss() is double level)
+        double? level = LoudestHiss(Math.Max(0, _blocks - FirstListenBlocks), out bool idle);
+        if (level is double hiss && idle)
         {
-            Act(level);
+            Act(hiss);
             return;
         }
 
@@ -193,22 +224,14 @@ public sealed class ReceiveLevelSetter
             return;
         }
 
-        if (first)
-        {
-            _say("Receive level not set: the audio is not steady noise");
-        }
-        else
-        {
-            SayLevel("set", _expectedDbfs);
-        }
-
-        Finish();
+        GiveUp(level is null ? "the audio is not steady noise" : "the channel is not idle");
     }
 
-    private double? LoudestHiss()
+    // The loudest steady second of noise from the block given, and whether nothing else since then stands well above it.
+    private double? LoudestHiss(int from, out bool idle)
     {
         double best = 0;
-        for (int start = 0; start + StretchBlocks <= _blocks; start++)
+        for (int start = from; start + StretchBlocks <= _blocks; start++)
         {
             double sum = 0;
             double min = double.MaxValue;
@@ -229,6 +252,12 @@ public sealed class ReceiveLevelSetter
             }
         }
 
+        idle = true;
+        for (int i = from; i < _blocks; i++)
+        {
+            idle &= _power[i] < BusyPowerRatio * best;
+        }
+
         return best > 0 ? Db(best) : null;
     }
 
@@ -237,9 +266,18 @@ public sealed class ReceiveLevelSetter
         double error = TargetDbfs - level;
         if (_operatorSet())
         {
-            _say(ReadCapture(out double set, out _) ? $"Receive level left as set: capture {Format(set)} dB (hiss at {Format(level, "0")} dBFS)"
-                : $"Receive level left as set (hiss at {Format(level, "0")} dBFS)");
+            string outside = level < MinimumUsableDbfs ? ", too quiet: carrier detection may not work"
+                : level > MaximumUsableDbfs ? ", too loud: strong signals may clip"
+                : "";
+            SayLevel("left as set", level, outside);
             Finish();
+            return;
+        }
+
+        // More than one raise is wanted only if the hiss turned up where the first should have put it.
+        if (_cappedRaise && level < _expectedDbfs - ToleranceDb)
+        {
+            GiveUp("the channel is not idle");
             return;
         }
 
@@ -258,7 +296,15 @@ public sealed class ReceiveLevelSetter
             return;
         }
 
-        double wanted = Math.Clamp(now + error, range!.MinDb, range.MaxDb);
+        if (error > 0 && level + (range!.MaxDb - now) < MinimumUsableDbfs)
+        {
+            double left = Restore() ?? now;
+            _say($"Receive level: hiss is too quiet at {Format(level, "0")} dBFS, more than capture can make up; left at {Format(left)} dB");
+            Finish();
+            return;
+        }
+
+        double wanted = Math.Clamp(now + Math.Min(error, MaxRaiseDb), range!.MinDb, range.MaxDb);
         if (Math.Abs(wanted - now) < 0.5)
         {
             string end = error > 0 ? "maximum" : "minimum";
@@ -269,7 +315,7 @@ public sealed class ReceiveLevelSetter
 
         if (_sets == MostSets)
         {
-            SayLevel("set", level);
+            _say($"Receive level: hiss is still {way} at {Format(level, "0")} dBFS, capture left at {Format(now)} dB");
             Finish();
             return;
         }
@@ -281,21 +327,59 @@ public sealed class ReceiveLevelSetter
             return;
         }
 
-        _sets++;
+        if (_sets++ == 0)
+        {
+            _foundDb = now;
+        }
+
+        _cappedRaise = error > MaxRaiseDb;
         _expectedDbfs = level + (wanted - now);
         _blocks = 0;
         _skip = 3 * _blockSamples;
     }
 
-    private void SayLevel(string what, double level) => _say(
+    // No pass worth setting from: the level goes back to what it was found at.
+    private void GiveUp(string why)
+    {
+        double? restored = Restore();
+        if (_operatorSet())
+        {
+            _say(ReadCapture(out double set, out _) ? $"Receive level left as set: capture {Format(set)} dB" : "Receive level left as set");
+        }
+        else
+        {
+            _say(restored is double db ? $"Receive level not set: {why}; left at {Format(db)} dB" : $"Receive level not set: {why}");
+        }
+
+        Finish();
+    }
+
+    // Undoes this start's changes, unless the operator has since chosen a level.
+    private double? Restore()
+    {
+        if (_sets == 0 || _operatorSet() || !_mixer!.TrySetDb(_control!, MixerDirection.Capture, _foundDb))
+        {
+            return null;
+        }
+
+        return _foundDb;
+    }
+
+    private void SayLevel(string what, double level, string also = "") => _say(
         ReadCapture(out double db, out _)
-            ? $"Receive level {what}: capture {Format(db)} dB (hiss at {Format(level, "0")} dBFS)"
-            : $"Receive level {what} (hiss at {Format(level, "0")} dBFS)");
+            ? $"Receive level {what}: capture {Format(db)} dB (hiss at {Format(level, "0")} dBFS){also}"
+            : $"Receive level {what} (hiss at {Format(level, "0")} dBFS){also}");
 
     private bool ReadCapture(out double decibels, out MixerDbRange? range)
     {
         decibels = 0;
         range = null;
+        if (_mixer is not null && !_controlSought)
+        {
+            _controlSought = true;
+            _control = MixerSetup.Find(_mixer, _captureControls);
+        }
+
         if (_mixer is null || _control is null)
         {
             return false;
@@ -373,6 +457,14 @@ public sealed class ReceiveLevelSetter
         }
 
         double read = ReadCapture(out double after, out _) ? after : wanted;
+        if (now - read < 0.5 || _turnedDown + (now - read) > MaxTurnDownDb + 0.5)
+        {
+            // The card's steps are too coarse: it did not move, or moved past the bound.
+            _mixer.TrySetDb(_control!, MixerDirection.Capture, now);
+            SayClipping("Receive audio clipping: turn the radio's receive audio down");
+            return;
+        }
+
         _turnedDown += Math.Max(now - read, 0);
         _say($"Receive audio clipping: capture turned down to {Format(read)} dB");
     }

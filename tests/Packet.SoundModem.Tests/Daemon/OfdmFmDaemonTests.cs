@@ -171,9 +171,9 @@ public class OfdmFmDaemonTests : IDisposable
     }
 
     [Theory]
-    [InlineData(null, null, "ofdm-fm: Receive level set: capture 21 dB (hiss at -24 dBFS)")]
-    [InlineData(5.0, null, "ofdm-fm: Receive level left as set: capture 5 dB (hiss at -40 dBFS)")]
-    [InlineData(null, 5.0, "ofdm-fm: Receive level left as set: capture 5 dB (hiss at -40 dBFS)")]
+    [InlineData(null, null, "ofdm-fm: Receive level set: capture 20 dB (hiss at -24 dBFS)")]
+    [InlineData(5.0, null, "ofdm-fm: Receive level left as set: capture 5 dB (hiss at -30 dBFS)")]
+    [InlineData(null, 5.0, "ofdm-fm: Receive level left as set: capture 5 dB (hiss at -30 dBFS)")]
     public void The_Receive_Level_Is_Set_Unless_The_Operator_Chose_One(double? configured, double? remembered, string expected)
     {
         var channel = new SoundModemChannel(48000);
@@ -191,10 +191,10 @@ public class OfdmFmDaemonTests : IDisposable
             card, new AlsaMixerConfig { CaptureGainDb = configured, StateFile = state }, "soundmodem.json", "card", _ => { }, out _)!;
         using var service = new OfdmFmStationService(channel, config, journal, page: null, options: new() { RunJobsInline = true });
         service.SetReceiveLevel(soundCard: true, card, runtime, 48000, captureControls: null);
-        var air = new HissSource(card) { AtZeroDb = -40 - (card.CaptureDb("Mic")!.Value) };
-        if (expected.Contains("set: capture 21", StringComparison.Ordinal))
+        var air = new HissSource(card) { AtZeroDb = -30 - (card.CaptureDb("Mic")!.Value) };
+        if (expected.Contains("set: capture 20", StringComparison.Ordinal))
         {
-            air.AtZeroDb = -45;
+            air.AtZeroDb = -44;
         }
 
         for (int i = 0; i < 60; i++)

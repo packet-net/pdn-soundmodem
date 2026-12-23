@@ -21,13 +21,13 @@ public class ReceiveLevelSetterTests
     [Fact]
     public void Hiss_too_quiet_is_brought_up_to_the_target()
     {
-        (ReceiveLevelSetter setter, HissSource air) = Start(-45);
+        (ReceiveLevelSetter setter, HissSource air) = Start(-44);
 
         air.Feed(setter, 6);
 
         setter.Ready.Should().BeTrue();
-        Capture.Should().Be(21);
-        _said.Should().Equal("Receive level set: capture 21 dB (hiss at -24 dBFS)");
+        Capture.Should().Be(20);
+        _said.Should().Equal("Receive level set: capture 20 dB (hiss at -24 dBFS)");
     }
 
     [Fact]
@@ -139,6 +139,8 @@ public class ReceiveLevelSetterTests
 
         air.AtZeroDb = -32;
         air.Feed(setter, 3);
+        setter.Ready.Should().BeFalse("the tone is still within the last four seconds");
+        air.Feed(setter, 2);
 
         Capture.Should().Be(8);
         _said.Should().Equal("Receive level good: capture 8 dB (hiss at -24 dBFS)");
@@ -209,13 +211,13 @@ public class ReceiveLevelSetterTests
     [Fact]
     public void An_operator_set_level_is_left_alone()
     {
-        (ReceiveLevelSetter setter, HissSource air) = Start(-48, operatorSet: () => true);
+        (ReceiveLevelSetter setter, HissSource air) = Start(-40, operatorSet: () => true);
 
         air.Feed(setter, 6);
 
         setter.Ready.Should().BeTrue();
         Capture.Should().Be(8);
-        _said.Should().Equal("Receive level left as set: capture 8 dB (hiss at -40 dBFS)");
+        _said.Should().Equal("Receive level left as set: capture 8 dB (hiss at -32 dBFS)");
 
         for (int i = 0; i < 6; i++)
         {
@@ -305,7 +307,7 @@ public class ReceiveLevelSetterTests
     }
 
     [Fact]
-    public void Turning_down_stops_at_6_dB_and_nothing_is_ever_turned_up()
+    public void Turning_down_stops_at_3_dB_and_nothing_is_ever_turned_up()
     {
         (ReceiveLevelSetter setter, HissSource air) = Settled();
 
@@ -314,17 +316,173 @@ public class ReceiveLevelSetterTests
             Clip(setter, air);
         }
 
-        Capture.Should().Be(2);
+        Capture.Should().Be(5);
         _said.Should().Equal(
             "Receive audio clipping: capture turned down to 5 dB",
-            "Receive audio clipping: capture turned down to 2 dB",
             "Receive audio still clipping: restart to set the level again");
 
         air.AtZeroDb = -60;
         air.Feed(setter, 60);
         air.AtZeroDb = -200;
         air.Feed(setter, 60);
-        Capture.Should().Be(2);
-        _said.Should().HaveCount(3);
+        Capture.Should().Be(5);
+        _said.Should().HaveCount(2);
+    }
+
+    // Speech on the channel: 1.5 s of uneven audio, then a 1.2 s pause in which the receiver is quiet, over and over.
+    private void Speech(ReceiveLevelSetter setter, HissSource air, double pauseDbfs)
+    {
+        for (int i = 0; i < 270; i++)
+        {
+            air.AtZeroDb = (i % 27 < 15 ? (i % 2 == 0 ? -30 : -38) : pauseDbfs) - Capture;
+            setter.Process(air.Noise(0.1));
+        }
+    }
+
+    [Theory]
+    [InlineData(-50)]
+    [InlineData(-46)]
+    public void The_pauses_in_speech_are_not_taken_for_hiss(double pauseDbfs)
+    {
+        (ReceiveLevelSetter setter, HissSource air) = Start(0);
+
+        Speech(setter, air, pauseDbfs);
+
+        setter.Ready.Should().BeTrue();
+        Capture.Should().Be(8);
+        _said.Should().Equal("Receive level not set: the channel is not idle");
+    }
+
+    [Fact]
+    public void A_carrier_residual_too_quiet_to_be_made_usable_leaves_the_level()
+    {
+        (ReceiveLevelSetter setter, HissSource air) = Start(-62);
+
+        air.Feed(setter, 6);
+
+        Capture.Should().Be(8);
+        _said.Should().Equal("Receive level: hiss is too quiet at -54 dBFS, more than capture can make up; left at 8 dB");
+    }
+
+    [Fact]
+    public void One_raise_is_12_dB_and_a_carrier_that_then_goes_is_followed_back_down()
+    {
+        (ReceiveLevelSetter setter, HissSource air) = Start(-54);
+        air.Feed(setter, 4.2);
+        Capture.Should().Be(20, "one raise is at most 12 dB");
+        setter.Ready.Should().BeFalse();
+
+        air.AtZeroDb = -32;
+        air.Feed(setter, 6);
+
+        Capture.Should().Be(8);
+        _said.Should().Equal("Receive level set: capture 8 dB (hiss at -24 dBFS)");
+    }
+
+    [Fact]
+    public void A_further_raise_needs_hiss_where_the_first_should_have_put_it()
+    {
+        (ReceiveLevelSetter setter, HissSource air) = Start(-54);
+        air.Feed(setter, 4.2);
+        Capture.Should().Be(20);
+
+        air.AtZeroDb = -64;
+        air.Feed(setter, 6);
+
+        Capture.Should().Be(8, "back to the level as found");
+        _said.Should().Equal("Receive level not set: the channel is not idle; left at 8 dB");
+    }
+
+    [Fact]
+    public void Audio_that_turns_unsteady_after_a_change_puts_the_level_back_and_prints_no_unmeasured_level()
+    {
+        (ReceiveLevelSetter setter, HissSource air) = Start(-44);
+        air.Feed(setter, 4.2);
+        Capture.Should().Be(20);
+
+        for (int i = 0; i < 60; i++)
+        {
+            air.AtZeroDb = i % 2 == 0 ? -45 : -35;
+            setter.Process(air.Noise(0.1));
+        }
+
+        Capture.Should().Be(8);
+        _said.Should().Equal("Receive level not set: the audio is not steady noise; left at 8 dB");
+    }
+
+    [Fact]
+    public void A_card_that_takes_writes_and_does_not_act_is_said_to_be_still_too_quiet()
+    {
+        var mixer = new FakeMixer("hw:1", new FakeControl
+        {
+            Name = "Mic",
+            Capture = new FakeLevel { Min = 0, Max = 35, Raw = 12, MinDb = -12, MaxDb = 23 },
+            IgnoresWrites = true,
+        });
+        ReceiveLevelSetter setter = Setter(mixer);
+
+        new HissSource(null) { AtZeroDb = -34 }.Feed(setter, 12);
+
+        _said.Should().Equal("Receive level: hiss is still too quiet at -34 dBFS, capture left at 0 dB");
+    }
+
+    [Theory]
+    [InlineData(-53, "Receive level left as set: capture 8 dB (hiss at -45 dBFS), too quiet: carrier detection may not work")]
+    [InlineData(-18, "Receive level left as set: capture 8 dB (hiss at -10 dBFS), too loud: strong signals may clip")]
+    public void An_operator_level_outside_the_working_range_is_said_so(double atZeroDb, string line)
+    {
+        (ReceiveLevelSetter setter, HissSource air) = Start(atZeroDb, operatorSet: () => true);
+
+        air.Feed(setter, 6);
+
+        Capture.Should().Be(8);
+        _said.Should().Equal(line);
+    }
+
+    [Fact]
+    public void Thumps_in_the_half_second_after_a_transmission_are_not_clipping()
+    {
+        (ReceiveLevelSetter setter, HissSource air) = Settled();
+
+        for (int i = 0; i < 6; i++)
+        {
+            setter.NoteTransmission();
+            Clip(setter, air);
+        }
+
+        Capture.Should().Be(8);
+
+        // The same samples with no transmission before them do count.
+        for (int i = 0; i < 3; i++)
+        {
+            Clip(setter, air);
+        }
+
+        Capture.Should().Be(5);
+    }
+
+    [Theory]
+    [InlineData(8.0)]
+    [InlineData(23.0)]
+    public void A_card_whose_steps_are_too_coarse_to_stay_within_the_bound_is_not_turned_down(double maxDb)
+    {
+        // Five steps from -12 dB: 4 dB each (3 dB rounds to one of them, past the bound) or 7 dB each (3 dB rounds to none).
+        var mixer = new FakeMixer("hw:1", new FakeControl
+        {
+            Name = "Mic",
+            Capture = new FakeLevel { Min = 0, Max = 5, Raw = 5, MinDb = -12, MaxDb = maxDb },
+        });
+        ReceiveLevelSetter setter = Setter(mixer);
+        var air = new HissSource(null) { AtZeroDb = -24 };
+        air.Feed(setter, 4.2);
+        _said.Clear();
+
+        for (int i = 0; i < 6; i++)
+        {
+            Clip(setter, air);
+        }
+
+        mixer.CaptureDb("Mic").Should().Be(maxDb);
+        _said.Should().Equal("Receive audio clipping: turn the radio's receive audio down");
     }
 }
