@@ -16,7 +16,7 @@ internal static class Usage
           pdn-ofdm answer --device SPEC --ptt SPEC --call CALL [--once] [OPTIONS]
           pdn-ofdm call   --device SPEC --ptt SPEC --call CALL --to CALLSIGN [--get BYTES] [OPTIONS]
           pdn-ofdm tone   --device SPEC --ptt SPEC --call CALL (--channel 12.5|25 | --deviation KHZ)
-                          [--seconds N] [--level DB] [--log FILE]
+                          [--seconds N] [--level DB] [--carrier SPEC] [--log FILE]
           pdn-ofdm formats [--size BYTES]
           pdn-ofdm --version
 
@@ -34,7 +34,7 @@ internal static class Usage
                            traffic: how long to send (default 300).
           --get BYTES      call: ask for BYTES, time them and disconnect.
           --channel 12.5|25
-                           tone: the channel spacing; bursts peak at 3.0 or 5.0 kHz.
+                           tone: the channel spacing; bursts peak at 2.5 or 5.0 kHz.
           --deviation KHZ  tone: the peak deviation wanted of the bursts, 0.5 to 7.5.
           --seconds N      tone: how long to send it (default 20, 1 to 25).
           --once           answer: stop after the first session has ended.
@@ -44,7 +44,8 @@ internal static class Usage
           --format N       send: the standard format to use, whatever the link knows.
           --level DB       Scale the modem's bursts by DB from its own level
                            (default 0; -60 to +0.4, its peak being 0.95).
-                           The Morse identification keeps its own level.
+                           The Morse identification keeps its own level,
+                           except with tone, which scales it too.
           --occupied-bandwidth-khz KHZ
                            The station's occupied bandwidth, ITU 99 percent power,
                            in kHz: an emission limit, not a channel spacing. 11 for

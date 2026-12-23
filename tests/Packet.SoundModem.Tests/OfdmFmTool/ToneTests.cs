@@ -2,8 +2,10 @@ using AwesomeAssertions;
 using M0LTE.Radio.Audio;
 using Microsoft.Extensions.Time.Testing;
 using Packet.SoundModem.Audio;
+using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Daemon;
 using Packet.SoundModem.Ident;
+using Packet.SoundModem.Modems.OfdmFmStation;
 using Packet.SoundModem.OfdmFmTool;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;
@@ -14,7 +16,7 @@ public class ToneTests
     private const int Rate = 48000;
 
     [Theory]
-    [InlineData(3.0, 1050.4)]
+    [InlineData(2.5, 875.4)]
     [InlineData(5.0, 1750.7)]
     public void The_tone_nulls_where_the_bursts_peak_at_the_target(double deviationKhz, double expectedHz)
     {
@@ -25,17 +27,19 @@ public class ToneTests
     }
 
     [Fact]
-    public void The_figures_agree_with_the_trial_page()
+    public void The_targets_are_the_usual_maximum_on_12_5_kHz_and_the_trial_page_figure_on_25_kHz()
     {
-        // docs/17-trial-ofdm-fm.md: 1746 Hz on 25 kHz; on 12.5 kHz the 999 Hz preset, "about a fifth below", the nearest one the page offers.
+        DeviationTone.Deviation12Khz5.Should().Be(2.5);
+
+        // docs/17-trial-ofdm-fm.md: 1746 Hz on 25 kHz.
         DeviationTone.ToneHz(DeviationTone.Deviation25Khz).Should().BeApproximately(1746, 1746 * 0.005);
-        DeviationTone.ToneHz(DeviationTone.Deviation12Khz5).Should().BeApproximately(999, 999 * 0.06);
     }
 
     [Fact]
     public void Channel_spacing_and_deviation_are_two_ways_to_say_the_target()
     {
-        Parse("--channel 12.5").Options!.DeviationKhz.Should().Be(3.0);
+        Parse("--channel 12.5").Options!.DeviationKhz.Should().Be(2.5);
+        Parse("--channel 25 --carrier tait:/dev/ttyUSB1").Options!.Carrier.Should().Be("tait:/dev/ttyUSB1");
         Parse("--channel 25").Options!.DeviationKhz.Should().Be(5.0);
         Parse("--deviation 2.5").Options!.DeviationKhz.Should().Be(2.5);
         Parse("--channel 25").Options!.ToneSeconds.Should().Be(20);
@@ -43,8 +47,9 @@ public class ToneTests
     }
 
     [Theory]
-    [InlineData("", "tone needs one of")]
-    [InlineData("--channel 25 --deviation 3", "tone needs one of")]
+    [InlineData("", "tone needs --channel 12.5|25 or --deviation KHZ")]
+    [InlineData("--channel 25 --deviation 3", "tone needs --channel 12.5|25 or --deviation KHZ, not both")]
+    [InlineData("--channel 25 --record a.wav", "--record does not apply to tone")]
     [InlineData("--channel 20", "--channel is 12.5 or 25")]
     [InlineData("--deviation 0.4", "--deviation needs")]
     [InlineData("--deviation 7.6", "--deviation needs")]
@@ -71,7 +76,7 @@ public class ToneTests
     }
 
     [Theory]
-    [InlineData("--channel 12.5", 1050.4, 0.0)]
+    [InlineData("--channel 12.5", 875.4, 0.0)]
     [InlineData("--channel 25", 1750.7, -6.0)]
     public async Task A_run_sends_the_callsign_then_the_tone_and_nothing_else(string target, double hz, double levelDb)
     {
@@ -80,23 +85,28 @@ public class ToneTests
         int exit = await rig.Run.WaitAsync(Rig.Patience);
 
         exit.Should().Be(0);
-        rig.Events.Should().Equal("key", "drain", "unkey", "key", "drain", "unkey", "unkey");
+        rig.Events.Should().Equal("key", "drain", "unkey", "key", "drain", "unkey", "unkey", "unkey");
         float[][] keyups = rig.Output.Keyups;
         keyups.Should().HaveCount(2);
 
-        // The Morse keeps its own level; 300 ms of TXDELAY silence leads each keyup and 20 ms of tail ends it.
-        float[] morse = MorseGenerator.Real("G4ABC-1", 1500, 0.8, 20, Rate);
+        // --level scales the Morse with the tone; 300 ms of TXDELAY silence leads each keyup and 20 ms of tail ends it.
+        double gain = Math.Pow(10, levelDb / 20);
+        float[] morse = MorseGenerator.Real("G4ABC-1", 1500, 0.8 * gain, 20, Rate);
+        ((double)keyups[0].Max(MathF.Abs)).Should().BeApproximately(0.8 * gain, 0.0005);
         keyups[0].Should().Equal([.. new float[Rate * 300 / 1000], .. morse, .. new float[Rate * 20 / 1000]]);
 
         float[] tone = keyups[1];
         tone.Should().HaveCount((Rate * 320 / 1000) + (2 * Rate));
         tone[..(Rate * 300 / 1000)].Should().OnlyContain(sample => sample == 0);
         float[] steady = tone[(Rate * 300 / 1000)..^(Rate * 20 / 1000)];
-        ((double)steady.Max(MathF.Abs)).Should().BeApproximately(0.8 * Math.Pow(10, levelDb / 20), 0.0005);
+        ((double)steady.Max(MathF.Abs)).Should().BeApproximately(0.8 * gain, 0.0005);
         DominantHz(steady).Should().BeApproximately(hz, 1);
 
         rig.Lines.Should().Contain(line => line.EndsWith("Identified in Morse as G4ABC-1", StringComparison.Ordinal));
-        rig.Lines.Should().Contain(line => line.Contains($"Tone {hz:0} Hz for 2 s: raise the transmit level", StringComparison.Ordinal));
+        string khz = levelDb == 0 ? "2.5" : "5.0";
+        rig.Lines.Should().Contain(line => line.EndsWith($"Transmitting without listening first: G4ABC-1 in Morse, then {hz:0} Hz for 2 s. Ctrl-C stops.", StringComparison.Ordinal));
+        rig.Lines.Should().Contain(line => line.EndsWith($"Tone {hz:0} Hz for 2 s. Watch the carrier on an SDR waterfall or through a narrow CW filter.", StringComparison.Ordinal));
+        rig.Lines.Should().Contain(line => line.EndsWith($"Raise the radio or sound card level from low until the carrier first vanishes: the modem's bursts then peak at {khz} kHz.", StringComparison.Ordinal));
         rig.Lines[^1].Should().EndWith("Tone stopped; PTT released");
         Directory.GetFiles(Path.Combine(rig.State, "pdn-ofdm")).Should().ContainSingle()
             .Which.Should().Match(path => File.ReadAllText(path).StartsWith("morse "));
@@ -144,6 +154,131 @@ public class ToneTests
         rig.Lines[^1].Should().EndWith("Stopped before the tone; PTT released");
     }
 
+    [Fact]
+    public async Task The_warning_is_printed_before_anything_has_been_sent()
+    {
+        await using var rig = new Rig("--channel 12.5 --seconds 1", blockKeyup: 1);
+        await rig.Output.Blocked.Task.WaitAsync(Rig.Patience);
+
+        await rig.Warned.Task.WaitAsync(Rig.Patience);
+        rig.Lines.Should().NotContain(line => line.Contains("Identified", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(899, false)]
+    [InlineData(901, true)]
+    [InlineData(2400, true)]
+    public async Task The_callsign_is_sent_again_only_after_the_identification_interval(int secondsAgo, bool sent)
+    {
+        await using var rig = new Rig("--channel 12.5 --seconds 1", morseSecondsAgo: secondsAgo);
+
+        (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
+
+        rig.Events.Count(e => e == "key").Should().Be(sent ? 2 : 1);
+        rig.Lines.Should().Contain(line => line.EndsWith(
+            sent ? "first: G4ABC-1 in Morse, then 875 Hz for 1 s. Ctrl-C stops." : "first: 875 Hz for 1 s. Ctrl-C stops.", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task With_a_busy_carrier_it_waits_for_a_clear_channel()
+    {
+        var carrier = new FakeCarrier();
+        await using var rig = new Rig("--channel 12.5 --seconds 1 --carrier tait:/dev/fake", carrier: carrier);
+        await rig.Warned.Task.WaitAsync(Rig.Patience);
+        await carrier.Asked.Task.WaitAsync(Rig.Patience);
+
+        for (int slot = 0; slot < 20; slot++)
+        {
+            rig.Clock.Advance(TimeSpan.FromMilliseconds(100));
+        }
+
+        rig.Events.Should().BeEmpty("the channel is busy");
+        rig.Lines.Should().Contain(line => line.EndsWith("Waiting for a clear channel, then G4ABC-1 in Morse, then 875 Hz for 1 s. Ctrl-C stops.", StringComparison.Ordinal));
+        carrier.Clear();
+        await rig.AdvanceUntilKeyedAsync();
+        (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
+        rig.Events.Count(e => e == "key").Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_ptt_that_will_not_key_sends_nothing_further()
+    {
+        await using var rig = new Rig("--channel 12.5 --seconds 1", failKey: 1);
+
+        (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(1);
+
+        rig.Events.Count(e => e == "key").Should().Be(1);
+        rig.Output.Keyups.Sum(k => k.Length).Should().Be(0);
+        rig.Lines.Should().ContainSingle(line => line.EndsWith("ptt: stuck", StringComparison.Ordinal));
+        rig.Lines.Should().NotContain(line => line.Contains("PTT released", StringComparison.Ordinal) || line.Contains("Identified", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(1, false, 1)]
+    [InlineData(1, true, 1)]
+    [InlineData(2, false, 2)]
+    [InlineData(2, true, 2)]
+    public async Task A_ptt_that_will_not_unkey_is_said_once_and_nothing_further_is_sent(int failUnkey, bool forGood, int keys)
+    {
+        await using var rig = new Rig("--channel 12.5 --seconds 1", failUnkey: failUnkey, forGood: forGood);
+
+        (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(1);
+
+        rig.Events.Count(e => e == "key").Should().Be(keys);
+        rig.Lines.Should().ContainSingle(line => line.Contains("PTT release failed", StringComparison.Ordinal))
+            .Which.Should().EndWith("PTT release failed: check the radio");
+        rig.Lines.Should().NotContain(line => line.Contains("PTT released", StringComparison.Ordinal) || line.Contains("ptt: ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(1, false, 1)]
+    [InlineData(2, false, 2)]
+    [InlineData(1, true, 1)]
+    public async Task An_audio_output_that_throws_is_said_in_one_line_with_the_ptt_released(int keyup, bool onDrain, int keys)
+    {
+        await using var rig = new Rig("--channel 12.5 --seconds 1", failWrite: onDrain ? 0 : keyup, failDrain: onDrain ? keyup : 0);
+
+        (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(1);
+
+        rig.Events.Count(e => e == "key").Should().Be(keys);
+        rig.Events[^1].Should().Be("unkey");
+        rig.Lines.Should().ContainSingle(line => line.Contains("fail", StringComparison.Ordinal))
+            .Which.Should().EndWith("Transmit failed: gone; PTT released");
+    }
+
+    [Theory]
+    [InlineData(true, "Hung up; PTT released, stopping")]
+    [InlineData(false, "Hung up; PTT release failed: check the radio, stopping")]
+    public void Stopping_says_released_only_when_it_was(bool confirmed, string expected)
+    {
+        var said = new List<string>();
+        using var stopping = new Stopping(new FakeTimeProvider(), said.Add, _ => { });
+        stopping.Arm(() => { }, said.Add, confirmed: () => confirmed);
+
+        stopping.HangUp();
+
+        said.Should().Equal(expected);
+    }
+
+    private sealed class FakeCarrier : IChannelBusySource
+    {
+        private volatile bool _busy = true;
+
+        public TaskCompletionSource Asked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool? Busy
+        {
+            get
+            {
+                Asked.TrySetResult();
+                return _busy;
+            }
+        }
+
+        public void Clear() => _busy = false;
+    }
+
     private static ParseResult Parse(string rest) =>
         CommandLine.Parse(["tone", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC-1", .. rest.Split(' ', StringSplitOptions.RemoveEmptyEntries)]);
 
@@ -171,13 +306,39 @@ public class ToneTests
         private readonly List<string> _events = [];
         private readonly List<string> _lines = [];
 
-        public Rig(string arguments, int blockKeyup = 0, int holdDrain = 0)
+        public Rig(
+            string arguments, int blockKeyup = 0, int holdDrain = 0, int failWrite = 0, int failDrain = 0, int failKey = 0, int failUnkey = 0, bool forGood = false,
+            int? morseSecondsAgo = null, IChannelBusySource? carrier = null)
         {
-            var clock = new FakeTimeProvider();
-            Output = new FakeOutput(this, blockKeyup, holdDrain);
-            Stopping = new Stopping(clock, Say, _ => { });
-            var device = new FakeDevice(new FakePtt(this), Output);
-            Run = Runner.RunAsync(Parse(arguments).Options!, clock, Stopping, Say, (_, _) => device, name => name == "XDG_STATE_HOME" ? State : null);
+            Output = new FakeOutput(this, blockKeyup, holdDrain, failWrite, failDrain);
+            Stopping = new Stopping(Clock, Say, _ => { });
+            var device = new FakeDevice(new FakePtt(this, failKey, failUnkey, forGood), Output);
+            if (morseSecondsAgo is int ago)
+            {
+                var note = new IdentificationNote(Path.Combine(State, "pdn-ofdm", IdentificationNote.FileName("G4ABC-1", "d")), Clock, _ => { });
+                note.WriteMorse(Clock.GetUtcNow() - TimeSpan.FromSeconds(ago));
+            }
+
+            Run = Runner.RunAsync(
+                Parse(arguments).Options!, Clock, Stopping, Say, (_, _) => device, name => name == "XDG_STATE_HOME" ? State : null,
+                carrier is null ? null : () => carrier);
+        }
+
+        public FakeTimeProvider Clock { get; } = new();
+
+        /// <summary>Completes when the line saying it is about to transmit has been printed.</summary>
+        public TaskCompletionSource Warned { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Moves the fake clock on a slot at a time until the transmitter keys, and no further: a key-up is timed on the same clock.</summary>
+        public async Task AdvanceUntilKeyedAsync()
+        {
+            using var patience = new CancellationTokenSource(Patience);
+            while (!Run.IsCompleted && Events.Length == 0)
+            {
+                patience.Token.ThrowIfCancellationRequested();
+                Clock.Advance(TimeSpan.FromMilliseconds(100));
+                await Task.Yield();
+            }
         }
 
         public string State { get; } = Path.Combine(Path.GetTempPath(), $"pdn-ofdm-tone-{Guid.NewGuid():N}");
@@ -224,6 +385,11 @@ public class ToneTests
             {
                 _lines.Add(line);
             }
+
+            if (line.Contains("Ctrl-C stops.", StringComparison.Ordinal))
+            {
+                Warned.TrySetResult();
+            }
         }
 
         public async ValueTask DisposeAsync()
@@ -238,20 +404,35 @@ public class ToneTests
         }
     }
 
-    private sealed class FakePtt(Rig rig) : IPttControl
+    private sealed class FakePtt(Rig rig, int failKey, int failUnkey, bool forGood) : IPttControl
     {
+        private int _keys;
+        private int _unkeys;
+
         public void Key()
         {
             rig.Output.Begin();
             rig.Note("key");
+            if (Interlocked.Increment(ref _keys) == failKey)
+            {
+                throw new IOException("stuck");
+            }
         }
 
         // Stopping releases on a thread of its own, which tells that release from the run's own.
-        public void Unkey() => rig.Note(Thread.CurrentThread.Name == "ptt-release" ? "unkey by stop" : "unkey");
+        public void Unkey()
+        {
+            rig.Note(Thread.CurrentThread.Name == "ptt-release" ? "unkey by stop" : "unkey");
+            int unkeys = Interlocked.Increment(ref _unkeys);
+            if (failUnkey > 0 && (unkeys == failUnkey || (forGood && unkeys > failUnkey)))
+            {
+                throw new IOException("stuck");
+            }
+        }
     }
 
     /// <summary>Keeps what each keyup wrote; can hold the first write, or the drain, of one keyup until let go.</summary>
-    private sealed class FakeOutput(Rig rig, int blockKeyup, int holdDrain) : IAudioOutput
+    private sealed class FakeOutput(Rig rig, int blockKeyup, int holdDrain, int failWrite, int failDrain) : IAudioOutput
     {
         private readonly ManualResetEventSlim _letGo = new();
         private readonly Lock _gate = new();
@@ -289,6 +470,11 @@ public class ToneTests
                 keyup = _keyups.Count;
             }
 
+            if (keyup == failWrite)
+            {
+                throw new IOException("gone");
+            }
+
             if (keyup == blockKeyup && !_letGo.IsSet)
             {
                 Blocked.TrySetResult();
@@ -308,6 +494,11 @@ public class ToneTests
             {
                 Blocked.TrySetResult();
                 _letGo.Wait();
+            }
+
+            if (keyup == failDrain)
+            {
+                throw new IOException("gone");
             }
 
             rig.Note("drain");

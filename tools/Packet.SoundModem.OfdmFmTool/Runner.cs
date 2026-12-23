@@ -29,7 +29,7 @@ internal static class Runner
 {
     private const int Rate = 48000;
 
-    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null)
+    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null)
     {
         FileStream? logFile = null;
         StreamWriter? fileWriter = null;
@@ -52,7 +52,7 @@ internal static class Runner
         log.Write(Versions.Line());
         try
         {
-            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable);
+            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener);
         }
         finally
         {
@@ -107,7 +107,7 @@ internal static class Runner
         return owned;
     }
 
-    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment)
+    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener)
     {
         bool canTransmit = options.Ptt is not null;
         PttConfig? pttConfig = null;
@@ -142,9 +142,10 @@ internal static class Runner
         // The command's stop: asked for, or a fault. The device, the receiver and the transmitter run on their own until the command has returned.
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
         using var running = new CancellationTokenSource();
-        IChannelBusySource? carrier = null;
+        // A test stands in for the radio's carrier indication; the tool opens the one --carrier names.
+        IChannelBusySource? carrier = options.Carrier is null ? null : carrierOpener?.Invoke();
         bool audioFallback = true;
-        using IDisposable? carrierLifetime = OpenCarrier(options.Carrier, log, ref carrier, ref audioFallback);
+        using IDisposable? carrierLifetime = carrierOpener is null ? OpenCarrier(options.Carrier, log, ref carrier, ref audioFallback) : null;
         var channel = new SoundModemChannel(Rate, time, channelBusySource: carrier, audioFallback: audioFallback);
         if (!canTransmit)
         {
@@ -211,7 +212,8 @@ internal static class Runner
 
         if (canTransmit)
         {
-            log.Write($"Transmit level {options.TransmitLevelDb.ToString("0.0", CultureInfo.InvariantCulture)} dB (the modem's bursts are -12.8 dBFS rms and at most 0.95 peak; the Morse identification is not scaled)");
+            string applies = options.Verb == Verb.Tone ? "scales the tone and the Morse" : "the modem's bursts are -12.8 dBFS rms and at most 0.95 peak; the Morse identification is not scaled";
+            log.Write($"Transmit level {options.TransmitLevelDb.ToString("0.0", CultureInfo.InvariantCulture)} dB ({applies})");
         }
 
         if (options.OccupiedBandwidthKhz is double occupiedBandwidthKhz)
@@ -225,8 +227,8 @@ internal static class Runner
             log.Write(stalled);
             faulted = true;
             cancellation.Cancel();
-        });
-        stopping.Arm(transmitter.Release, log.Write, releaseBeforeSay: options.Verb is not (Verb.Answer or Verb.Call));
+        }, log.Write);
+        stopping.Arm(() => transmitter.Release(), log.Write, releaseBeforeSay: options.Verb is not (Verb.Answer or Verb.Call), () => transmitter.ReleaseConfirmed);
         EventHandler exitRelease = (_, _) => transmitter.Release();
         UnhandledExceptionEventHandler crashRelease = (_, _) => transmitter.Release();
         AppDomain.CurrentDomain.ProcessExit += exitRelease;
@@ -255,14 +257,26 @@ internal static class Runner
                 channel.KeyedReceiveBlock += recorder.Keyed;
             }
 
-            channel.PttFailed += failure => log.Write($"ptt: {failure.Message}");
+            // tone prints one line for a PTT that will not unkey, which is the transmitter's.
+            channel.PttFailed += failure =>
+            {
+                if (options.Verb != Verb.Tone || !transmitter.UnkeyFailed)
+                {
+                    log.Write($"ptt: {failure.Message}");
+                }
+            };
             if (canTransmit)
             {
                 transmitter.Start(channel, opened.Playback);
                 _ = transmitter.Loop.ContinueWith(
                     failed =>
                     {
-                        log.Write($"transmit: the audio output failed: {failed.Exception!.GetBaseException().Message}");
+                        // tone says this itself, once the PTT is released.
+                        if (options.Verb != Verb.Tone)
+                        {
+                            log.Write($"transmit: the audio output failed: {failed.Exception!.GetBaseException().Message}");
+                        }
+
                         faulted = true;
                         cancellation.Cancel();
                     },
@@ -283,7 +297,7 @@ internal static class Runner
                     return 2;
                 }
 
-                int toned = await ToneCommand.RunAsync(options, channel, note, log, time, cancellation.Token);
+                int toned = await ToneCommand.RunAsync(options, channel, transmitter, note, log, time, cancellation.Token);
                 return faulted ? 1 : toned;
             }
 

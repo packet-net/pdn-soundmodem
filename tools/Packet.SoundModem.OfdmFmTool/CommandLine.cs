@@ -225,7 +225,7 @@ internal static class CommandLine
                 "--get" => verb == Verb.Call,
                 "--format" => verb == Verb.Send,
                 "--channel" or "--deviation" or "--seconds" => verb == Verb.Tone,
-                "--device" or "--ptt" or "--call" or "--level" or "--log" => true,
+                "--device" or "--ptt" or "--call" or "--level" or "--log" or "--carrier" => true,
                 _ => verb != Verb.Tone,
             };
             if (!applies)
@@ -304,7 +304,7 @@ internal static class CommandLine
             bool direct = values.TryGetValue("--deviation", out string? deviationText);
             if (spaced == direct)
             {
-                return ParseResult.Fail("tone needs one of --channel 12.5|25 and --deviation KHZ");
+                return ParseResult.Fail("tone needs --channel 12.5|25 or --deviation KHZ" + (spaced ? ", not both" : ""));
             }
 
             if (spaced)
