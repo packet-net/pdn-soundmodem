@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -30,12 +31,30 @@ public sealed class DaemonUnkeyProcessTests : IDisposable
         0xC0,
     ];
 
+    /// <summary>Whether this process ignores SIGHUP, which a child process inherits.</summary>
+    private static bool HangUpIsIgnored()
+    {
+        const string Status = "/proc/self/status";
+        if (!File.Exists(Status))
+        {
+            return false;
+        }
+
+        // A hex mask of signal numbers from 1, so SIGHUP is bit 0.
+        string? mask = File.ReadLines(Status).FirstOrDefault(l => l.StartsWith("SigIgn:", StringComparison.Ordinal));
+        return mask is not null
+            && (ulong.Parse(mask.AsSpan("SigIgn:".Length).Trim(), NumberStyles.HexNumber, CultureInfo.InvariantCulture) & 1) != 0;
+    }
+
     [Theory]
     [InlineData("HUP")]
     [InlineData("TERM")]    // released when the key-up grace runs out, not at once
     public async Task A_Signal_With_The_Audio_Output_Blocked_Releases_The_Ptt(string signal)
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "named pipes and signals");
+        Assert.SkipWhen(
+            signal == "HUP" && HangUpIsIgnored(),
+            "SIGHUP is ignored in this process (nohup), and the daemon would inherit that");
         CancellationToken test = TestContext.Current.CancellationToken;
         await using var rig = new FakeRigctld();
         var keyed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -1,6 +1,6 @@
 using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Channel;
-using Packet.SoundModem.Modems.OfdmFm;
+using Packet.SoundModem.Modems;
 namespace Packet.SoundModem.Tests.CarrierSense;
 
 using Packet.Radio;
@@ -250,7 +250,7 @@ public class RadioCarrierSenseTests
     }
 
     /// <summary>
-    /// A station carrying one OFDM-FM modem, with whatever carrier sense the test supplies.
+    /// A station carrying one FM data modem, with whatever carrier sense the test supplies.
     /// </summary>
     /// <remarks>
     /// The station and not the modem, because that is where the answer is decided since #522. A
@@ -258,10 +258,8 @@ public class RadioCarrierSenseTests
     /// </remarks>
     private static SoundModemChannel Station(IChannelBusySource? source)
     {
-        var channel = new SoundModemChannel(
-            OfdmFmParameters.Synthetic.SampleRate, channelBusySource: source);
-        channel.AddModem(
-            0, sink => new OfdmFmModem("ofdm-fm:test", OfdmFmParameters.Synthetic, sink));
+        var channel = new SoundModemChannel(48000, channelBusySource: source);
+        channel.AddModem(0, sink => ModemCatalog.Create("fsk9600", 48000, sink));
         return channel;
     }
 

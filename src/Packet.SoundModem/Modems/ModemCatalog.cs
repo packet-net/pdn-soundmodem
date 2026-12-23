@@ -1,6 +1,5 @@
 using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Fx25;
-using Packet.SoundModem.Modems.OfdmFm;
 using M0LTE.Ms110d;
 
 namespace Packet.SoundModem.Modems;
@@ -119,27 +118,6 @@ public static class ModemCatalog
         name, 48000, RadioPath.Ssb, CentreSemantics.Shifted,
         DefaultCentreHz: centreHz, RunsIl2pCrc: true, NinoPskIdBeacon: false, factory);
 
-    /// <summary>
-    /// An OFDM-FM row. Baseband, because the waveform occupies the audio band from just above DC
-    /// upwards and there is no centre to move. No IL2P: the burst already supplies sync, a length,
-    /// a CRC and forward error correction, so a second framing layer would spend rate twice for
-    /// guarantees this waveform already holds, and its Reed-Solomon stage cannot use the soft
-    /// information the equalised constellation produces. The payload is one opaque AX.25 frame.
-    /// </summary>
-    /// <remarks>The layout comes from <see cref="OfdmFmPresets.ByMode"/> and the acquisition table
-    /// from <see cref="OfdmFmPresets.Table"/>, which is also what the docs and the tests read, so a
-    /// mode cannot drift from the geometry it is documented as having.</remarks>
-    private static ModeDescriptor OfdmFmMode(string name) => new(
-        name, 48000, RadioPath.Fm, CentreSemantics.Baseband,
-        DefaultCentreHz: null, RunsIl2pCrc: false, NinoPskIdBeacon: false,
-        b => new OfdmFmModem(
-            name,
-            OfdmFmPresets.ByMode[name],
-            b.FrameReceived,
-            // One table shared by every preset, so a receiver on any of them decodes a burst sent
-            // on any other. Passing null here would silently reduce every mode to its own layout.
-            geometryTable: OfdmFmPresets.Table));
-
     private static readonly ModeDescriptor[] Modes =
     [
         new("afsk1200", 12000, RadioPath.Fm, CentreSemantics.Native, 1700, RunsIl2pCrc: false, NinoPskIdBeacon: false,
@@ -239,19 +217,6 @@ public static class ModemCatalog
 
         Ms110d(0), Ms110d(1), Ms110d(2), Ms110d(3), Ms110d(4),
         Ms110d(5), Ms110d(6), Ms110d(7), Ms110d(8), Ms110d(13),
-
-        // OFDM-FM. All eight share one geometry table, so a receiver on any of them can decode a
-        // burst sent on any other and a link can change bandwidth without a handshake.
-        // ofdm-fm-8k is the one to reach for, and the only one measured across the full range of
-        // payload sizes in both directions.
-        OfdmFmMode("ofdm-fm-narrow"),
-        OfdmFmMode("ofdm-fm-6k"),
-        OfdmFmMode("ofdm-fm-6k-fast"),
-        OfdmFmMode("ofdm-fm-8k"),
-        OfdmFmMode("ofdm-fm-8k-r56"),
-        OfdmFmMode("ofdm-fm-8k-r78"),
-        OfdmFmMode("ofdm-fm-8k-follow"),
-        OfdmFmMode("ofdm-fm-8k-adaptive"),
     ];
 
     private static readonly Dictionary<string, ModeDescriptor> ByName =

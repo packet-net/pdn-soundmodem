@@ -1915,6 +1915,7 @@ public sealed class DaemonConfig
 
         ValidateSplitDevices(config);
         ValidateAlsa(config, asPath ?? path);
+        RefuseRemovedModes(config);
 
         // Above the flavour split: a monitor is a radio kind's business too - it plans its
         // receivers in RF terms and draws pages off the answer - and below the return it would
@@ -2107,6 +2108,20 @@ public sealed class DaemonConfig
         ValidateKissFrames(config);
         config.Warnings = CollectWarnings(config);
         return config;
+    }
+
+    /// <summary>Refuses a modem entry naming a mode this version no longer has.</summary>
+    private static void RefuseRemovedModes(DaemonConfig config)
+    {
+        bool monitor = config.Monitor is not null;
+        foreach (ModemConfig modem in (monitor ? config.Monitor!.Modems : config.Modems) ?? [])
+        {
+            if (RemovedModes.Refusal(modem.Mode, monitor) is { } refusal)
+            {
+                throw new InvalidDataException(
+                    $"{(monitor ? "monitor modem" : "modem")} {modem.SubChannel}: {refusal}");
+            }
+        }
     }
 
     /// <summary>

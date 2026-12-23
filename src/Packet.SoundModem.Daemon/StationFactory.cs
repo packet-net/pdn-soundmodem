@@ -56,6 +56,13 @@ internal static class StationFactory
                 continue;
             }
 
+            // Reached by --modem, which does not go through the file's own checks.
+            if (RemovedModes.Refusal(unchecked_.Mode) is { } removed)
+            {
+                journal.WriteError($"modem {unchecked_.SubChannel}: {removed}");
+                return false;
+            }
+
             journal.WriteError($"modem {unchecked_.SubChannel}: unknown mode '{unchecked_.Mode}'");
             ReportUnknownMode(unchecked_.Mode, journal);
             return false;

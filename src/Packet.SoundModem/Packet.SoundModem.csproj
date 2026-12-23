@@ -60,7 +60,6 @@
          name M0LTE.Dsp directly drop their own reference when it is set and take the
          checkout through this project. -->
     <PackageReference Include="M0LTE.Dsp" Condition="'$(DspSourcePath)' == ''" />
-    <PackageReference Include="M0LTE.FecLdpc" />
     <PackageReference Include="M0LTE.Ofdm" />
     <!-- The MS110D waveform. Same local-checkout override as DspSourcePath:
          `-p:Ms110dSourcePath=/path/to/M0LTE.Ms110d/src/M0LTE.Ms110d/M0LTE.Ms110d.csproj`. -->
@@ -137,9 +136,6 @@
          decision/dibit observer seams over a WAV file, which is the only way to see what the
          receiver made of a real off-air burst. Bench instrument, not deployment surface. -->
     <InternalsVisibleTo Include="sm-c4fskprobe" />
-    <!-- The OFDM-FM bench instrument (tools/Packet.SoundModem.OfdmFmLab) renders bursts and reads
-         recordings stage by stage. Bench instrument, not deployment surface. -->
-    <InternalsVisibleTo Include="sm-ofdmlab" />
     <!-- The daemon times its release of a stuck PTT from the channel's StopLatencySeconds. -->
     <InternalsVisibleTo Include="pdn-soundmodem" />
   </ItemGroup>

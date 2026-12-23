@@ -183,21 +183,10 @@ internal static class ModeLabels
                 "Other MIL-STD-188-110D Appendix D stations, such as Mailcast; it hears every waveform and sends this one", "hfdata");
         }
 
-        // ------------------------------------------------------------ OFDM over FM
-        const string Ofdm = "Another pdn-soundmodem running OFDM-FM";
-        M("ofdm-fm-narrow", "OFDM over FM, voice width", $"{Ofdm}; the one that fits a voice-bandwidth path", "ofdmfm");
-        M("ofdm-fm-6k", "OFDM over FM, 6 kHz", $"{Ofdm}; the robust fallback for a data port", "ofdmfm");
-        M("ofdm-fm-6k-fast", "OFDM over FM, 6 kHz fast", Ofdm, "ofdmfm");
-        M("ofdm-fm-8k", "OFDM over FM, 8 kHz", $"{Ofdm}; the fixed mode to start with", "ofdmfm");
-        M("ofdm-fm-8k-r56", "OFDM over FM, 8 kHz faster", Ofdm, "ofdmfm");
-        M("ofdm-fm-8k-r78", "OFDM over FM, 8 kHz fastest", $"{Ofdm}; marks where the margin runs out", "ofdmfm");
-        M("ofdm-fm-8k-follow", "OFDM over FM, 8 kHz follow-on", $"{Ofdm}; later frames of a keyup follow the first", "ofdmfm");
-        M("ofdm-fm-8k-adaptive", "OFDM over FM, 8 kHz adaptive", $"{Ofdm}, point to point; one controller per channel", "ofdmfm");
-
         // ------------------------------------------------------------ ARDOP (not a catalogue mode)
         M("ardop", "ARDOP", "Pat, Winlink Express and other ARDOP software", "ardop");
 
-        // The adaptive station, also not a catalogue mode.
+        // The adaptive OFDM-FM station, also not a catalogue mode.
         M("ofdm-fm", "OFDM over FM, adaptive", "Another station running adaptive OFDM-FM; one station per radio, callsign from the host", "ofdmfm");
 
         return table;

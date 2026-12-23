@@ -4478,7 +4478,7 @@ var ConfigModel = (function () {
     }
     body.appendChild(choices);
     if (hidden) {
-      var why = el("p", "muted", "Modes with no audio tone to place, such as 9600 baud packet and the OFDM modes, are not listed: "
+      var why = el("p", "muted", "Modes with no audio tone to place, such as 9600 baud packet and OFDM over FM, are not listed: "
         + (isSite() ? "a site tunes its receivers from the radio frequencies its modems are placed at, and these cannot be placed that way."
           : "this station places its modems by radio frequency. Put them on a station that places them by audio frequency or on FM."));
       why.id = "picker-note";

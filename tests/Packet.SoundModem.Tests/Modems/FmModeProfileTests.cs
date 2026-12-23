@@ -137,20 +137,12 @@ public class FmModeProfileTests
         // proved the FM carrier-sense argument reported that it was not an FM mode at all
         // (packet-net/pdn-soundmodem#522). Anything choosing carrier sense on "is this FM" would
         // have excluded exactly the wrong thing.
-        foreach (string mode in ModemCatalog.KnownModes.Where(
-            m => m.StartsWith("ofdm-fm", StringComparison.Ordinal)))
-        {
-            FmModeProfiles.IsFmMode(mode).Should().BeTrue(
-                "{0} reaches the air as frequency modulation", mode);
-            FmModeProfiles.HasDeviationTarget(mode).Should().BeFalse(
-                "{0}'s peak deviation is a property of the constellation, not a published "
-                + "figure, so inventing one here would be a fiction", mode);
-        }
-
-        // And the mode family must actually be in the catalogue, or the loop above passes by
-        // being empty.
-        ModemCatalog.KnownModes.Should().Contain(
-            m => m.StartsWith("ofdm-fm", StringComparison.Ordinal));
+        // Not a catalogue mode: the adaptive station is the only OFDM-FM there is.
+        FmModeProfiles.IsFmMode("ofdm-fm").Should().BeTrue(
+            "it reaches the air as frequency modulation");
+        FmModeProfiles.HasDeviationTarget("ofdm-fm").Should().BeFalse(
+            "its peak deviation is a property of the constellation, not a published "
+            + "figure, so inventing one here would be a fiction");
     }
 
     [Fact]

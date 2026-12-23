@@ -23,7 +23,6 @@
     <!-- The HF link model (Watterson fading and impulse noise), lifted out of the test project for
          the same reason: M0LTE.Ms110d's mask suite measures through it as well. -->
     <PackageVersion Include="M0LTE.HfChannel" Version="0.2.0" />
-    <PackageVersion Include="M0LTE.FecLdpc" Version="0.1.0" />
     <PackageVersion Include="M0LTE.Ofdm" Version="0.1.0" />
     <!-- The MIL-STD-188-110D Appendix D waveform, lifted out like the OFDM modem above; the
          IModem wrapper (Modems/Ms110dModem.cs) stays here. See docs/dev/modem-packages.md. -->

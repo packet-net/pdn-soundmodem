@@ -127,13 +127,13 @@ public static class FmModeProfiles
     /// </summary>
     /// <remarks>
     /// <para>Prefix-matched on a dash, exactly as <see cref="For"/> matches the framing variants,
-    /// so <c>ofdm-fm-8k</c> and every other preset resolve from the one entry.</para>
+    /// so a framing variant resolves from the same entry.</para>
     /// <para><b>Why OFDM-FM cannot have a row above.</b> Every figure in that table is a peak
     /// deviation a NinoTNC modulator is set to, and a tuning tone that sets it. OFDM-FM has
     /// neither. Its peak is a property of the CONSTELLATION and not of the drive: at one bench
     /// drive, QPSK and QAM-64 bursts differ by 4.6 dB of peak, which is the whole of the headroom
     /// between "inside the class limit" and "over it"
-    /// (<c>docs/dev/ofdm-fm/geometry-signalling.md</c> section 5.2). So the number an operator
+    /// (<c>docs/dev/archive/ofdm-fm-fixed-modes/geometry-signalling.md</c> section 5.2). So the number an operator
     /// sets depends on the densest constellation the station will ever send, and writing a single
     /// target here would be inventing one. The same page measures this bench at 4.12 kHz peak on
     /// one station and 4.04 on the other, 82 % of the 5 kHz class, which is a measurement of two
