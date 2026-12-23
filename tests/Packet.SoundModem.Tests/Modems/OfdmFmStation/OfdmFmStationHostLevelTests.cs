@@ -43,4 +43,22 @@ public class OfdmFmStationHostLevelTests
 
         rendered.Should().Equal(burst);
     }
+
+    /// <summary>
+    /// Issue #1116: a station whose deviation was set with the burst level must not deviate further on its Morse than its bursts can. The renderer holds a burst's peak at 0.95 before the level.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-3)]
+    [InlineData(-6)]
+    public async Task The_morse_identification_never_peaks_above_what_the_bursts_can(double levelDb)
+    {
+        await using var rig = new StationRig(cold: true, burstLevelDb: levelDb);
+        rig.Host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+        double burstPeak = 0.95 * Math.Pow(10, levelDb / 20);
+
+        double morsePeak = rig.Host.RenderMorseForTests(0).Max(x => Math.Abs(x));
+
+        morsePeak.Should().BeLessThanOrEqualTo(burstPeak + 1e-6);
+    }
 }
