@@ -73,6 +73,7 @@ public class CommandLineTests
         CommandLine.Parse(["listen", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--level", "-6"]).Options!.TransmitLevelDb.Should().Be(-6);
         CommandLine.Parse(["send", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--to", "M0XYZ", "--level", "+0.4", "hi"]).Options!.TransmitLevelDb.Should().Be(0.4);
         CommandLine.Parse(["ping", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--to", "M0XYZ", "--level", "-0.5"]).Options!.TransmitLevelDb.Should().Be(-0.5);
+        CommandLine.Parse(["listen", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--level", "-30"]).Options!.TransmitLevelDb.Should().Be(-30);
     }
 
     [Fact]
@@ -130,7 +131,7 @@ public class CommandLineTests
     [InlineData("send --device d --ptt serial:x --call G4ABC --to M0XYZ --format x hi", "there is no format x")]
     [InlineData("listen --device d --call G4ABC --format 100", "--format does not apply to listen")]
     [InlineData("send --device d --ptt serial:x --call G4ABC --to M0XYZ --level 1 hi", "refused: --level 1 dB would take the modem's 0.95 peak over full scale; the most is +0.4 dB")]
-    [InlineData("listen --device d --call G4ABC --level -61", "--level is held to -60 dB or more")]
+    [InlineData("listen --device d --call G4ABC --level -30.1", "--level takes -30 to +0.4 dB")]
     [InlineData("listen --device d --call G4ABC --level x", "--level needs a number of decibels")]
     [InlineData("listen --device d --call G4ABC --level", "--level needs a value")]
     [InlineData("listen --device d --call G4ABC --occupied-bandwidth-khz 0", "--occupied-bandwidth-khz needs a positive number of kilohertz")]

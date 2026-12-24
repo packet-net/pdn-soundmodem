@@ -219,7 +219,7 @@ internal static class Runner
 
         if (canTransmit)
         {
-            string applies = options.Verb == Verb.Tone ? "scales the tone and the Morse" : "the modem's bursts are -12.8 dBFS rms and at most 0.95 peak; the Morse identification is not scaled";
+            string applies = options.Verb == Verb.Tone ? "scales the tone and the Morse" : "the modem's bursts are -12.8 dBFS rms and at most 0.95 peak at 0 dB; the Morse identification follows";
             log.Write($"Transmit level {options.TransmitLevelDb.ToString("0.0", CultureInfo.InvariantCulture)} dB ({applies})");
         }
 
