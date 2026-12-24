@@ -149,4 +149,31 @@ public class OpenFailureTests
         lines[1].Should().EndWith($"cannot open the cm108 PTT device \"/dev/hidraw-absent\": {Denied}");
         lines[2].Should().EndWith("List the devices: ls -l /dev/hidraw*");
     }
+
+    /// <summary>Issue #1109: the tool has no dial setting, so a device that needs one is refused before it is opened.
+    /// No device factory here: these are the daemon's own kinds, and none may get as far as a socket or a card.</summary>
+    [Theory]
+    [InlineData("ubersdr:127.0.0.1:1", "ubersdr")]
+    [InlineData("openwebrx:http://127.0.0.1:1", "openwebrx")]
+    [InlineData("rtltcp:127.0.0.1:1", "rtltcp")]
+    [InlineData("sdrconnect:127.0.0.1:1", "sdrconnect")]
+    [InlineData("iqcard:absent", "iqcard")]
+    [InlineData("iqpipe:/dev/null", "iqpipe")]
+    public async Task A_Device_That_Needs_A_Dial_Is_Refused_In_One_Line(string device, string kind)
+    {
+        // With a PTT as well, which these devices also refuse: the device is what has to change.
+        foreach (string[] ptt in new string[][] { [], ["--ptt", "serial:/dev/ttyUSB-absent"] })
+        {
+            var clock = new FakeTimeProvider();
+            var lines = new List<string>();
+            using var stopping = new Stopping(clock, lines.Add, _ => { });
+            ToolOptions options = CommandLine.Parse(["listen", "--device", device, "--call", "M0LTE-1", .. ptt]).Options!;
+
+            int exit = await Runner.RunAsync(options, clock, stopping, lines.Add);
+
+            exit.Should().Be(2);
+            lines.Should().HaveCount(2, "the version line, then the refusal");
+            lines[1].Should().EndWith($"--device {kind}: is not supported; use an ALSA name or pipe:IN,OUT[,RATE]");
+        }
+    }
 }

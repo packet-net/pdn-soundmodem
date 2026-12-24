@@ -133,6 +133,13 @@ internal static class Runner
             return 2;
         }
 
+        // A device with no dial of its own has to be told where to tune, and the tool has no setting for it.
+        if (device.NoReceiveDialRefusal is not null)
+        {
+            log.Write($"--device {device.Kind.Name}: is not supported; use an ALSA name or pipe:IN,OUT[,RATE]");
+            return 2;
+        }
+
         if (pttConfig is not null && device.PttRefusal is string pttRefusal)
         {
             log.Write(pttRefusal);
@@ -226,7 +233,7 @@ internal static class Runner
         {
             log.Write(stalled);
             faulted = true;
-            cancellation.Cancel();
+            ShutdownDeadline.CancelRun(cancellation);
         }, log.Write);
         stopping.Arm(() => transmitter.Release(), log.Write, releaseBeforeSay: options.Verb is not (Verb.Answer or Verb.Call), () => transmitter.ReleaseConfirmed);
         EventHandler exitRelease = (_, _) => transmitter.Release();
@@ -351,7 +358,7 @@ internal static class Runner
             {
                 log.Write(fault.Reason);
                 faulted = true;
-                cancellation.Cancel();
+                ShutdownDeadline.CancelRun(cancellation);
             };
             listening = new Thread(station.Run) { IsBackground = true, Name = "receive" };
             listening.Start();
