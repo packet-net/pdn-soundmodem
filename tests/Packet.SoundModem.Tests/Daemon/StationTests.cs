@@ -235,6 +235,33 @@ public class StationTests : IDisposable
     }
 
     [Fact]
+    public void A_Starvation_Fault_Survives_The_Station_Being_Disposed_Under_It()
+    {
+        // Issue #1110: the host answers the fault by shutting down, and the thread doing that can
+        // dispose the station before the timer's thread is out of the fault. Disposing in the
+        // handler is that interleaving, every time. An exception here is one on a timer thread in
+        // the daemon, which ends the process.
+        var clock = new FakeTimeProvider();
+        var input = new TestInput(12000, level: 0, deliver: false);
+        var station = new DaemonStation(UberSdrOptions(input, Journal(), clock));
+        var faults = new List<StationFault>();
+        station.Faulted += fault =>
+        {
+            faults.Add(fault);
+            station.Dispose();
+        };
+
+        Action starve = () => clock.Advance(TimeSpan.FromSeconds(30));
+
+        starve.Should().NotThrow();
+        faults.Should().ContainSingle();
+
+        // Nothing is left behind to fire: neither the watch nor a grace timer.
+        clock.Advance(TimeSpan.FromMinutes(5));
+        faults.Should().ContainSingle();
+    }
+
+    [Fact]
     public async Task A_Station_That_Stopped_Tidily_Does_Not_Report_A_Stalled_Shutdown()
     {
         // The grace timer exists for a loop that CANNOT be brought down. This one came down on

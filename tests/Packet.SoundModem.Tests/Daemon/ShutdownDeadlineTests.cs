@@ -309,6 +309,36 @@ public class ShutdownDeadlineTests
         ptt.Released.Should().BeFalse("there was nothing left to release");
     }
 
+    /// <summary>Issue #1110: the run ends, and its token is disposed, while the handler is still
+    /// releasing the PTT. The handler's own cancel then has nothing to stop, and must not throw.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_Run_That_Ends_During_The_Ptt_Release_Is_Not_An_Error(bool hangUp)
+    {
+        using var harness = new Harness();
+        var order = new List<string>();
+        harness.Deadline.LastUnkey = () =>
+        {
+            order.Add("unkey");
+            harness.Cancellation.Cancel();
+            harness.Cancellation.Dispose();
+        };
+        void Stop()
+        {
+            order.Add("stop");
+            ShutdownDeadline.CancelRun(harness.Cancellation);
+        }
+
+        Action handler = hangUp
+            ? () => harness.Deadline.HangUp(Stop)
+            : () => harness.Deadline.StationFaulted(stalled: false, Stop);
+
+        handler.Should().NotThrow();
+        order.Should().Equal("unkey", "stop");
+        harness.Exits.Should().BeEmpty("the run ended in order");
+    }
+
     /// <summary>A PTT whose first unkey fails, as a hidraw write does with EIO.</summary>
     private sealed class FailsFirstUnkey : M0LTE.Radio.Audio.IPttControl
     {

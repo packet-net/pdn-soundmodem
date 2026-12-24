@@ -161,6 +161,22 @@ internal sealed class ShutdownDeadline : IDisposable
         stop();
     }
 
+    /// <summary>Cancels the run from a handler that releases the PTT first. The release can take up
+    /// to <see cref="LastUnkeyWait"/>, and the run can end and dispose its token meanwhile; there is
+    /// then nothing left to stop, and an exception on the handler's thread would end the process
+    /// before the rest had closed (issue #1110).</summary>
+    internal static void CancelRun(CancellationTokenSource run)
+    {
+        try
+        {
+            run.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The run has already ended.
+        }
+    }
+
     /// <summary>Registers a part the shutdown closes by disposing it, and hands back the thing to
     /// dispose instead. A null name, or a null <paramref name="inner"/>, registers nothing (the
     /// part does not exist on this station); <paramref name="inner"/> is still disposed.</summary>

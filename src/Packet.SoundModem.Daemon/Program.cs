@@ -1910,7 +1910,7 @@ Console.CancelKeyPress += (_, e) =>
 void HangUp(System.Runtime.InteropServices.PosixSignalContext context)
 {
     context.Cancel = true;
-    shutdown.HangUp(cancellation.Cancel);
+    shutdown.HangUp(() => ShutdownDeadline.CancelRun(cancellation));
 }
 
 using var sighup = System.Runtime.InteropServices.PosixSignalRegistration.Create(
@@ -3206,7 +3206,7 @@ station.Faulted += fault =>
     shutdown.StationFaulted(fault.Stalled, () =>
     {
         radioLost = true;
-        cancellation.Cancel();
+        ShutdownDeadline.CancelRun(cancellation);
     });
 };
 

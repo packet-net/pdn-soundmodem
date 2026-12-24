@@ -481,7 +481,16 @@ internal sealed class Station : IDisposable
     private void Fault(string reason)
     {
         Faulted?.Invoke(new StationFault(reason, Stalled: false));
-        _stopping.Cancel();
+        try
+        {
+            _stopping.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // On the starvation timer's thread the host can have shut down and disposed this
+            // station while its handler ran: disposing a timer does not wait for a callback
+            // already in progress. A disposed station has nothing left to stop.
+        }
     }
 }
 
