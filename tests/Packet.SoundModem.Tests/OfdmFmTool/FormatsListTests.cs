@@ -6,11 +6,11 @@ using Packet.SoundModem.OfdmFmTool;
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 
 /// <summary>
-/// The formats listing: one row for every standard format, in ladder order, with the airtime for the size asked and the two band answers at the end.
+/// The formats listing: one row for every standard format, in ladder order, with the low edge and top in kHz, the airtime for the size asked and the two band answers at the end.
 /// </summary>
 public class FormatsListTests
 {
-    private sealed record Row(int Number, double BandHz, double Rate, string Airtime);
+    private sealed record Row(int Number, double LowKhz, double TopKhz, double Rate, string Airtime);
 
     private static Row[] Rows(int size) =>
         [.. FormatsList.Text(size)
@@ -22,7 +22,8 @@ public class FormatsListTests
                     int.Parse(parts[0], CultureInfo.InvariantCulture),
                     double.Parse(parts[1], CultureInfo.InvariantCulture),
                     double.Parse(parts[2], CultureInfo.InvariantCulture),
-                    parts[3]);
+                    double.Parse(parts[3], CultureInfo.InvariantCulture),
+                    parts[4]);
             })];
 
     [Fact]
@@ -46,22 +47,24 @@ public class FormatsListTests
     }
 
     [Fact]
-    public void The_band_column_is_the_top_of_the_format_s_band_and_the_answers_name_the_ranges()
+    public void The_edge_columns_are_in_khz_and_the_answers_name_the_ranges()
     {
         Row[] rows = Rows(32);
-        rows.Should().OnlyContain(r => r.BandHz == StandardFormats.Describe(r.Number).TopHz);
+        rows.Should().OnlyContain(r =>
+            Math.Abs(r.LowKhz - (StandardFormats.Describe(r.Number).LowHz / 1000.0)) <= 0.001
+            && Math.Abs(r.TopKhz - (StandardFormats.Describe(r.Number).TopHz / 1000.0)) <= 0.001);
 
         string[] text = [.. FormatsList.Text(32)];
         int first2k = Enumerable.Range(0, StandardFormats.Count).Where(n => StandardFormats.Describe(n).TopHz <= 2000).Min();
         int last2k = Enumerable.Range(0, StandardFormats.Count).Where(n => StandardFormats.Describe(n).TopHz <= 2000).Max();
         int first3k = Enumerable.Range(0, StandardFormats.Count).Where(n => StandardFormats.Describe(n).TopHz <= 3000).Min();
         int last3k = Enumerable.Range(0, StandardFormats.Count).Where(n => StandardFormats.Describe(n).TopHz <= 3000).Max();
-        text.Should().Contain($"A 2 kHz band (top 2000 Hz or lower) takes formats {first2k} to {last2k}.");
-        text.Should().Contain($"A 3 kHz band (top 3000 Hz or lower) takes formats {first3k} to {last3k}.");
-        first2k.Should().Be(160, "bands 5 to 7 are at or below 2000 Hz");
-        first3k.Should().Be(128, "bands 4 to 7 are at or below 3000 Hz");
-        last2k.Should().Be(255);
-        last3k.Should().Be(255);
+        text.Should().Contain($"A 2 kHz band (top 2 kHz or lower) takes formats {first2k} to {last2k}.");
+        text.Should().Contain($"A 3 kHz band (top 3 kHz or lower) takes formats {first3k} to {last3k}.");
+        first2k.Should().Be(StandardFormats.Number(0, 11, 0), "the 2 kHz top and above are at or below 2000 Hz");
+        first3k.Should().Be(StandardFormats.Number(0, 7, 0), "the 3 kHz top and above are at or below 3000 Hz");
+        last2k.Should().Be(StandardFormats.Count - 1);
+        last3k.Should().Be(StandardFormats.Count - 1);
     }
 
     [Fact]

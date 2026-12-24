@@ -481,6 +481,22 @@ public class ToolSessionTests
     }
 
     [Fact]
+    public async Task A_named_format_wider_than_the_bandwidth_cap_prints_the_modems_line_and_exits_without_keying()
+    {
+        var clock = new VirtualAir.Clock();
+        var capped = new StationRig(seed: 11, cold: true, occupiedBandwidthKhz: 11);
+        await using var sender = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock, rig: capped);
+        sender.Begin();
+
+        bool sent = await sender.Session.SendTextAsync("hi"u8.ToArray(), 512, CancellationToken.None);
+
+        sent.Should().BeFalse();
+        string[] lines = await sender.LinesAsync();
+        lines.Should().Contain(l => l.EndsWith("Format 512 (8 kHz) does not fit the 11 kHz cap: name one of 3 kHz or less, or none.", StringComparison.Ordinal));
+        capped.Air.KeyAttempts.Should().Be(0, "a refused format keys nothing");
+    }
+
+    [Fact]
     public async Task A_text_too_big_for_one_datagram_is_refused_plainly_and_nothing_is_keyed()
     {
         var clock = new VirtualAir.Clock();
@@ -1046,7 +1062,8 @@ public class ToolSessionTests
                 }
 
                 record.GetProperty("format").ValueKind.Should().Be(JsonValueKind.Null, "received burst format is not available from the host's events");
-                record.GetProperty("band").ValueKind.Should().Be(JsonValueKind.Null);
+                record.GetProperty("low_hz").ValueKind.Should().Be(JsonValueKind.Null);
+                record.GetProperty("top_hz").ValueKind.Should().Be(JsonValueKind.Null);
                 record.GetProperty("rate_kbit_s").ValueKind.Should().Be(JsonValueKind.Null);
                 record.GetProperty("station").GetString().Should().Be("M0XYZ-1");
                 record.GetProperty("ptt").ValueKind.Should().BeOneOf(JsonValueKind.True, JsonValueKind.False);
@@ -1060,7 +1077,8 @@ public class ToolSessionTests
                 record.GetProperty("direction").GetString().Should().Be("tx");
                 record.GetProperty("station").GetString().Should().Be("M0XYZ-1");
                 record.GetProperty("format").GetInt32().Should().Be(transmittedEvent.Format!.Value);
-                record.GetProperty("band").GetInt32().Should().Be(StandardFormats.Describe(transmittedEvent.Format!.Value).Band);
+                record.GetProperty("low_hz").GetDouble().Should().BeApproximately(StandardFormats.Describe(transmittedEvent.Format!.Value).LowHz, 0.001);
+                record.GetProperty("top_hz").GetDouble().Should().BeApproximately(StandardFormats.Describe(transmittedEvent.Format!.Value).TopHz, 0.001);
                 record.GetProperty("rate_kbit_s").GetDouble().Should().BeApproximately(transmittedEvent.RateBitsPerSecond / 1000.0, 1e-3);
                 record.GetProperty("airtime_s").GetDouble().Should().BeApproximately(transmittedEvent.AirtimeSeconds, 1e-3);
             }

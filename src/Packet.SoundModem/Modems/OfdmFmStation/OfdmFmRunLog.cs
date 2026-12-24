@@ -213,7 +213,8 @@ internal sealed class OfdmFmRunLog : IDisposable
         _transmit = null;
         Dictionary<string, object?> record = Record(pending.Address, "tx", "transmitted", pending.Ptt);
         record["format"] = pending.Format;
-        record["band"] = BandOf(pending.Format);
+        record["low_hz"] = LowHzOf(pending.Format);
+        record["top_hz"] = TopHzOf(pending.Format);
         record["rate_kbit_s"] = Num(pending.RateKbitPerSecond);
         record["airtime_s"] = Num(pending.AirtimeSeconds);
         record["burst"] = pending.Burst;
@@ -279,7 +280,8 @@ internal sealed class OfdmFmRunLog : IDisposable
 
             Dictionary<string, object?> record = Record(address, "tx", kind, ptt);
             record["format"] = e.Format;
-            record["band"] = BandOf(e.Format);
+            record["low_hz"] = LowHzOf(e.Format);
+            record["top_hz"] = TopHzOf(e.Format);
             record["rate_kbit_s"] = RateOf(e.Format);
             record["airtime_s"] = Num(airtime);
             if (callsign is not null)
@@ -489,7 +491,8 @@ internal sealed class OfdmFmRunLog : IDisposable
             ["direction"] = direction,
             ["kind"] = kind,
             ["format"] = null,
-            ["band"] = null,
+            ["low_hz"] = null,
+            ["top_hz"] = null,
             ["rate_kbit_s"] = null,
             ["path_format"] = null,
             ["airtime_s"] = null,
@@ -522,8 +525,11 @@ internal sealed class OfdmFmRunLog : IDisposable
         }
     }
 
-    private static int? BandOf(int? format) =>
-        format is int f && (uint)f < StandardFormats.Count ? StandardFormats.Describe(f).Band : null;
+    private static double? LowHzOf(int? format) =>
+        format is int f && (uint)f < StandardFormats.Count ? StandardFormats.Describe(f).LowHz : null;
+
+    private static double? TopHzOf(int? format) =>
+        format is int f && (uint)f < StandardFormats.Count ? StandardFormats.Describe(f).TopHz : null;
 
     private static double? RateOf(int? format) =>
         format is int f && (uint)f < StandardFormats.Count ? Num(StandardFormats.Rate(f)) : null;

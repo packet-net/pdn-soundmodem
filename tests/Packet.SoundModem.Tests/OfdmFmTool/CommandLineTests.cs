@@ -127,7 +127,7 @@ public class CommandLineTests
     [InlineData("listen --device d --call G4ABC --txdelay -1", "--txdelay needs a whole number of milliseconds, 0 or more")]
     [InlineData("listen --device d --call G4ABC --txdelay x", "--txdelay needs a whole number of milliseconds, 0 or more")]
     [InlineData("listen --device d --call G4ABC --txdelay", "--txdelay needs a value")]
-    [InlineData("send --device d --ptt serial:x --call G4ABC --to M0XYZ --format 256 hi", "there is no format 256")]
+    [InlineData("send --device d --ptt serial:x --call G4ABC --to M0XYZ --format 2048 hi", "there is no format 2048: formats are 0 to 2047")]
     [InlineData("send --device d --ptt serial:x --call G4ABC --to M0XYZ --format x hi", "there is no format x")]
     [InlineData("listen --device d --call G4ABC --format 100", "--format does not apply to listen")]
     [InlineData("send --device d --ptt serial:x --call G4ABC --to M0XYZ --level 1 hi", "refused: --level 1 dB would take the modem's 0.95 peak over full scale; the most is +0.4 dB")]
@@ -161,6 +161,7 @@ public class CommandLineTests
         send.Options.Text.Should().Be("hi");
 
         CommandLine.Parse(["send", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--to", "M0XYZ", "--format", "0", "hi"]).Options!.Format.Should().Be(0);
+        CommandLine.Parse(["send", "--device", "d", "--ptt", "serial:x", "--call", "G4ABC", "--to", "M0XYZ", "--format", "2047", "hi"]).Options!.Format.Should().Be(2047);
 
         ParseResult list = CommandLine.Parse(["formats", "--size", "64"]);
         list.Error.Should().BeNull();

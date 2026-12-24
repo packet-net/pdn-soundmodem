@@ -15,9 +15,8 @@ namespace Packet.SoundModem.Audio;
 /// (10 s at most). One raise is at most <see cref="MaxRaiseDb"/>, and more only after hiss is heard again where the raise should have put it. A hiss too quiet for the control to make usable is not raised at all.
 /// A carrier that lasts the whole of the listening cannot be told from hiss.</para>
 /// <para><b>Time</b> is the count of samples given to <see cref="Process"/>: there is no clock. Give it the audio the card heard, not the station's own transmissions, from one thread.</para>
-/// <para><b>Turning down.</b> Never more than <see cref="MaxTurnDownDb"/> in all. The adaptive station's hiss floor follows the hiss upward and never down, so it creeps a few dB above the hiss's mean, and after each
-/// transmission of its own it waits for half a second with no dip 10 dB under that floor before it senses carrier again. A 3 dB turn-down still passes that at once; 4.5 dB takes seconds and 6 dB never does.
-/// Past the bound, a restart sets the level afresh.</para>
+/// <para><b>Turning down.</b> Never more than <see cref="MaxTurnDownDb"/> in all: the hiss stays within the tolerance it was set to, and the adaptive station's hiss floor follows the receive level down, so
+/// carrier sense stays working. Past the bound, a restart sets the level afresh.</para>
 /// <para>The constructor does not touch the mixer: nothing is asked of the card until audio is being processed.</para>
 /// </remarks>
 public sealed class ReceiveLevelSetter

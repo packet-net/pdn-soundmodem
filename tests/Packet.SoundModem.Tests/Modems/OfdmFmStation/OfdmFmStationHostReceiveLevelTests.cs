@@ -82,8 +82,8 @@ public class OfdmFmStationHostReceiveLevelTests
         CarrierSeenAfter(ReceiveLevelSetter.MaxTurnDownDb, hissAfterSeconds: 1).Should().BeTrue();
 
     [Fact]
-    public void Six_dB_is_not_allowed_because_carrier_sense_would_not_come_back() =>
-        CarrierSeenAfter(6, hissAfterSeconds: 30).Should().BeFalse();
+    public void Six_dB_comes_back_because_the_library_floor_follows_the_turn_down() =>
+        CarrierSeenAfter(6, hissAfterSeconds: 30).Should().BeTrue();
 
     private sealed class KeyedAir(SoundModemChannel channel, HissSource air) : IAudioOutput
     {
