@@ -226,7 +226,7 @@ internal static class Runner
         {
             log.Write(stalled);
             faulted = true;
-            cancellation.Cancel();
+            ShutdownDeadline.CancelRun(cancellation);
         }, log.Write);
         stopping.Arm(() => transmitter.Release(), log.Write, releaseBeforeSay: options.Verb is not (Verb.Answer or Verb.Call), () => transmitter.ReleaseConfirmed);
         EventHandler exitRelease = (_, _) => transmitter.Release();
@@ -351,7 +351,7 @@ internal static class Runner
             {
                 log.Write(fault.Reason);
                 faulted = true;
-                cancellation.Cancel();
+                ShutdownDeadline.CancelRun(cancellation);
             };
             listening = new Thread(station.Run) { IsBackground = true, Name = "receive" };
             listening.Start();
