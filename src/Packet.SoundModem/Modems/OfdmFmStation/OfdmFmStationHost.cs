@@ -43,12 +43,12 @@ public sealed class OfdmFmStationHostOptions
     /// <summary>The Morse identification's speed in words a minute. Default 20.</summary>
     public double MorseWordsPerMinute { get; init; } = 20;
 
-    /// <summary>The Morse identification's key-down peak amplitude. Default 0.8, what the existing identification and the modulators use.</summary>
+    /// <summary>The Morse identification's key-down peak amplitude, before <see cref="BurstLevelDb"/>. Default 0.8, what the existing identification and the modulators use; the bursts peak at 0.95 at most.</summary>
     public double MorseAmplitude { get; init; } = 0.8;
 
     /// <summary>
-    /// A gain on the station's bursts, in decibels relative to the level the modem renders them at. Zero (the default) leaves them as rendered. The Morse identification is not scaled: it stays at
-    /// <see cref="MorseAmplitude"/>, so a station that turns its data down to measure a path still identifies at a level anyone can read.
+    /// A gain on everything the station sends, in decibels relative to the level the modem renders its bursts at. Zero (the default) leaves them as rendered. The Morse identification is scaled by it too, from
+    /// <see cref="MorseAmplitude"/>: at a fixed level it would deviate further than the bursts on a station whose deviation was set with this gain (issue #1116).
     /// </summary>
     public double BurstLevelDb { get; init; }
 
@@ -624,7 +624,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
                 }
 
                 _morseText = MorseGenerator.IdText(own, null);
-                float[] tone = MorseGenerator.Real(_morseText, _morseTone, _morseAmplitude, _morseSpeed, _channel.SampleRate);
+                float[] tone = MorseGenerator.Real(_morseText, _morseTone, _morseAmplitude * _burstGain, _morseSpeed, _channel.SampleRate);
                 double seconds = tone.Length / (double)_channel.SampleRate;
                 if (seconds > MaxMorseSeconds)
                 {
@@ -788,7 +788,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         }
     }
 
-    /// <summary>The Morse key-up a test would hear, with the channel's TXDELAY as silence in front of it, at its own level whatever the burst level is.</summary>
+    /// <summary>The Morse key-up a test would hear, with the channel's TXDELAY as silence in front of it, at the burst level.</summary>
     internal float[] RenderMorseForTests(int txDelayMilliseconds)
     {
         lock (_gate)

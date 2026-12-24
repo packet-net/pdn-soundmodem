@@ -1,22 +1,30 @@
 using AwesomeAssertions;
+using M0LTE.Dsp;
 using M0LTE.OfdmFm;
 using Packet.SoundModem.Modems.OfdmFmStation;
+using Packet.SoundModem.Ota;
 
 namespace Packet.SoundModem.Tests.Modems.OfdmFmStation;
 
 /// <summary>
-/// Issue #999: the burst level (<c>pdn-ofdm --level</c>) scales the modem's bursts and nothing else. The Morse identification keeps its own level, so a station sending its data 60 dB down still identifies at a level anyone can read.
-/// The Morse is a separate key-up from the burst, so each is checked where it is rendered.
+/// The burst level (<c>pdn-ofdm --level</c>) scales everything the station sends, the Morse identification included.
 /// </summary>
+/// <remarks>
+/// Until 24 December 2026 these tests pinned the opposite (#999, #1000): the Morse kept its own level, so that it could be read however far the data was turned down. The owner reversed that under #1116: where the
+/// level was used to set the deviation, a Morse at its own level went out wider than the bursts and risked distortion. What keeps the Morse audible now is the lowest level the tool takes, -30 dB.
+/// </remarks>
 public class OfdmFmStationHostLevelTests
 {
     private const int Rate = 48000;
 
-    [Fact]
-    public async Task The_burst_level_scales_the_burst_and_leaves_the_morse_identification_at_its_own_level()
+    [Theory]
+    [InlineData(-6)]
+    [InlineData(-30)]
+    public async Task The_burst_level_scales_the_burst_and_the_morse_identification_alike(double levelDb)
     {
-        await using var rig = new StationRig(cold: true, burstLevelDb: -60);
+        await using var rig = new StationRig(cold: true, burstLevelDb: levelDb);
         rig.Host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+        double gain = Math.Pow(10, levelDb / 20);
         float[] burst = new float[30000];
         Array.Fill(burst, 0.5f);
         int lead = 100 * Rate / 1000;
@@ -25,10 +33,12 @@ public class OfdmFmStationHostLevelTests
 
         identified.Length.Should().Be(lead + burst.Length, "the identification request is the burst alone: no Morse tail");
         identified.AsSpan(0, lead).ToArray().Should().OnlyContain(x => x == 0f, "the lead-in is silence");
-        identified.AsSpan(lead, burst.Length).ToArray().Should().OnlyContain(x => Math.Abs(x - 0.0005f) < 1e-7f, "the burst is 60 dB down: 0.5 becomes 0.0005");
+        identified.AsSpan(lead, burst.Length).ToArray().Should().OnlyContain(x => Math.Abs(x - (0.5 * gain)) < 1e-7);
 
-        float[] morse = rig.Host.RenderMorseForTests(100);
-        morse.AsSpan(lead).ToArray().Should().Equal(StationRig.ExpectedMorse(), "the Morse is at its own level, not scaled with the burst");
+        float[] morse = rig.Host.RenderMorseForTests(100).AsSpan(lead).ToArray();
+        float[] unscaled = StationRig.ExpectedMorse();
+        morse.Length.Should().Be(unscaled.Length);
+        Enumerable.Range(0, morse.Length).Max(i => Math.Abs(morse[i] - (unscaled[i] * gain))).Should().BeLessThan(1e-6);
     }
 
     [Fact]
@@ -42,5 +52,102 @@ public class OfdmFmStationHostLevelTests
         float[] rendered = rig.Host.RenderRequestForTests(new TransmitRequestEvent(101, burst, 0) { Identification = false }, 0);
 
         rendered.Should().Equal(burst);
+    }
+
+    /// <summary>
+    /// Issue #1116: on the air, the Morse peaks below the bursts sent with it, which are held to 0.95 before the level, at every level the tool takes and under the bandwidth caps the guide gives.
+    /// </summary>
+    [Theory]
+    [InlineData(0.4, null)]
+    [InlineData(0, null)]
+    [InlineData(-3, null)]
+    [InlineData(-6, null)]
+    [InlineData(-12, null)]
+    [InlineData(-30, null)]
+    [InlineData(0, 11.0)]
+    [InlineData(0, 16.0)]
+    public async Task The_morse_identification_never_peaks_above_the_bursts(double levelDb, double? capKhz)
+    {
+        await using var rig = new StationRig(cold: true, burstLevelDb: levelDb, occupiedBandwidthKhz: capKhz);
+        rig.Host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+        rig.StartTransmitter();
+        rig.Host.Send(new byte[40], LinkAddress.Everyone, LinkAddress.FromAscii("G4ABC-1"), LinkProtocol.NoLayer3, new HostTag(1)).Should().Be(SendResult.Accepted);
+        await rig.PumpAsync(() => rig.Transmitted.Length >= 1 && rig.MorseSent.Length >= 1, "the identification, its Morse and the datagram to go");
+        await rig.IdleAsync();
+        double gain = Math.Pow(10, levelDb / 20);
+
+        // The three keyups in the order they went: the identification burst, the Morse, the datagram.
+        double[] peaks = [.. rig.Air.Keyups.Select(k => (double)k.Audio.Max(Math.Abs))];
+
+        peaks.Should().HaveCount(3);
+        peaks[1].Should().BeApproximately(0.8 * gain, 1e-4);
+        foreach (double burst in new[] { peaks[0], peaks[2] })
+        {
+            burst.Should().BeGreaterThan(peaks[1], "a burst must be the louder").And.BeLessThanOrEqualTo((0.95 * gain) + 1e-4);
+        }
+    }
+
+    /// <summary>
+    /// The occupied bandwidth (99 percent of the power) of the Morse on an FM carrier, from a software modulator with flat audio. Nothing holds the Morse to <c>--occupied-bandwidth-khz</c>, so its width is recorded here.
+    /// It moves in steps, a pair of 1.5 kHz sidebands at a time.
+    /// </summary>
+    /// <param name="fullScaleKhz">The peak deviation of full-scale audio: 5.85 is what the modem library assumes of a radio nobody has set; 2.5 / 0.95 and 5 / 0.95 are one set so that the bursts peak at 2.5 or 5 kHz.</param>
+    [Theory]
+    [InlineData(5.85, 0.4, 12)]
+    [InlineData(5.85, 0, 12)]
+    [InlineData(5.85, -3, 9)]
+    [InlineData(5.85, -6, 6)]
+    [InlineData(5.85, -12, 3)]
+    [InlineData(5.85, -30, 0)]
+    [InlineData(2.5 / 0.95, 0, 6)]
+    [InlineData(5 / 0.95, 0, 12)]
+    public async Task The_morse_identifications_occupied_bandwidth_is_known(double fullScaleKhz, double levelDb, double widthKhz)
+    {
+        await using var rig = new StationRig(cold: true, burstLevelDb: levelDb);
+        rig.Host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+
+        float[] iq = new FmModulator(new FmModulatorOptions { InputRate = Rate, OutputRate = Rate, PeakDeviationHz = fullScaleKhz * 1000 }).Modulate(rig.Host.RenderMorseForTests(0));
+
+        OccupiedKhz(iq).Should().BeApproximately(widthKhz, 0.1);
+    }
+
+    /// <summary>The width that leaves half a percent of the power on each side, over the whole of <paramref name="iq"/>.</summary>
+    private static double OccupiedKhz(float[] iq)
+    {
+        const int Size = 16384;
+        var power = new double[Size];
+        var re = new float[Size];
+        var im = new float[Size];
+        for (int at = 0; at + Size <= iq.Length / 2; at += Size / 2)
+        {
+            for (int k = 0; k < Size; k++)
+            {
+                double window = 0.5 - (0.5 * Math.Cos(2 * Math.PI * k / Size));
+                re[k] = (float)(iq[2 * (at + k)] * window);
+                im[k] = (float)(iq[(2 * (at + k)) + 1] * window);
+            }
+
+            Fft.Forward(re, im);
+            for (int k = 0; k < Size; k++)
+            {
+                // Lowest frequency first.
+                power[(k + (Size / 2)) % Size] += ((double)re[k] * re[k]) + ((double)im[k] * im[k]);
+            }
+        }
+
+        double half = power.Sum() * 0.005;
+        int low = 0;
+        for (double sum = power[0]; sum < half; sum += power[low])
+        {
+            low++;
+        }
+
+        int high = Size - 1;
+        for (double sum = power[high]; sum < half; sum += power[high])
+        {
+            high--;
+        }
+
+        return (high - low) * (Rate / 1000.0) / Size;
     }
 }

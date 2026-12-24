@@ -61,7 +61,7 @@ internal sealed record ToolOptions
     /// <summary>For send: the standard format the burst must use, whatever the link knows, or null for the station's own choice.</summary>
     public int? Format { get; init; }
 
-    /// <summary>The gain on the modem's bursts, in decibels, relative to the modem's own level. Zero: as rendered. The Morse identification is not scaled.</summary>
+    /// <summary>The gain on everything sent, in decibels, relative to the modem's own level: the bursts, the Morse identification and <c>tone</c>'s tone. Zero: as rendered.</summary>
     public double TransmitLevelDb { get; init; }
 
     /// <summary>The occupied bandwidth the station may not exceed, kHz, or null for no cap. An occupied bandwidth, not a channel spacing: 11 for 12.5 kHz spacing, 16 for 25 kHz.</summary>
@@ -70,8 +70,8 @@ internal sealed record ToolOptions
     /// <summary>The most <see cref="TransmitLevelDb"/> may be raised: the modem's bursts peak at 0.95 of full scale, leaving this much before it.</summary>
     public const double MaxLevelDb = 0.4;
 
-    /// <summary>The least <see cref="TransmitLevelDb"/> may be lowered: a practical silence, 60 dB below the modem's own level.</summary>
-    public const double MinLevelDb = -60;
+    /// <summary>The least <see cref="TransmitLevelDb"/> may be lowered. The Morse identification comes down with it, so it stops well short of silence.</summary>
+    public const double MinLevelDb = -30;
 
     public bool Detail { get; init; }
 
@@ -385,7 +385,7 @@ internal static class CommandLine
 
             if (levelDb < ToolOptions.MinLevelDb)
             {
-                return ParseResult.Fail($"--level is held to {ToolOptions.MinLevelDb.ToString("0", CultureInfo.InvariantCulture)} dB or more");
+                return ParseResult.Fail($"--level takes {ToolOptions.MinLevelDb.ToString("0", CultureInfo.InvariantCulture)} to +{ToolOptions.MaxLevelDb.ToString("0.0", CultureInfo.InvariantCulture)} dB");
             }
         }
 

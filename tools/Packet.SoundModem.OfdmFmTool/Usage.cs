@@ -42,10 +42,9 @@ internal static class Usage
           --txdelay MS     Silence from keying to the station's own 88 ms lead-in
                            (default 0; held to 300).
           --format N       send: the standard format to use, whatever the link knows.
-          --level DB       Scale the modem's bursts by DB from its own level
-                           (default 0; -60 to +0.4, its peak being 0.95).
-                           The Morse identification keeps its own level,
-                           except with tone, which scales it too.
+          --level DB       Scale everything sent, the Morse included, by DB from
+                           the modem's own level (default 0; -30 to +0.4, its
+                           peak being 0.95).
           --occupied-bandwidth-khz KHZ
                            The station's occupied bandwidth, ITU 99 percent power,
                            in kHz: an emission limit, not a channel spacing. 11 for
