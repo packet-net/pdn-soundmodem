@@ -79,12 +79,12 @@ public class LinkTunerTransferTests
 
     /// <summary>
     /// The wrong-expiry count catches a timer shorter than the turn and leaves the genuine expiries out. T1 is set to <paramref name="t1Milliseconds"/> once the link is located, with the old guess's window; the transfer still
-    /// completes, and the expiries and the ones counted wrong are pinned. On the clean path 100 ms runs out three times, each before a reply that was coming. Since M0LTE.OfdmFm 0.8.3 reads a header within a 77 ms detector
+    /// completes, and the expiries and the ones counted wrong are pinned. On the clean path with M0LTE.OfdmFm main, 100 ms runs out once, before a reply that was coming. Since M0LTE.OfdmFm 0.8.3 reads a header within a 77 ms detector
     /// step and answers as soon as the channel clears, the reply's carrier comes, and the transport holds T1, within 150 ms of the end of the burst: 150 ms to 800 ms never run out on clean seeds 1 to 4, and the 150 ms row pins that. (On 0.8.2 a 250 ms
     /// timer still ran out there.) On the stepped path with M0LTE.OfdmFm main, 400 ms has two expiries on seed 6 and two on seed 3, all genuine after the lost window and not counted.
     /// </summary>
     [Theory]
-    [InlineData(100, false, 1, 3, 3)]
+    [InlineData(100, false, 1, 1, 1)]
     [InlineData(150, false, 1, 0, 0)]
     [InlineData(400, true, 3, 2, 0)]
     [InlineData(400, true, 6, 2, 0)]
