@@ -56,7 +56,7 @@ public class FormatsListTests
     }
 
     [Fact]
-    public void The_fit_answers_match_the_library_occupied_width_for_every_format()
+    public void The_fit_answers_match_the_library_top_edge_for_every_format()
     {
         string[] text = [.. FormatsList.Text(32)];
         foreach ((double widthHz, string name) in new[] { (2000.0, "2 kHz"), (3000.0, "3 kHz") })
@@ -66,8 +66,8 @@ public class FormatsListTests
             for (int n = 0; n < StandardFormats.Count; n++)
             {
                 FormatSpec spec = StandardFormats.Describe(n);
-                bool fits = spec.TopHz - spec.LowHz <= widthHz;
-                FormatsList.Fits(n, widthHz).Should().Be(fits, $"format {n} occupies {spec.TopHz - spec.LowHz} Hz from its low edge to its top");
+                bool fits = spec.TopHz <= widthHz;
+                FormatsList.Fits(n, widthHz).Should().Be(fits, $"format {n} has top {spec.TopHz} Hz");
                 if (fits)
                 {
                     count++;
@@ -76,11 +76,12 @@ public class FormatsListTests
             }
 
             string widest = (widestTopHz / 1000.0).ToString("0.###", CultureInfo.InvariantCulture);
-            text.Should().Contain($"A {name} band (width {name} or less): {count} formats, widest top {widest} kHz.");
+            text.Should().Contain($"A {name} band (top {name} or less): {count} formats, widest top {widest} kHz.");
         }
 
-        FormatsList.Fits(512, 2000).Should().BeFalse("format 512 is 8 kHz wide");
-        FormatsList.Fits(512, 3000).Should().BeFalse("format 512 is 8 kHz wide");
+        FormatsList.Fits(512, 2000).Should().BeFalse("format 512 has an 8 kHz top");
+        FormatsList.Fits(512, 3000).Should().BeFalse("format 512 has an 8 kHz top");
+        FormatsList.Fits(StandardFormats.Number(3, 10, 0), 2000).Should().BeFalse("a 2.25 kHz top is above the 2 kHz band whatever its low edge");
         text.Should().NotContain("takes formats");
     }
 

@@ -133,6 +133,14 @@ public class OfdmFmStationHostMorseHoldTests
             new(TaskCreationOptions.RunContinuationsAsynchronously),
             new(TaskCreationOptions.RunContinuationsAsynchronously),
         ];
+        using var host = new OfdmFmStationHost(channel, new Random(1), new OfdmFmStationHostOptions
+        {
+            RunJobsInline = true,
+            TimeProvider = clock,
+            ClockInputWrapper = inner => new HoldFirstStart(inner, firstStartReached, firstKeyupEnded),
+        });
+
+        // Subscribed after the host so its KeyupEnded handler runs first: this test releases the racing keyed block only once the host has missed that event.
         channel.KeyupEnded += () =>
         {
             int ended = Interlocked.Increment(ref keyups);
@@ -147,13 +155,6 @@ public class OfdmFmStationHostMorseHoldTests
                 keyupSignals[ended - 1].TrySetResult();
             }
         };
-
-        using var host = new OfdmFmStationHost(channel, new Random(1), new OfdmFmStationHostOptions
-        {
-            RunJobsInline = true,
-            TimeProvider = clock,
-            ClockInputWrapper = inner => new HoldFirstStart(inner, firstStartReached, firstKeyupEnded),
-        });
         var morseSent = new List<string>();
         var transmitted = new List<TransmittedEvent>();
         host.MorseIdentSent += text =>

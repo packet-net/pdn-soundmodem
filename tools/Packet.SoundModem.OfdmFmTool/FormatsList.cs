@@ -57,14 +57,14 @@ internal static class FormatsList
                 }
             }
 
-            yield return $"A {name} band (width {name} or less): {count} formats, widest top {(widestTopHz / 1000.0).ToString("0.###", Inv)} kHz.";
+            yield return $"A {name} band (top {name} or less): {count} formats, widest top {(widestTopHz / 1000.0).ToString("0.###", Inv)} kHz.";
         }
     }
 
-    /// <summary>Whether format <paramref name="format"/> occupies a width no more than <paramref name="widthHz"/>: its nominal top less its first tone.</summary>
+    /// <summary>Whether format <paramref name="format"/> fits an audio band of <paramref name="widthHz"/>: its nominal top is at or below the band edge.</summary>
     internal static bool Fits(int format, double widthHz)
     {
         FormatSpec spec = StandardFormats.Describe(format);
-        return spec.TopHz - spec.LowHz <= widthHz;
+        return spec.TopHz <= widthHz;
     }
 }
