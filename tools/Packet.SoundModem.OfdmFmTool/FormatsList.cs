@@ -44,25 +44,27 @@ internal static class FormatsList
         }
 
         yield return "";
-        (int low2k, int high2k) = Fitting(2000);
-        (int low3k, int high3k) = Fitting(3000);
-        yield return $"A 2 kHz band (top 2 kHz or lower) takes formats {low2k} to {high2k}.";
-        yield return $"A 3 kHz band (top 3 kHz or lower) takes formats {low3k} to {high3k}.";
+        foreach ((double widthHz, string name) in new[] { (2000.0, "2 kHz"), (3000.0, "3 kHz") })
+        {
+            int count = 0;
+            double widestTopHz = 0;
+            for (int n = 0; n < StandardFormats.Count; n++)
+            {
+                if (Fits(n, widthHz))
+                {
+                    count++;
+                    widestTopHz = Math.Max(widestTopHz, StandardFormats.Describe(n).TopHz);
+                }
+            }
+
+            yield return $"A {name} band (width {name} or less): {count} formats, widest top {(widestTopHz / 1000.0).ToString("0.###", Inv)} kHz.";
+        }
     }
 
-    private static (int Low, int High) Fitting(double topHz)
+    /// <summary>Whether format <paramref name="format"/> occupies a width no more than <paramref name="widthHz"/>: its nominal top less its first tone.</summary>
+    internal static bool Fits(int format, double widthHz)
     {
-        int low = int.MaxValue;
-        int high = -1;
-        for (int n = 0; n < StandardFormats.Count; n++)
-        {
-            if (StandardFormats.Describe(n).TopHz <= topHz)
-            {
-                low = Math.Min(low, n);
-                high = Math.Max(high, n);
-            }
-        }
-
-        return (low, high);
+        FormatSpec spec = StandardFormats.Describe(format);
+        return spec.TopHz - spec.LowHz <= widthHz;
     }
 }

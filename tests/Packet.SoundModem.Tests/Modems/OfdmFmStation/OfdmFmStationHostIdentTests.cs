@@ -140,6 +140,31 @@ public class OfdmFmStationHostIdentTests
         silent.Should().Throw<ArgumentOutOfRangeException>();
     }
 
+    [Theory]
+    [InlineData(99)]
+    [InlineData(8001)]
+    public async Task A_morse_tone_outside_100_to_8000_Hz_is_refused_at_construction_in_one_line(double toneHz)
+    {
+        await using var rig = new StationRig();
+
+        Action make = () => new OfdmFmStationHost(rig.Channel, new Random(1), new OfdmFmStationHostOptions { MorseToneHz = toneHz });
+
+        Exception exception = make.Should().Throw<ArgumentOutOfRangeException>().Which;
+        exception.Message.Should().Contain("The Morse tone must be 100 to 8000 Hz.").And.NotContain("\n");
+    }
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(8000)]
+    public async Task A_morse_tone_at_the_bounds_is_accepted(double toneHz)
+    {
+        await using var rig = new StationRig();
+
+        Action make = () => new OfdmFmStationHost(rig.Channel, new Random(1), new OfdmFmStationHostOptions { MorseToneHz = toneHz });
+
+        make.Should().NotThrow();
+    }
+
     [Fact]
     public async Task A_morse_longer_than_the_host_will_key_is_refused_when_the_identity_is_set()
     {

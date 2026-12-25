@@ -120,6 +120,42 @@ public class OfdmFmStationHostLevelTests
     }
 
     [Fact]
+    public async Task Changing_the_cap_while_the_morse_waits_for_the_channel_changes_its_level()
+    {
+        var radio = new FakeRadio();
+        radio.Set(false);
+        await using var rig = new StationRig(cold: true, radio: radio);
+        rig.Host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+        rig.StartTransmitter();
+        var identEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int ended = 0;
+        rig.Channel.KeyupEnded += () =>
+        {
+            if (Interlocked.Increment(ref ended) == 1)
+            {
+                identEnded.TrySetResult();
+            }
+        };
+        rig.Air.OnUnkey = () => radio.Set(true);
+        rig.Host.Send(new byte[40], LinkAddress.Everyone, LinkAddress.FromAscii("G4ABC-1"), LinkProtocol.NoLayer3, new HostTag(1)).Should().Be(SendResult.Accepted);
+
+        await rig.FeedUntilAsync(identEnded.Task, "the identification keyup to end");
+        rig.Channel.TransmitQueued.Should().BeTrue("the Morse is queued behind the carrier");
+        rig.Host.StationForTests.OccupiedBandwidthKhz = 11;
+        rig.Air.OnUnkey = null;
+        radio.Set(false);
+        rig.NoteRadioChanged();
+
+        await rig.Clock.RunUntilAsync(rig.PumpAsync(() => rig.MorseSent.Length >= 1 && rig.Transmitted.Length >= 1, "the Morse and the datagram to go once the channel clears"));
+        await rig.IdleAsync();
+
+        double[] peaks = [.. rig.Air.Keyups.Select(k => (double)k.Audio.Max(Math.Abs))];
+        double capped = Math.Pow(10, rig.Host.StationForTests.LoudestToneDbfs(1500) / 20);
+        peaks.Should().HaveCountGreaterThanOrEqualTo(2);
+        peaks[1].Should().BeApproximately(capped, 1e-4, "the Morse is scaled when handed to the output, after the cap changed");
+    }
+
+    [Fact]
     public async Task Changing_the_cap_between_two_identifications_changes_the_second_morse_level()
     {
         await using var rig = new StationRig(cold: true, identificationInterval: TimeSpan.FromSeconds(10), morseInterval: TimeSpan.FromSeconds(10));

@@ -47,24 +47,41 @@ public class FormatsListTests
     }
 
     [Fact]
-    public void The_edge_columns_are_in_khz_and_the_answers_name_the_ranges()
+    public void The_edge_columns_are_in_khz()
     {
         Row[] rows = Rows(32);
         rows.Should().OnlyContain(r =>
             Math.Abs(r.LowKhz - (StandardFormats.Describe(r.Number).LowHz / 1000.0)) <= 0.001
             && Math.Abs(r.TopKhz - (StandardFormats.Describe(r.Number).TopHz / 1000.0)) <= 0.001);
+    }
 
+    [Fact]
+    public void The_fit_answers_match_the_library_occupied_width_for_every_format()
+    {
         string[] text = [.. FormatsList.Text(32)];
-        int first2k = Enumerable.Range(0, StandardFormats.Count).Where(n => StandardFormats.Describe(n).TopHz <= 2000).Min();
-        int last2k = Enumerable.Range(0, StandardFormats.Count).Where(n => StandardFormats.Describe(n).TopHz <= 2000).Max();
-        int first3k = Enumerable.Range(0, StandardFormats.Count).Where(n => StandardFormats.Describe(n).TopHz <= 3000).Min();
-        int last3k = Enumerable.Range(0, StandardFormats.Count).Where(n => StandardFormats.Describe(n).TopHz <= 3000).Max();
-        text.Should().Contain($"A 2 kHz band (top 2 kHz or lower) takes formats {first2k} to {last2k}.");
-        text.Should().Contain($"A 3 kHz band (top 3 kHz or lower) takes formats {first3k} to {last3k}.");
-        first2k.Should().Be(StandardFormats.Number(0, 11, 0), "the 2 kHz top and above are at or below 2000 Hz");
-        first3k.Should().Be(StandardFormats.Number(0, 7, 0), "the 3 kHz top and above are at or below 3000 Hz");
-        last2k.Should().Be(StandardFormats.Count - 1);
-        last3k.Should().Be(StandardFormats.Count - 1);
+        foreach ((double widthHz, string name) in new[] { (2000.0, "2 kHz"), (3000.0, "3 kHz") })
+        {
+            int count = 0;
+            double widestTopHz = 0;
+            for (int n = 0; n < StandardFormats.Count; n++)
+            {
+                FormatSpec spec = StandardFormats.Describe(n);
+                bool fits = spec.TopHz - spec.LowHz <= widthHz;
+                FormatsList.Fits(n, widthHz).Should().Be(fits, $"format {n} occupies {spec.TopHz - spec.LowHz} Hz from its low edge to its top");
+                if (fits)
+                {
+                    count++;
+                    widestTopHz = Math.Max(widestTopHz, spec.TopHz);
+                }
+            }
+
+            string widest = (widestTopHz / 1000.0).ToString("0.###", CultureInfo.InvariantCulture);
+            text.Should().Contain($"A {name} band (width {name} or less): {count} formats, widest top {widest} kHz.");
+        }
+
+        FormatsList.Fits(512, 2000).Should().BeFalse("format 512 is 8 kHz wide");
+        FormatsList.Fits(512, 3000).Should().BeFalse("format 512 is 8 kHz wide");
+        text.Should().NotContain("takes formats");
     }
 
     [Fact]
