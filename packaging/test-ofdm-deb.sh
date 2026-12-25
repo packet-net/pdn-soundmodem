@@ -76,8 +76,9 @@ case "$version_out" in
 esac
 # Opens no device and keys nothing; the first and last rungs prove the ladder is there.
 formats_out=$(pdn-ofdm formats --size 32 2>&1)
-echo "$formats_out" | grep -qE '^ *480 +0\.211 +1 ' && ok "formats lists the ladder" || bad "formats did not list format 480"
-echo "$formats_out" | grep -qE '^ *31 +0\.211 +8 ' && ok "formats lists the top rung" || bad "formats did not list format 31"
+# A here-string, not a pipe from echo: grep -q stops at the first match, and under pipefail the echo it cuts short would fail the check.
+grep -qE '^ *480 +0\.211 +1 ' <<<"$formats_out" && ok "formats lists the ladder" || bad "formats did not list format 480"
+grep -qE '^ *31 +0\.211 +8 ' <<<"$formats_out" && ok "formats lists the top rung" || bad "formats did not list format 31"
 
 echo
 echo "== a receive-only listen opens ALSA and starts =="
