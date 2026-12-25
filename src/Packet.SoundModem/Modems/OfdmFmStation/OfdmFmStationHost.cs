@@ -223,6 +223,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     private long _lastMorseSample = long.MinValue;
     private int _morseDue;
     private int _morsePending;
+    private int _morseAhead;
     private readonly double _morseTone;
     private readonly double _morseSpeed;
     private readonly double _morseAmplitude;
@@ -899,6 +900,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
             }
 
             _disposed = true;
+            Volatile.Write(ref _morseAhead, 0);
             try
             {
                 IReadOnlyList<LinkStateEvent>? links = null;
@@ -1025,8 +1027,8 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
 
     /// <summary>
     /// Notes that an identification has just gone on air and that the callsign in Morse is due as a transmission of its own, at most once per
-    /// <see cref="OfdmFmStationHostOptions.MorseIdentificationInterval"/>. It is not queued here: the channel keeps the transmitter keyed until the queue is
-    /// empty, so a Morse queued now would ride in the identification's own keyup. <see cref="OnKeyupEnded"/> sends it once the channel has unkeyed.
+    /// <see cref="OfdmFmStationHostOptions.MorseIdentificationInterval"/>. It is not queued while the channel is keyed: the channel keeps the transmitter keyed until the queue is
+    /// empty, so a Morse queued now would ride in the identification's own keyup. <see cref="OnKeyupEnded"/> sends it once the channel has unkeyed, or now if the keyup already ended.
     /// Runs under the lock, on the receive thread.
     /// </summary>
     private void QueueMorse()
@@ -1051,6 +1053,12 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         }
 
         Volatile.Write(ref _morseDue, 1);
+        Volatile.Write(ref _morseAhead, 1);
+        if (!_pttDown)
+        {
+            // The on-air mark arrived on an unkeyed block, so the identification keyup has already ended: send the Morse now rather than waiting for a next keyup.
+            OnKeyupEnded();
+        }
     }
 
     /// <summary>The channel has unkeyed. An identification's Morse, if one is due, goes now as a keyup of its own, by the ordinary channel access rules.</summary>
@@ -1085,7 +1093,11 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         Interlocked.Increment(ref _signalsOwed);
         Task sent = _channel.EnqueueTransmit(
             txDelay => RenderMorse(tone, txDelay, scale),
-            rejected: _ => Volatile.Write(ref _morsePending, 0),
+            rejected: _ =>
+            {
+                Volatile.Write(ref _morsePending, 0);
+                Volatile.Write(ref _morseAhead, 0);
+            },
             source: this,
             started: _ =>
             {
@@ -1098,6 +1110,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
                 if (Volatile.Read(ref onAir) == 0)
                 {
                     Volatile.Write(ref _morsePending, 0);
+                    Volatile.Write(ref _morseAhead, 0);
                     Interlocked.Decrement(ref _signalsOwed);
                     SignalPosted?.Invoke();
                     return;
@@ -1206,6 +1219,12 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     /// <summary>Hands the outstanding request to the channel once the count has reached its earliest sample, or refuses it to the station while the transmit lease excludes this host.</summary>
     private void HandOver()
     {
+        // The Morse is due before anything the station asks for after the identification: holding the requests until its keyup ends keeps the two from sharing a keyup.
+        if (Volatile.Read(ref _morseAhead) != 0)
+        {
+            return;
+        }
+
         while (_book.DueNow(out long id))
         {
             if (!_requests.TryGetValue(id, out Outstanding? request))
@@ -1334,6 +1353,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
                     break;
                 case SignalKind.MorseFinished:
                     Volatile.Write(ref _morsePending, 0);
+                    Volatile.Write(ref _morseAhead, 0);
                     Interlocked.Exchange(ref _lastMorseSample, _station.SampleCount);
                     MorseIdentSent?.Invoke(signal.Text);
                     break;
