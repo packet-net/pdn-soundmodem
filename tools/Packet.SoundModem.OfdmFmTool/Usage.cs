@@ -41,7 +41,8 @@ internal static class Usage
           --carrier SPEC   The radio's own carrier indication: tait:DEVICE (its control port).
           --txdelay MS     Silence from keying to the station's own 88 ms lead-in
                            (default 0; held to 300).
-          --format N       send: the standard format to use, whatever the link knows.
+          --format N       send: the standard format to use, 0 to 2047, whatever the
+                           link knows.
           --level DB       Scale everything sent, the Morse included, by DB from
                            the modem's own level (default 0; -30 to +0.4, its
                            peak being 0.95).

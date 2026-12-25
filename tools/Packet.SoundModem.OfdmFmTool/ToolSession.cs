@@ -270,7 +270,28 @@ internal sealed class ToolSession : IAsyncDisposable
         var tag = new HostTag(1);
         var fate = new TaskCompletionSource<Fate>(TaskCreationOptions.RunContinuationsAsynchronously);
         _fates[tag.Value] = f => Wake(fate, f);
-        SendResult result = _host.Send(text, to, _from, LinkProtocol.NoLayer3, tag, format: format);
+        SendResult result;
+        try
+        {
+            result = _host.Send(text, to, _from, LinkProtocol.NoLayer3, tag, format: format);
+        }
+        catch (ArgumentException e)
+        {
+            _fates.TryRemove(tag.Value, out _);
+            string message = e.Message;
+            if (e.ParamName is not null)
+            {
+                string suffix = $" (Parameter '{e.ParamName}')";
+                if (message.EndsWith(suffix, StringComparison.Ordinal))
+                {
+                    message = message[..^suffix.Length];
+                }
+            }
+
+            _log.Write(message);
+            return false;
+        }
+
         if (result != SendResult.Accepted)
         {
             _fates.TryRemove(tag.Value, out _);
@@ -579,7 +600,8 @@ internal sealed class ToolSession : IAsyncDisposable
         DropReason.Cancelled => "cancelled",
         DropReason.LinkClosed => "link closed",
         DropReason.Expired => "waited too long",
-        _ => "no longer fits one burst at the new rate",
+        DropReason.NoLongerFits => "no longer fits one burst at the new rate",
+        _ => "dropped",
     };
 
     private string Refusal(SendResult result, int length, LinkAddress to)

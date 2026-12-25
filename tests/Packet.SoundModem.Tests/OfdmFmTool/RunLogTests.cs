@@ -31,8 +31,12 @@ public class RunLogTests
         renderer.RenderData(BurstHeader.Data(5, 0, format, symbols, 0), payload.AsSpan(0, length), burst);
         if (failPayload)
         {
-            // Two lead-in symbols, one training symbol and one header symbol precede the payload on the full band.
-            Array.Clear(burst, 4 * BurstRenderer.SymbolSamples, burst.Length - (4 * BurstRenderer.SymbolSamples));
+            // Add broadband noise over the opening and payload: the opening reads weaker than the clean burst, the payload fails from the start, and the failure is not sudden.
+            var noise = new Random(4);
+            for (int i = 2 * BurstRenderer.SymbolSamples; i < burst.Length; i++)
+            {
+                burst[i] += (((float)noise.NextDouble() * 2f) - 1f) * 0.15f;
+            }
         }
 
         var all = new float[Rate + burst.Length + (2 * Rate)];
@@ -109,7 +113,8 @@ public class RunLogTests
             failed!.Value.GetProperty("classification").GetString().Should().Be(expectedClassification);
             failed.Value.GetProperty("opening_quality_db").GetDouble().Should().Be(expectedOpening);
             failed.Value.GetProperty("format").ValueKind.Should().Be(JsonValueKind.Null, "the measured path's format is not the received burst's format");
-            failed.Value.GetProperty("band").ValueKind.Should().Be(JsonValueKind.Null);
+            failed.Value.GetProperty("low_hz").ValueKind.Should().Be(JsonValueKind.Null);
+            failed.Value.GetProperty("top_hz").ValueKind.Should().Be(JsonValueKind.Null);
             failed.Value.GetProperty("rate_kbit_s").ValueKind.Should().Be(JsonValueKind.Null);
             failed.Value.GetProperty("path_format").GetInt32().Should().Be(expectedPathFormat);
         }
@@ -180,7 +185,8 @@ public class RunLogTests
 
             one.GetProperty("burst").GetInt32().Should().Be(3);
             one.GetProperty("format").GetInt32().Should().Be(31);
-            one.GetProperty("band").GetInt32().Should().Be(StandardFormats.Describe(31).Band);
+            one.GetProperty("low_hz").GetDouble().Should().BeApproximately(StandardFormats.Describe(31).LowHz, 0.001);
+            one.GetProperty("top_hz").GetDouble().Should().BeApproximately(StandardFormats.Describe(31).TopHz, 0.001);
             one.GetProperty("ptt").GetBoolean().Should().BeTrue("the PTT state at the first burst was passed through");
             one.GetProperty("tags").EnumerateArray().Select(v => v.GetInt64()).Should().Equal(1);
             one.GetProperty("traffic_seqs").EnumerateArray().Select(v => v.GetUInt32()).Should().Equal(9u);

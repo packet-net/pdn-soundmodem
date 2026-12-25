@@ -198,7 +198,7 @@ public class TrafficDatagramTests
     }
 
     [Fact]
-    public void The_back_format_comes_from_the_link_states_rate_and_band_and_format_zero_is_kept()
+    public void The_back_format_comes_from_the_link_states_rate_and_edges_and_format_zero_is_kept()
     {
         var address = LinkAddress.FromAscii("M0XYZ-1");
         var link = new LinkStateEvent(address, true, 31, 70_400, StandardFormats.Rate(0) * 1000.0, 300, LinkKnowledge.Report, 2, false, 280, 1.2, 2.4, LinkPathState.Up);
@@ -207,9 +207,9 @@ public class TrafficDatagramTests
         string line = StatusLines.Format("M0XYZ-1", link, null, null, null, 0, 0);
         line.Should().Contain($"back {PingSummary.Rate(StandardFormats.Rate(0) * 1000.0)} kbit/s (format 0)");
 
-        var otherBand = new LinkStateEvent(address, true, StandardFormats.FirstContact, 250, StandardFormats.Rate(0) * 1000.0, 300, LinkKnowledge.Report, 2, false, 280, 1.2, 2.4, LinkPathState.Up);
-        StatusLines.BackFormat(otherBand).Should().Be(0, "no format in the out band matches, so the one matching format overall is used");
-        StatusLines.Format("M0XYZ-1", otherBand, null, null, null, 0, 0).Should().Contain($"back {PingSummary.Rate(StandardFormats.Rate(0) * 1000.0)} kbit/s (format 0)");
+        var otherEdges = new LinkStateEvent(address, true, StandardFormats.FirstContact, 250, StandardFormats.Rate(0) * 1000.0, 300, LinkKnowledge.Report, 2, false, 280, 1.2, 2.4, LinkPathState.Up);
+        StatusLines.BackFormat(otherEdges).Should().Be(0, "no format with the out format's edges matches, so the one matching format overall is used");
+        StatusLines.Format("M0XYZ-1", otherEdges, null, null, null, 0, 0).Should().Contain($"back {PingSummary.Rate(StandardFormats.Rate(0) * 1000.0)} kbit/s (format 0)");
 
         var notFound = new LinkStateEvent(address, true, 31, 70_400, 12_345.0, 300, LinkKnowledge.Report, 2, false, 280, 1.2, 2.4, LinkPathState.Up);
         StatusLines.BackFormat(notFound).Should().BeNull("no format matches the rate");
@@ -232,6 +232,11 @@ public class TrafficDatagramTests
         name.Should().Be("station 9");
         held.Should().BeNull();
         openingOnly.Should().BeTrue();
+
+        StatusLines.TryReadMeasured(
+            "Measured M0XYZ-1: signal 31 dB, estimate now 29.8 dB, margin 3 dB, path good for 24.2 kbit/s [format 416, measurement 5, held to format 416 after a failure]",
+            out name, out held, out openingOnly).Should().BeTrue();
+        held.Should().Be(416, "a held format above the old 255 bound is kept");
 
         var holds = new Dictionary<string, int>();
         StatusLines.ApplyMeasuredHold(holds, "Measured M0XYZ-1: signal 31 dB, estimate now 29.8 dB, margin 3 dB, path good for 24.2 kbit/s [format 31, measurement 5, held to format 18 after a failure]");

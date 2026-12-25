@@ -11,7 +11,8 @@ The `--runlog FILE` option of `pdn-ofdm` appends one JSON record per line, one p
 | `direction` | string | `rx`, `tx`, or `none` for occupancy. |
 | `kind` | string | `decoded`, `failed`, `query`, `report`, `identification`, `transmitted`, `dropped`, or `occupancy`. |
 | `format` | number or null | Standard format number of a transmitted burst, when known; null for a received burst, which the host's events do not give. |
-| `band` | number or null | Band 0 to 7 of `format`. |
+| `low_hz` | number or null | Low edge of `format`, Hz. |
+| `top_hz` | number or null | Top of `format`, Hz. |
 | `rate_kbit_s` | number or null | Rate of `format` or of a transmitted burst in kbit/s. |
 | `path_format` | number or null | Format the station's measured path is good for, from the station's Detail trace; not the received burst's format. |
 | `airtime_s` | number or null | Burst airtime in seconds, when the event gives it. |

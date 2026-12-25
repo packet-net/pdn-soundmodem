@@ -37,7 +37,7 @@ public sealed class OfdmFmStationHostOptions
     /// </summary>
     public int LeadInMilliseconds { get; init; }
 
-    /// <summary>The audio frequency of the Morse identification, in Hz: where it sits in the passband, which the hosting program may need to place. Default 1500.</summary>
+    /// <summary>The audio frequency of the Morse identification, in Hz, 100 to 8000: where it sits in the passband, which the hosting program may need to place. Default 1500.</summary>
     public double MorseToneHz { get; init; } = 1500;
 
     /// <summary>The Morse identification's speed in words a minute. Default 20.</summary>
@@ -223,6 +223,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     private long _lastMorseSample = long.MinValue;
     private int _morseDue;
     private int _morsePending;
+    private int _morseAhead;
     private readonly double _morseTone;
     private readonly double _morseSpeed;
     private readonly double _morseAmplitude;
@@ -249,10 +250,9 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         ArgumentOutOfRangeException.ThrowIfNegative(options.LeadInMilliseconds);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MorseWordsPerMinute);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MorseAmplitude);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MorseToneHz);
-        if (options.MorseToneHz >= channel.SampleRate / 2.0)
+        if (!(options.MorseToneHz is >= 100 and <= 8000))
         {
-            throw new ArgumentOutOfRangeException(nameof(options), options.MorseToneHz, "The Morse tone must be below half the channel's sample rate.");
+            throw new ArgumentOutOfRangeException(nameof(options), "The Morse tone must be 100 to 8000 Hz.");
         }
 
         if (options.IdentificationInterval <= TimeSpan.Zero)
@@ -793,15 +793,51 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     {
         lock (_gate)
         {
-            return RenderMorse(_morse, txDelayMilliseconds);
+            return RenderMorse(_morse, txDelayMilliseconds, MorseCapScaleLocked());
         }
     }
 
-    private float[] RenderMorse(float[] tone, int txDelayMilliseconds)
+    /// <summary>Renders the Morse at the current cap when the channel hands the samples to the audio output.</summary>
+    private float[] RenderMorseAtOutput(float[] tone, int txDelayMilliseconds)
+    {
+        float scale;
+        lock (_gate)
+        {
+            scale = MorseCapScaleLocked();
+        }
+
+        return RenderMorse(tone, txDelayMilliseconds, scale);
+    }
+
+    /// <summary>The factor for the current occupied-bandwidth cap on the cached Morse: 1 when the uncapped level fits, else the share of it the cap allows.</summary>
+    private float MorseCapScaleLocked()
+    {
+        if (_station.OccupiedBandwidthKhz is null)
+        {
+            return 1f;
+        }
+
+        double allowed = Math.Pow(10.0, _station.LoudestToneDbfs(_morseTone) / 20.0);
+        return allowed < _morseAmplitude ? (float)(allowed / _morseAmplitude) : 1f;
+    }
+
+    private float[] RenderMorse(float[] tone, int txDelayMilliseconds, float scale = 1f)
     {
         int lead = (int)Math.Round(Math.Max(0, txDelayMilliseconds) / 1000.0 * _channel.SampleRate);
         var audio = new float[lead + tone.Length];
-        tone.CopyTo(audio, lead);
+        if (scale == 1f)
+        {
+            tone.CopyTo(audio, lead);
+        }
+        else
+        {
+            Span<float> output = audio.AsSpan(lead, tone.Length);
+            for (int i = 0; i < tone.Length; i++)
+            {
+                output[i] = tone[i] * scale;
+            }
+        }
+
         return audio;
     }
 
@@ -875,6 +911,8 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
             }
 
             _disposed = true;
+            Volatile.Write(ref _morseDue, 0);
+            Volatile.Write(ref _morseAhead, 0);
             try
             {
                 IReadOnlyList<LinkStateEvent>? links = null;
@@ -1001,8 +1039,8 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
 
     /// <summary>
     /// Notes that an identification has just gone on air and that the callsign in Morse is due as a transmission of its own, at most once per
-    /// <see cref="OfdmFmStationHostOptions.MorseIdentificationInterval"/>. It is not queued here: the channel keeps the transmitter keyed until the queue is
-    /// empty, so a Morse queued now would ride in the identification's own keyup. <see cref="OnKeyupEnded"/> sends it once the channel has unkeyed.
+    /// <see cref="OfdmFmStationHostOptions.MorseIdentificationInterval"/>. It is not queued while the channel is keyed: the channel keeps the transmitter keyed until the queue is
+    /// empty, so a Morse queued now would ride in the identification's own keyup. It is sent on the key-up-ended event or, if that was missed, on the next unkeyed block.
     /// Runs under the lock, on the receive thread.
     /// </summary>
     private void QueueMorse()
@@ -1027,12 +1065,32 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         }
 
         Volatile.Write(ref _morseDue, 1);
+        Volatile.Write(ref _morseAhead, 1);
+        if (!_pttDown)
+        {
+            StartMorseIfDue();
+        }
     }
 
     /// <summary>The channel has unkeyed. An identification's Morse, if one is due, goes now as a keyup of its own, by the ordinary channel access rules.</summary>
     private void OnKeyupEnded()
     {
-        if (_disposed || Interlocked.Exchange(ref _morseDue, 0) == 0)
+        if (_disposed)
+        {
+            ReleaseMorseHold();
+            return;
+        }
+
+        if (Volatile.Read(ref _morseDue) != 0)
+        {
+            StartMorseIfDue();
+        }
+    }
+
+    /// <summary>Queues a due Morse as a keyup of its own, once. Called when the channel unkeys and on every unkeyed block, so a missed key-up-ended event cannot leave it due.</summary>
+    private void StartMorseIfDue()
+    {
+        if (Volatile.Read(ref _morseDue) == 0)
         {
             return;
         }
@@ -1042,9 +1100,20 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
             return;
         }
 
-        // The due decision was made under the lock when the identification went on air; between then and this unkey is a second or two at most.
-        float[] tone = _morse;
-        string text = _morseText;
+        if (Interlocked.Exchange(ref _morseDue, 0) == 0)
+        {
+            Volatile.Write(ref _morsePending, 0);
+            return;
+        }
+
+        float[] tone;
+        string text;
+        lock (_gate)
+        {
+            tone = _morse;
+            text = _morseText;
+        }
+
         int onAir = 0;
 
         // Owed from here, before the channel can see the keyup, as Enqueue does for a data burst: the continuation below runs on the thread pool after the keyup has ended, and until it
@@ -1052,8 +1121,12 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         // continuation releases it once: Post when the Morse went on air, the plain decrement when it never did (rejected, withdrawn, or faulted before keying).
         Interlocked.Increment(ref _signalsOwed);
         Task sent = _channel.EnqueueTransmit(
-            txDelay => RenderMorse(tone, txDelay),
-            rejected: _ => Volatile.Write(ref _morsePending, 0),
+            txDelay => RenderMorseAtOutput(tone, txDelay),
+            rejected: _ =>
+            {
+                Volatile.Write(ref _morsePending, 0);
+                ReleaseMorseHold();
+            },
             source: this,
             started: _ =>
             {
@@ -1066,6 +1139,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
                 if (Volatile.Read(ref onAir) == 0)
                 {
                     Volatile.Write(ref _morsePending, 0);
+                    ReleaseMorseHold();
                     Interlocked.Decrement(ref _signalsOwed);
                     SignalPosted?.Invoke();
                     return;
@@ -1077,6 +1151,8 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
             TaskContinuationOptions.ExecuteSynchronously,
             _signalScheduler);
     }
+
+    private void ReleaseMorseHold() => Volatile.Write(ref _morseAhead, 0);
 
     private void OnReceiveBlock(ReadOnlySpan<float> samples)
     {
@@ -1100,6 +1176,11 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
 
             _pttDown = false;
             ApplyInbox();
+            if (Volatile.Read(ref _morseDue) != 0)
+            {
+                StartMorseIfDue();
+            }
+
             PollCarrier();
             _book.Heard(samples);
             HandOver();
@@ -1174,6 +1255,12 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     /// <summary>Hands the outstanding request to the channel once the count has reached its earliest sample, or refuses it to the station while the transmit lease excludes this host.</summary>
     private void HandOver()
     {
+        // The Morse is due before anything the station asks for after the identification: holding the requests until its keyup ends keeps the two from sharing a keyup.
+        if (Volatile.Read(ref _morseAhead) != 0)
+        {
+            return;
+        }
+
         while (_book.DueNow(out long id))
         {
             if (!_requests.TryGetValue(id, out Outstanding? request))
@@ -1302,6 +1389,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
                     break;
                 case SignalKind.MorseFinished:
                     Volatile.Write(ref _morsePending, 0);
+                    ReleaseMorseHold();
                     Interlocked.Exchange(ref _lastMorseSample, _station.SampleCount);
                     MorseIdentSent?.Invoke(signal.Text);
                     break;

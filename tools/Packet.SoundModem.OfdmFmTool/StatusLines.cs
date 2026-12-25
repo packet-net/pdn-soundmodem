@@ -100,7 +100,7 @@ internal static class StatusLines
         }
 
         if (int.TryParse(text.AsSpan(from, end - from), NumberStyles.None, CultureInfo.InvariantCulture, out int format)
-            && format is >= 0 and < 256)
+            && format is >= 0 and < StandardFormats.Count)
         {
             heldFormat = format;
         }
@@ -126,7 +126,7 @@ internal static class StatusLines
         }
     }
 
-    /// <summary>The format whose rate and band the link state gives for the rate back, or null when no single format matches.</summary>
+    /// <summary>The format whose rate and edges the link state gives for the rate back, or null when no single format matches.</summary>
     public static int? BackFormat(LinkStateEvent? link)
     {
         if (link is not { Located: true } known || known.RecommendedRateBitsPerSecond is not double bitsPerSecond || known.Format is not int outFormat)
@@ -135,24 +135,25 @@ internal static class StatusLines
         }
 
         double kbit = bitsPerSecond / 1000.0;
-        int band = StandardFormats.Describe(outFormat).Band;
-        int? inBand = null;
+        FormatSpec outSpec = StandardFormats.Describe(outFormat);
+        int? sameEdges = null;
         for (int format = 0; format < StandardFormats.Count; format++)
         {
-            if (StandardFormats.Describe(format).Band == band && Math.Abs(StandardFormats.Rate(format) - kbit) <= 1e-6)
+            FormatSpec spec = StandardFormats.Describe(format);
+            if (spec.Low == outSpec.Low && spec.Top == outSpec.Top && Math.Abs(StandardFormats.Rate(format) - kbit) <= 1e-6)
             {
-                if (inBand is not null)
+                if (sameEdges is not null)
                 {
                     return null;
                 }
 
-                inBand = format;
+                sameEdges = format;
             }
         }
 
-        if (inBand is not null)
+        if (sameEdges is not null)
         {
-            return inBand;
+            return sameEdges;
         }
 
         int? overall = null;
