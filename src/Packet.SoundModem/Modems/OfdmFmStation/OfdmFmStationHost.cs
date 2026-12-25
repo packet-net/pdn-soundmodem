@@ -793,15 +793,39 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     {
         lock (_gate)
         {
-            return RenderMorse(_morse, txDelayMilliseconds);
+            return RenderMorse(_morse, txDelayMilliseconds, MorseCapScaleLocked());
         }
     }
 
-    private float[] RenderMorse(float[] tone, int txDelayMilliseconds)
+    /// <summary>The factor for the current occupied-bandwidth cap on the cached Morse: 1 when the uncapped level fits, else the share of it the cap allows.</summary>
+    private float MorseCapScaleLocked()
+    {
+        if (_station.OccupiedBandwidthKhz is null)
+        {
+            return 1f;
+        }
+
+        double allowed = Math.Pow(10.0, _station.LoudestToneDbfs(_morseTone) / 20.0);
+        return allowed < _morseAmplitude ? (float)(allowed / _morseAmplitude) : 1f;
+    }
+
+    private float[] RenderMorse(float[] tone, int txDelayMilliseconds, float scale = 1f)
     {
         int lead = (int)Math.Round(Math.Max(0, txDelayMilliseconds) / 1000.0 * _channel.SampleRate);
         var audio = new float[lead + tone.Length];
-        tone.CopyTo(audio, lead);
+        if (scale == 1f)
+        {
+            tone.CopyTo(audio, lead);
+        }
+        else
+        {
+            Span<float> output = audio.AsSpan(lead, tone.Length);
+            for (int i = 0; i < tone.Length; i++)
+            {
+                output[i] = tone[i] * scale;
+            }
+        }
+
         return audio;
     }
 
@@ -1043,8 +1067,16 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         }
 
         // The due decision was made under the lock when the identification went on air; between then and this unkey is a second or two at most.
-        float[] tone = _morse;
-        string text = _morseText;
+        float[] tone;
+        string text;
+        float scale;
+        lock (_gate)
+        {
+            tone = _morse;
+            text = _morseText;
+            scale = MorseCapScaleLocked();
+        }
+
         int onAir = 0;
 
         // Owed from here, before the channel can see the keyup, as Enqueue does for a data burst: the continuation below runs on the thread pool after the keyup has ended, and until it
@@ -1052,7 +1084,7 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
         // continuation releases it once: Post when the Morse went on air, the plain decrement when it never did (rejected, withdrawn, or faulted before keying).
         Interlocked.Increment(ref _signalsOwed);
         Task sent = _channel.EnqueueTransmit(
-            txDelay => RenderMorse(tone, txDelay),
+            txDelay => RenderMorse(tone, txDelay, scale),
             rejected: _ => Volatile.Write(ref _morsePending, 0),
             source: this,
             started: _ =>

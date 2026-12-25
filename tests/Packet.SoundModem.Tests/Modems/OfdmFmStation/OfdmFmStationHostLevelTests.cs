@@ -78,17 +78,75 @@ public class OfdmFmStationHostLevelTests
 
         // The three keyups in the order they went: the identification burst, the Morse, the datagram.
         double[] peaks = [.. rig.Air.Keyups.Select(k => (double)k.Audio.Max(Math.Abs))];
+        double expectedMorse = Math.Min(0.8, Math.Pow(10, rig.Host.StationForTests.LoudestToneDbfs(1500) / 20));
 
         peaks.Should().HaveCount(3);
-        peaks[1].Should().BeApproximately(0.8 * gain, 1e-4);
+        peaks[1].Should().BeApproximately(expectedMorse * gain, 1e-4);
         foreach (double burst in new[] { peaks[0], peaks[2] })
         {
             burst.Should().BeGreaterThan(peaks[1], "a burst must be the louder").And.BeLessThanOrEqualTo((0.95 * gain) + 1e-4);
         }
     }
 
+    [Fact]
+    public async Task With_no_cap_the_morse_is_bit_identical_to_before()
+    {
+        await using var rig = new StationRig(cold: true);
+        rig.Host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+
+        rig.Host.RenderMorseForTests(0).Should().Equal(StationRig.ExpectedMorse());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-6)]
+    public async Task An_11_kHz_cap_holds_the_morse_about_4_1_dB_below_full_scale(double levelDb)
+    {
+        await using var rig = new StationRig(cold: true, burstLevelDb: levelDb, occupiedBandwidthKhz: 11);
+        rig.Host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+        rig.StartTransmitter();
+        rig.Host.Send(new byte[40], LinkAddress.Everyone, LinkAddress.FromAscii("G4ABC-1"), LinkProtocol.NoLayer3, new HostTag(1)).Should().Be(SendResult.Accepted);
+        await rig.PumpAsync(() => rig.Transmitted.Length >= 1 && rig.MorseSent.Length >= 1, "the identification, its Morse and the datagram to go");
+        await rig.IdleAsync();
+        double gain = Math.Pow(10, levelDb / 20);
+        double allowedDb = rig.Host.StationForTests.LoudestToneDbfs(1500);
+
+        double[] peaks = [.. rig.Air.Keyups.Select(k => (double)k.Audio.Max(Math.Abs))];
+
+        allowedDb.Should().BeApproximately(-4.1, 0.1);
+        peaks.Should().HaveCount(3);
+        peaks[1].Should().BeApproximately(Math.Pow(10, allowedDb / 20) * gain, 1e-4);
+        peaks[1].Should().BeLessThanOrEqualTo((0.8 * gain) + 1e-6, "never above the uncapped level");
+    }
+
+    [Fact]
+    public async Task Changing_the_cap_between_two_identifications_changes_the_second_morse_level()
+    {
+        await using var rig = new StationRig(cold: true, identificationInterval: TimeSpan.FromSeconds(10), morseInterval: TimeSpan.FromSeconds(10));
+        rig.Host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+        rig.StartTransmitter();
+        rig.Host.Send(new byte[40], LinkAddress.Everyone, LinkAddress.FromAscii("G4ABC-1"), LinkProtocol.NoLayer3, new HostTag(1)).Should().Be(SendResult.Accepted);
+        await rig.PumpAsync(() => rig.Transmitted.Length >= 1 && rig.MorseSent.Length >= 1, "the first identification and its Morse");
+        await rig.IdleAsync();
+
+        rig.Host.StationForTests.OccupiedBandwidthKhz = 11;
+        long afterFirst = rig.Host.SampleCount;
+        await rig.FeedToCountAsync(afterFirst + (11L * Rate));
+        rig.Host.Send(new byte[40], LinkAddress.Everyone, LinkAddress.FromAscii("G4ABC-1"), LinkProtocol.NoLayer3, new HostTag(2)).Should().Be(SendResult.Accepted);
+        await rig.PumpAsync(() => rig.Transmitted.Length >= 2 && rig.MorseSent.Length >= 2, "the second identification and its Morse");
+        await rig.IdleAsync();
+
+        double[] peaks = [.. rig.Air.Keyups.Select(k => (double)k.Audio.Max(Math.Abs))];
+        double capped = Math.Pow(10, rig.Host.StationForTests.LoudestToneDbfs(1500) / 20);
+
+        peaks.Should().HaveCount(6, "two identifications, two Morse and two datagrams");
+        peaks[1].Should().BeApproximately(0.8, 1e-4, "the first Morse is uncapped");
+        peaks[4].Should().BeApproximately(capped, 1e-4, "the second Morse follows the cap set between them");
+        peaks[4].Should().BeLessThan(peaks[1]);
+    }
+
     /// <summary>
-    /// The occupied bandwidth (99 percent of the power) of the Morse on an FM carrier, from a software modulator with flat audio. Nothing holds the Morse to <c>--occupied-bandwidth-khz</c>, so its width is recorded here.
+    /// The occupied bandwidth (99 percent of the power) of the uncapped Morse on an FM carrier, from a software modulator with flat audio. The host holds the Morse to a cap through the library's LoudestToneDbfs.
     /// It moves in steps, a pair of 1.5 kHz sidebands at a time.
     /// </summary>
     /// <param name="fullScaleKhz">The peak deviation of full-scale audio: 5.85 is what the modem library assumes of a radio nobody has set; 2.5 / 0.95 and 5 / 0.95 are one set so that the bursts peak at 2.5 or 5 kHz.</param>
