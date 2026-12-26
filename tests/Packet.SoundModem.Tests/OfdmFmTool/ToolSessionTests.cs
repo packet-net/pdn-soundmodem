@@ -258,7 +258,9 @@ public class ToolSessionTests
         string[] order = [.. air.Select(Describe)];
         Console.WriteLine(string.Join(Environment.NewLine, air.Select(x => $"{Describe(x)}: {x.Keyup.StartCount / 48000.0:0.00} s to {x.Keyup.EndCount / 48000.0:0.00} s")));
 
-        order.Should().Equal("A identification", "A morse", "A data", "B identification", "B morse", "B data", "A data", "B data");
+        // The listener's first burst after its Morse says where its address is (its identification and Morse outlast the wait in which the reply could have said so); its reply to the ping follows.
+        order.Should().Equal("A identification", "A morse", "A data", "B identification", "B morse", "B data", "B data", "A data", "B data");
+        listener.Rig.ModemSent.Should().ContainSingle(e => e.Kind == ModemSentKind.Announcement);
 
         // Nothing overlaps, and the first station's second ping starts only after the other station's Morse has ended.
         for (int i = 1; i < air.Length; i++)

@@ -382,6 +382,35 @@ public class OfdmFmStationHostTests
     }
 
     [Fact]
+    public async Task A_host_that_only_listens_is_found_at_the_address_it_declared()
+    {
+        await using var a = new StationRig(seed: 11);
+        await using var b = new StationRig(seed: 12);
+        var timeline = new Lock();
+        a.Air.Timeline = timeline;
+        b.Air.Timeline = timeline;
+        a.Air.Radiated = chunk => b.Channel.ProcessReceive(chunk);
+        b.Air.Radiated = chunk => a.Channel.ProcessReceive(chunk);
+        LinkAddress addressA = LinkAddress.FromAscii("G4ABC-1");
+        LinkAddress addressB = LinkAddress.FromAscii("M0XYZ-1");
+        a.Host.SetIdentity("G4ABC").Should().Be(IdentityResult.Accepted);
+        b.Host.SetIdentity("M0XYZ").Should().Be(IdentityResult.Accepted);
+        b.Host.AddOwnAddress(addressB);
+        a.StartTransmitter();
+        b.StartTransmitter();
+
+        a.Host.Send(new byte[40], addressB, addressA, LinkProtocol.NoLayer3, new HostTag(1)).Should().Be(SendResult.Accepted);
+        await StationRig.PumpAsync(() => b.ModemSent.Any(e => e.Kind == ModemSentKind.Announcement), "the listener to say where the address is", a, b);
+        await StationRig.PumpAsync(() => !a.Busy && !b.Busy, "the channel to clear", a, b);
+        a.Host.Send(new byte[40], addressB, addressA, LinkProtocol.NoLayer3, new HostTag(2)).Should().Be(SendResult.Accepted);
+        await StationRig.PumpAsync(() => b.Received.Length >= 2, "the second datagram", a, b);
+
+        b.Received[0].Addressing.Should().Be(Addressing.ForAddressNotYetLocated);
+        b.Received[1].Addressing.Should().Be(Addressing.ToThisStation, "the sender knows where the address is, though its host has sent nothing");
+        b.Transmitted.Should().BeEmpty();
+    }
+
+    [Fact]
     public void Disposing_the_host_drops_a_queued_datagram_with_LinkClosed_exactly_once_and_raises_nothing_after()
     {
         SoundModemChannel channel = Channel();

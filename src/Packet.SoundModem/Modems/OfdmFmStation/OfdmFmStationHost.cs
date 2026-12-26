@@ -639,6 +639,19 @@ public sealed class OfdmFmStationHost : IDisposable, IPacketModem
     }
 
     /// <summary>
+    /// Tells the station that a link address is this host's own, so that others can find it before anything has been sent from it. The address must be this host's alone: two stations that answer for the same one collide.
+    /// An address sent from needs no telling. Takes the host's lock; call it from outside the host's events.
+    /// </summary>
+    public void AddOwnAddress(LinkAddress address)
+    {
+        lock (_gate)
+        {
+            _station.AddOwnAddress(address);
+            RememberAddress(address);
+        }
+    }
+
+    /// <summary>
     /// Queues a datagram for a link address. The station's own rules decide when it goes. Takes the host's lock; call it from outside the host's events.
     /// <paramref name="format"/> names the standard format the datagram's burst is sent at, whatever the rules would choose, or is null for the rules.
     /// </summary>
