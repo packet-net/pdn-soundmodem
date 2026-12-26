@@ -365,24 +365,28 @@ public sealed class AlsaMixer : IAlsaMixer
     }
 
     /// <inheritdoc />
-    public int StepsFor(string control, MixerDirection direction, double decibels)
+    public int StepsTo(string control, MixerDirection direction, double decibels)
     {
         lock (_gate)
         {
             if (!TryElement(control, out IntPtr element) || !HasVolume(element, direction)
                 || Raw(element, direction) is not (long min, long max))
             {
-                return Math.Sign(decibels);
+                return 0;
             }
 
             int err = direction == MixerDirection.Capture
                 ? snd_mixer_selem_get_capture_volume(element, FirstChannel, out CLong current)
                 : snd_mixer_selem_get_playback_volume(element, FirstChannel, out current);
-            return err < 0
-                ? Math.Sign(decibels)
-                : MixerStep.Nearest(
-                    current.Value, min, max, decibels,
-                    raw => AskDb(element, direction, raw) is long hundredths && hundredths > NotALevel ? hundredths / 100.0 : null);
+            if (err < 0)
+            {
+                return 0;
+            }
+
+            long target = MixerStep.LowestAtOrAbove(
+                min, max, decibels,
+                raw => AskDb(element, direction, raw) is long hundredths && hundredths > NotALevel ? hundredths / 100.0 : null);
+            return (int)(target - current.Value);
         }
     }
 

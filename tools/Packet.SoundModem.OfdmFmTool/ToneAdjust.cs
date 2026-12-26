@@ -7,10 +7,10 @@ namespace Packet.SoundModem.OfdmFmTool;
 /// <summary>A key <c>pdn-ofdm tone</c> acts on.</summary>
 internal enum ToneKey
 {
-    /// <summary>About 1 dB louder.</summary>
+    /// <summary>1 dB louder.</summary>
     Up,
 
-    /// <summary>About 1 dB quieter.</summary>
+    /// <summary>1 dB quieter.</summary>
     Down,
 
     /// <summary>0.1 dB quieter.</summary>
@@ -37,76 +37,144 @@ internal interface IToneTerminal
 }
 
 /// <summary>
-/// What the arrows change. Up and Down move the card's playback control about 1 dB, or the tool's own level where there is no control in dB; Left and Right always move the tool's own level 0.1 dB.
+/// How one total level is held: the card's playback control at the quietest step at or above it, and the tool's own level (<c>--level</c>) making up the rest, so that the tool only turns down,
+/// except above the card's top step. <see cref="IAlsaMixer.StepsTo"/> finds the step.
 /// </summary>
-internal sealed class ToneLevel(MixerToneLevel? card, DigitalToneLevel own)
+internal static class LevelSplit
 {
-    /// <summary>Said once, when the tone starts.</summary>
-    public string Hint => card is null
-        ? "Up/Down 1 dB, Left/Right 0.1 dB, on --level; no mixer control in dB."
-        : $"Up/Down 1 dB on {card.Control}, Left/Right 0.1 dB.";
+    /// <summary>The total nearest <paramref name="total"/> that the card's range and the range of <c>--level</c> can make between them.</summary>
+    public static double Reachable(double total, double bottomDb, double topDb) =>
+        Math.Clamp(total, bottomDb + ToolOptions.MinLevelDb, topDb + ToolOptions.MaxLevelDb);
 
-    /// <summary>The level now, for the status line.</summary>
-    public string Current() => card is null ? own.Current()
-        : own.Changed ? $"{card.Current()}, {own.Short()}"
-        : card.Current();
+    /// <summary>The tool's part of <paramref name="total"/> with the card at <paramref name="cardDb"/>.</summary>
+    public static double Own(double total, double cardDb) => Kept(total - cardDb);
 
-    /// <summary>One step louder (1) or quieter (-1). Stops at the ends of the range.</summary>
-    public void Step(int direction, bool fine)
-    {
-        if (!fine && card is not null)
-        {
-            card.Step(direction);
-        }
-        else
-        {
-            own.Step(direction, fine);
-        }
-    }
-
-    /// <summary>Said when the run ends: the card's setting, and the <c>--level</c> to use from now if that has moved.</summary>
-    public void SayFinal(Action<string> say)
-    {
-        if (card is not null)
-        {
-            try
-            {
-                say(card.Final());
-            }
-            catch (Exception e)
-            {
-                say($"Level unreadable: {e.Message}");
-            }
-        }
-
-        if (card is null || own.Changed)
-        {
-            say(own.Final());
-        }
-    }
+    /// <summary>Held to the range of <c>--level</c>, and rounded so that steps there and back land on the same figure.</summary>
+    public static double Kept(double own) => Math.Clamp(Math.Round(own, 4), ToolOptions.MinLevelDb, ToolOptions.MaxLevelDb) + 0.0;
 }
 
-/// <summary>The sound card's playback control, moved about 1 dB of card steps at a time.</summary>
-internal sealed class MixerToneLevel
+/// <summary>
+/// What the arrows change: one figure, the card's playback level in dB plus the tool's own level. Up and Down move it 1 dB, Left and Right 0.1 dB. With no card control in dB it is the tool's level alone.
+/// </summary>
+/// <remarks>Nothing moves until a key is pressed, however the card and <c>--level</c> were when the run started.</remarks>
+internal sealed class ToneLevel
+{
+    private const double CoarseDb = 1;
+    private const double FineDb = 0.1;
+
+    private readonly PlaybackControl? _card;
+    private readonly double _initial;
+    private double _own;
+
+    public ToneLevel(PlaybackControl? card, IAudioOutput output, double levelDb)
+    {
+        _card = card;
+        _initial = _own = levelDb;
+        Output = new ScaledOutput(output);
+    }
+
+    /// <summary>The output to transmit through: what it is given, scaled by the change from <c>--level</c>.</summary>
+    public ScaledOutput Output { get; }
+
+    /// <summary>Said once, when the tone starts.</summary>
+    public string Hint => "Up/Down 1 dB, Left/Right 0.1 dB.";
+
+    /// <summary>The level now, for the status line.</summary>
+    public string Current()
+    {
+        if (_card is null)
+        {
+            return Total(_own, muted: false);
+        }
+
+        return _card.Read() is (double card, bool muted) ? Total(card + _own, muted) : "Level unreadable";
+    }
+
+    /// <summary>One step louder (1) or quieter (-1). Stops at the ends of what can be reached.</summary>
+    public void Step(int direction, bool fine)
+    {
+        double by = direction * (fine ? FineDb : CoarseDb);
+        if (_card is null)
+        {
+            SetOwn(LevelSplit.Kept(_own + by));
+        }
+        else if (_card.Read() is (double card, _))
+        {
+            double total = LevelSplit.Reachable(card + _own + by, _card.BottomDb, _card.TopDb);
+            _card.MoveTo(total);
+
+            // Made up from where the card says it is, so that the figure shown is true of a card that did not take the step.
+            if (_card.Read() is (double now, _))
+            {
+                SetOwn(LevelSplit.Own(total, now));
+            }
+        }
+    }
+
+    /// <summary>Said when the run ends: the total, and how it is held. One line.</summary>
+    public void SayFinal(Action<string> say)
+    {
+        string later = _own == 0 ? "" : $"--level {Number(_own)} on later commands";
+        if (_card is null)
+        {
+            say(later.Length == 0 ? Current() : $"{Current()}: {later}");
+            return;
+        }
+
+        try
+        {
+            if (_card.Read() is (double card, bool muted))
+            {
+                string held = $"{_card.Control} {MixerSetup.Db(card)} dB" + (later.Length == 0 ? "" : $", {later}");
+                say($"{Total(card + _own, muted)}: {held}; sudo alsactl store keeps the card setting over a reboot");
+                return;
+            }
+
+            say("Level unreadable" + (later.Length == 0 ? "" : $"; {later}"));
+        }
+        catch (Exception e)
+        {
+            say($"Level unreadable: {e.Message}" + (later.Length == 0 ? "" : $"; {later}"));
+        }
+    }
+
+    private void SetOwn(double own)
+    {
+        _own = own;
+        Output.Gain = (float)Math.Pow(10, (_own - _initial) / 20);
+    }
+
+    private static string Total(double decibels, bool muted) =>
+        $"Level {(Math.Round(decibels, 1) + 0.0).ToString("0.0", CultureInfo.InvariantCulture)} dB" + (muted ? " muted" : "");
+
+    private static string Number(double value) => value.ToString("0.0#", CultureInfo.InvariantCulture);
+}
+
+/// <summary>The sound card's playback control, where it has a dB scale.</summary>
+internal sealed class PlaybackControl
 {
     /// <summary>What a card's mute step reads as is far below this.</summary>
     private const double MutedBelowDb = -10000;
 
-    private const double CoarseDb = 1;
-
     private readonly IAlsaMixer _mixer;
-    private readonly string _control;
-    private readonly double? _initial;
 
-    private MixerToneLevel(IAlsaMixer mixer, string control)
+    private PlaybackControl(IAlsaMixer mixer, string control, MixerDbRange range)
     {
         _mixer = mixer;
-        _control = control;
-        _initial = Read().Decibels;
+        Control = control;
+        BottomDb = range.MinDb;
+        TopDb = range.MaxDb;
     }
 
+    public string Control { get; }
+
+    /// <summary>The quietest level that is not mute.</summary>
+    public double BottomDb { get; }
+
+    public double TopDb { get; }
+
     /// <summary>The first of the daemon's playback controls that has a playback volume with a dB scale, or null when none has.</summary>
-    public static MixerToneLevel? TryOpen(IAlsaMixer? mixer)
+    public static PlaybackControl? TryOpen(IAlsaMixer? mixer)
     {
         if (mixer is null)
         {
@@ -117,12 +185,10 @@ internal sealed class MixerToneLevel
         {
             foreach (string name in MixerSettings.DefaultPlaybackControls)
             {
-                if (MixerSetup.Find(mixer, [name]) is string control && mixer.HasVolume(control, MixerDirection.Playback))
+                if (MixerSetup.Find(mixer, [name]) is string control && mixer.HasVolume(control, MixerDirection.Playback)
+                    && mixer.ReadDbRange(control, MixerDirection.Playback) is { } range)
                 {
-                    if (mixer.ReadDbRange(control, MixerDirection.Playback) is not null)
-                    {
-                        return new MixerToneLevel(mixer, control);
-                    }
+                    return new PlaybackControl(mixer, control, range);
                 }
             }
         }
@@ -134,78 +200,29 @@ internal sealed class MixerToneLevel
         return null;
     }
 
-    public string Control => _control;
-
-    public string Current()
-    {
-        (double? decibels, bool off) = Read();
-        return Describe(decibels, off);
-    }
-
-    /// <summary>One step of about 1 dB louder (1) or quieter (-1).</summary>
-    public void Step(int direction)
+    /// <summary>Where the card is, or null when it will not say. Muted is its switch off or its mute step, which counts as the bottom of its range.</summary>
+    public (double Decibels, bool Muted)? Read()
     {
         _mixer.Refresh();
-        _mixer.TryStepVolume(_control, MixerDirection.Playback, _mixer.StepsFor(_control, MixerDirection.Playback, direction * CoarseDb));
-    }
-
-    public string Final()
-    {
-        (double? decibels, bool off) = Read();
-        string now = Describe(decibels, off);
-        if (decibels is null)
+        if (!_mixer.TryReadVolume(Control, MixerDirection.Playback, out _, out double? read) || read is not double decibels)
         {
-            return now;
+            return null;
         }
 
-        // The daemon sets a level from its config or state file when it starts, so this says no more than what alsactl does.
-        return decibels == _initial ? $"{now}, unchanged" : $"{now}; sudo alsactl store keeps it over a reboot";
+        bool off = _mixer.TryReadSwitch(Control, MixerDirection.Playback, out bool on) && !on;
+        return decibels < MutedBelowDb ? (BottomDb, true) : (decibels, off);
     }
 
-    private (double? Decibels, bool Off) Read()
+    /// <summary>Puts the card on the quietest step of at least <paramref name="decibels"/>. A card already there is not written to.</summary>
+    public void MoveTo(double decibels)
     {
         _mixer.Refresh();
-        double? decibels = _mixer.TryReadVolume(_control, MixerDirection.Playback, out _, out double? read) ? read : null;
-        return (decibels, _mixer.TryReadSwitch(_control, MixerDirection.Playback, out bool on) && !on);
+        int steps = _mixer.StepsTo(Control, MixerDirection.Playback, decibels);
+        if (steps != 0)
+        {
+            _mixer.TryStepVolume(Control, MixerDirection.Playback, steps);
+        }
     }
-
-    private string Describe(double? decibels, bool off) => decibels is not double db ? $"{_control} unreadable"
-        : off || db < MutedBelowDb ? $"{_control} muted"
-        : $"{_control} {MixerSetup.Db(db)} dB";
-}
-
-/// <summary>The tool's own digital scale, <c>--level</c>, moved 1 dB or 0.1 dB at a time.</summary>
-internal sealed class DigitalToneLevel(IAudioOutput output, double levelDb)
-{
-    private const double CoarseDb = 1;
-    private const double FineDb = 0.1;
-
-    private readonly double _initial = levelDb;
-    private double _level = levelDb;
-
-    /// <summary>The output to transmit through: what it is given, scaled by the change from <c>--level</c>.</summary>
-    public ScaledOutput Output { get; } = new(output);
-
-    /// <summary>Whether it is off the <c>--level</c> the run started with.</summary>
-    public bool Changed => _level != _initial;
-
-    public string Current() => $"--level {Number(_level)} dB";
-
-    /// <summary>The level beside the card's, on the status line.</summary>
-    public string Short() => $"level {Number(_level)} dB";
-
-    public void Step(int direction, bool fine)
-    {
-        // Rounded so that steps there and back land on the same figure.
-        _level = Math.Clamp(Math.Round(_level + (direction * (fine ? FineDb : CoarseDb)), 4), ToolOptions.MinLevelDb, ToolOptions.MaxLevelDb);
-        Output.Gain = (float)Math.Pow(10, (_level - _initial) / 20);
-    }
-
-    public string Final() => !Changed
-        ? $"{Current()}, unchanged"
-        : $"{Current()}; give this to later commands";
-
-    private static string Number(double value) => value.ToString("0.0#", CultureInfo.InvariantCulture);
 }
 
 /// <summary>An output with a gain that may change while a transmission is being written.</summary>

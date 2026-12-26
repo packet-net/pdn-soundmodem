@@ -1,6 +1,6 @@
 namespace Packet.SoundModem.Audio;
 
-/// <summary>The arithmetic of <see cref="IAlsaMixer.TryStepVolume"/> and <see cref="IAlsaMixer.StepsFor"/>, apart from the card so that it can be tested.</summary>
+/// <summary>The arithmetic of <see cref="IAlsaMixer.TryStepVolume"/> and <see cref="IAlsaMixer.StepsTo"/>, apart from the card so that it can be tested.</summary>
 internal static class MixerStep
 {
     /// <summary>
@@ -34,48 +34,22 @@ internal static class MixerStep
         return moved;
     }
 
-    /// <summary>More raw steps than any card puts in the few decibels asked for; a bound on a card that answers nonsense.</summary>
-    private const int MostSteps = 4096;
-
-    /// <summary>The number of raw steps from <paramref name="from"/> whose change in level is closest to <paramref name="decibels"/>, never fewer than one.</summary>
-    /// <param name="from">Where the card is.</param>
+    /// <summary>The quietest raw step that is a level of at least <paramref name="decibels"/>, or <paramref name="max"/> when none reaches it. Never the card's mute.</summary>
     /// <param name="min">The lowest raw step.</param>
     /// <param name="max">The highest.</param>
-    /// <param name="decibels">The change wanted; negative for quieter.</param>
+    /// <param name="decibels">The level wanted.</param>
     /// <param name="levelAt">The level of a raw step in dB, or null for the card's mute.</param>
-    /// <returns>The steps, signed as <paramref name="decibels"/> is.</returns>
-    public static int Nearest(long from, long min, long max, double decibels, Func<long, double?> levelAt)
+    public static long LowestAtOrAbove(long min, long max, double decibels, Func<long, double?> levelAt)
     {
-        int sign = Math.Sign(decibels);
-        if (levelAt(from) is not double start)
+        for (long raw = min; raw < max; raw++)
         {
-            return sign;
-        }
-
-        double wanted = Math.Abs(decibels);
-        int best = 1;
-        double error = double.MaxValue;
-        for (int count = 1; count <= MostSteps; count++)
-        {
-            long raw = from + (sign * count);
-            if (raw < min || raw > max || levelAt(raw) is not double level)
+            // Hundredths of a dB is the card's unit; the allowance is only for the arithmetic that led here.
+            if (levelAt(raw) is double level && level >= decibels - 1e-6)
             {
-                break;
-            }
-
-            double moved = Math.Abs(level - start);
-            if (Math.Abs(moved - wanted) < error - 1e-9)
-            {
-                best = count;
-                error = Math.Abs(moved - wanted);
-            }
-
-            if (moved >= wanted)
-            {
-                break;
+                return raw;
             }
         }
 
-        return sign * best;
+        return max;
     }
 }

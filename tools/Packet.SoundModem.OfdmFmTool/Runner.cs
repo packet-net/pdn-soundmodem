@@ -218,7 +218,8 @@ internal static class Runner
             log.Write(line);
         }
 
-        if (canTransmit)
+        // Not for tone at a terminal, which shows one level and says at the end what --level to give.
+        if (canTransmit && !(options.Verb == Verb.Tone && terminal is not null))
         {
             string applies = options.Verb == Verb.Tone ? "scales the tone and the Morse" : "the modem's bursts are -12.8 dBFS rms and at most 0.95 peak at 0 dB; the Morse identification follows";
             log.Write($"Transmit level {options.TransmitLevelDb.ToString("0.0", CultureInfo.InvariantCulture)} dB ({applies})");
@@ -273,14 +274,14 @@ internal static class Runner
                     log.Write($"ptt: {failure.Message}");
                 }
             };
-            // tone at a terminal: the arrows move the card's playback level and a scale of the tool's own on the way to the card.
+            // tone at a terminal: the arrows move one level, held by the card's playback control and a scale of the tool's own on the way to the card.
             ToneAdjuster? adjuster = null;
             IAudioOutput playback = opened.Playback;
             if (options.Verb == Verb.Tone && terminal is not null && canTransmit)
             {
-                var own = new DigitalToneLevel(playback, options.TransmitLevelDb);
-                playback = own.Output;
-                adjuster = new ToneAdjuster(terminal, new ToneLevel(MixerToneLevel.TryOpen(testMixer ?? opened.PlaybackMixer ?? opened.Mixer), own), time);
+                var level = new ToneLevel(PlaybackControl.TryOpen(testMixer ?? opened.PlaybackMixer ?? opened.Mixer), playback, options.TransmitLevelDb);
+                playback = level.Output;
+                adjuster = new ToneAdjuster(terminal, level, time);
             }
 
             if (canTransmit)

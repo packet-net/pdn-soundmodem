@@ -97,12 +97,12 @@ public interface IAlsaMixer : IDisposable
     /// land on the card's mute, when there is no such volume, or when a mixer cannot step.</returns>
     bool TryStepVolume(string control, MixerDirection direction, int steps) => false;
 
-    /// <summary>How many card steps come closest to a change of <paramref name="decibels"/> from where the control is now.</summary>
+    /// <summary>How many card steps lie between where the control is and the quietest step of at least <paramref name="decibels"/> (its top step when none reaches that).</summary>
     /// <param name="control">The control's name, as <see cref="Controls"/> spells it.</param>
     /// <param name="direction">Capture or playback.</param>
-    /// <param name="decibels">The change wanted; negative for quieter.</param>
-    /// <returns>A step count for <see cref="TryStepVolume"/>, signed as <paramref name="decibels"/> is and never zero; one step when the card cannot say.</returns>
-    int StepsFor(string control, MixerDirection direction, double decibels) => Math.Sign(decibels);
+    /// <param name="decibels">The level wanted, in dB.</param>
+    /// <returns>A step count for <see cref="TryStepVolume"/>; zero when the control is already there or the card cannot say.</returns>
+    int StepsTo(string control, MixerDirection direction, double decibels) => 0;
 
     /// <summary>Reads a control's volume back from the card.</summary>
     /// <param name="control">The control's name.</param>

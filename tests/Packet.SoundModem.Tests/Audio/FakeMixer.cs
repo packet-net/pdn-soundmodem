@@ -90,6 +90,9 @@ internal sealed class FakeLevel
     /// <summary>The dB at <see cref="Max"/>.</summary>
     public double? MaxDb { get; init; }
 
+    /// <summary>The dB of each raw step from <see cref="Min"/>, for a card whose steps are uneven; null for even ones.</summary>
+    public double[]? Table { get; init; }
+
     /// <summary>Whether the card publishes a dB scale for this side of this control.</summary>
     public bool HasDb => MinDb is not null && MaxDb is not null && Max > Min;
 
@@ -98,7 +101,7 @@ internal sealed class FakeLevel
 
     /// <summary>The dB the card would report for a raw step, ignoring mute.</summary>
     public double DecibelsAt(long raw) =>
-        MinDb!.Value + ((MaxDb!.Value - MinDb.Value) * (raw - Min) / (double)(Max - Min));
+        Table is not null ? Table[raw - Min] : MinDb!.Value + ((MaxDb!.Value - MinDb.Value) * (raw - Min) / (double)(Max - Min));
 
     /// <summary>The dB the card would report for where it is now.</summary>
     public double? Decibels => HasDb ? DecibelsAt(Raw) : null;
@@ -322,10 +325,10 @@ internal sealed class FakeMixer : IAlsaMixer
     }
 
     /// <inheritdoc />
-    public int StepsFor(string control, MixerDirection direction, double decibels) =>
+    public int StepsTo(string control, MixerDirection direction, double decibels) =>
         Find(control) is FakeControl found && Level(found, direction) is { HasDb: true } level
-            ? MixerStep.Nearest(level.Raw, level.Min, level.Max, decibels, raw => raw < level.LowestLevel ? null : level.DecibelsAt(raw))
-            : Math.Sign(decibels);
+            ? (int)(MixerStep.LowestAtOrAbove(level.Min, level.Max, decibels, raw => raw < level.LowestLevel ? null : level.DecibelsAt(raw)) - level.Raw)
+            : 0;
 
     /// <inheritdoc />
     public bool TryReadVolume(string control, MixerDirection direction, out int percent, out double? decibels)

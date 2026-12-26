@@ -13,63 +13,58 @@ namespace Packet.SoundModem.Tests.OfdmFmTool;
 public partial class ToneTests
 {
     [Fact]
-    public async Task The_arrows_move_the_card_and_leave_the_audio_and_the_time_alone()
+    public async Task The_arrows_move_one_figure_held_by_the_card_and_a_trim_and_leave_the_time_alone()
     {
         var keys = new FakeTerminal();
         FakeMixer card = FakeMixer.Cm108();
         await using var rig = new Rig("--channel 12.5 --seconds 2", blockKeyup: 2, terminal: keys, mixer: card);
         await rig.Output.Blocked.Task.WaitAsync(Rig.Patience);
-        await keys.ShownAsync("Speaker -20.00 dB, 2 s left");
+        await keys.ShownAsync("Level -20.0 dB, 2 s left");
 
         keys.Press(ToneKey.Up);
-        await keys.ShownAsync("Speaker -19.00 dB, 2 s left");
+        await keys.ShownAsync("Level -19.0 dB, 2 s left");
         keys.Press(ToneKey.Down);
-        await keys.ShownAsync("Speaker -20.00 dB, 2 s left", times: 2);
+        await keys.ShownAsync("Level -20.0 dB, 2 s left", times: 2);
         keys.Press(ToneKey.Left);
-        await keys.ShownAsync("Speaker -20.00 dB, level -0.1 dB, 2 s left");
+        await keys.ShownAsync("Level -20.1 dB, 2 s left");
         keys.Press(ToneKey.Down);
-        await keys.ShownAsync("Speaker -21.00 dB, level -0.1 dB, 2 s left");
-        keys.Press(ToneKey.Right);
-        await keys.ShownAsync("Speaker -21.00 dB, 2 s left");
-        keys.Press(ToneKey.Left);
-        await keys.ShownAsync("Speaker -21.00 dB, level -0.1 dB, 2 s left", times: 2);
+        await keys.ShownAsync("Level -21.1 dB, 2 s left");
         rig.Output.LetGo();
 
         (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
-        card.Find("Speaker")!.Playback!.Raw.Should().Be(16, "Left and Right leave the card alone");
+        card.PlaybackDb("Speaker").Should().Be(-21, "the quietest step at or above -21.1");
         float[] tone = rig.Output.Keyups[1];
         tone.Should().HaveCount((Rate * 320 / 1000) + (2 * Rate), "a key does not lengthen the tone");
-        ((double)tone[^Rate..].Max(MathF.Abs)).Should().BeApproximately(0.8 * Math.Pow(10, -0.1 / 20), 0.0005, "only the 0.1 dB trim touches the audio");
+        ((double)tone[^Rate..].Max(MathF.Abs)).Should().BeApproximately(0.8 * Math.Pow(10, -0.1 / 20), 0.0005, "the tool makes up the rest");
         rig.Events[^1].Should().Be("unkey");
-        rig.Lines.Should().ContainSingle(line => line.EndsWith("Up/Down 1 dB on Speaker, Left/Right 0.1 dB.", StringComparison.Ordinal));
-        rig.Lines[^3].Should().EndWith("Tone stopped; PTT released");
-        rig.Lines[^2].Should().EndWith("Speaker -21.00 dB; sudo alsactl store keeps it over a reboot");
-        rig.Lines[^1].Should().EndWith("--level -0.1 dB; give this to later commands");
+        rig.Lines.Should().ContainSingle(line => line.EndsWith("Up/Down 1 dB, Left/Right 0.1 dB.", StringComparison.Ordinal));
+        rig.Lines.Should().NotContain(line => line.Contains("Transmit level", StringComparison.Ordinal), "there is one level on the screen");
+        rig.Lines[^2].Should().EndWith("Tone stopped; PTT released");
+        rig.Lines[^1].Should().EndWith("Level -21.1 dB: Speaker -21.00 dB, --level -0.1 on later commands; sudo alsactl store keeps the card setting over a reboot");
         keys.Shown.Should().BeEmpty("the status line is removed");
     }
 
     [Fact]
-    public async Task Without_a_usable_mixer_the_arrows_scale_the_tone_as_it_is_written()
+    public async Task Without_a_usable_mixer_the_figure_is_the_tools_own_level()
     {
         var keys = new FakeTerminal();
         await using var rig = new Rig("--channel 12.5 --seconds 2", blockKeyup: 2, terminal: keys);
         await rig.Output.Blocked.Task.WaitAsync(Rig.Patience);
-        await keys.ShownAsync("--level 0.0 dB, 2 s left");
+        await keys.ShownAsync("Level 0.0 dB, 2 s left");
 
         keys.Press(ToneKey.Down);
-        await keys.ShownAsync("--level -1.0 dB, 2 s left");
+        await keys.ShownAsync("Level -1.0 dB, 2 s left");
         keys.Press(ToneKey.Right);
-        await keys.ShownAsync("--level -0.9 dB, 2 s left");
+        await keys.ShownAsync("Level -0.9 dB, 2 s left");
         keys.Press(ToneKey.Left);
-        await keys.ShownAsync("--level -1.0 dB, 2 s left", times: 2);
+        await keys.ShownAsync("Level -1.0 dB, 2 s left", times: 2);
         rig.Output.LetGo();
 
         (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
         float[] tone = rig.Output.Keyups[1];
         tone.Should().HaveCount((Rate * 320 / 1000) + (2 * Rate));
         ((double)tone[^Rate..].Max(MathF.Abs)).Should().BeApproximately(0.8 * Math.Pow(10, -1.0 / 20), 0.0005);
-        rig.Lines.Should().ContainSingle(line => line.EndsWith("Up/Down 1 dB, Left/Right 0.1 dB, on --level; no mixer control in dB.", StringComparison.Ordinal));
-        rig.Lines[^1].Should().EndWith("--level -1.0 dB; give this to later commands");
+        rig.Lines[^1].Should().EndWith("Level -1.0 dB: --level -1.0 on later commands");
     }
 
     [Fact]
@@ -78,7 +73,7 @@ public partial class ToneTests
         var keys = new FakeTerminal();
         await using var rig = new Rig("--channel 12.5", blockKeyup: 2, terminal: keys, mixer: FakeMixer.Cm108());
         await rig.Output.Blocked.Task.WaitAsync(Rig.Patience);
-        await keys.ShownAsync("Speaker -20.00 dB, 60 s left");
+        await keys.ShownAsync("Level -20.0 dB, 60 s left");
 
         rig.Stopping.Interrupt(keyboard: true);
         // The run releases again on its own thread, so this need not be the last.
@@ -87,7 +82,7 @@ public partial class ToneTests
 
         (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
         rig.Lines[^2].Should().EndWith("Tone stopped; PTT released");
-        rig.Lines[^1].Should().EndWith("Speaker -20.00 dB, unchanged");
+        rig.Lines[^1].Should().EndWith("Level -20.0 dB: Speaker -20.00 dB; sudo alsactl store keeps the card setting over a reboot");
     }
 
     [Fact]
@@ -117,25 +112,96 @@ public partial class ToneTests
         rig.Lines[^1].Should().EndWith("Tone stopped; PTT released");
     }
 
+    [Theory]
+    [InlineData(-20.0, -20.0, 0.0)]
+    [InlineData(-19.9, -19.0, -0.9)]
+    [InlineData(-19.1, -19.0, -0.1)]
+    [InlineData(0.3, 0.0, 0.3)]
+    [InlineData(5.0, 0.0, 0.4)]
+    [InlineData(-36.5, -36.0, -0.5)]
+    [InlineData(-80.0, -36.0, -30.0)]
+    public void On_1_dB_steps_the_card_takes_the_step_at_or_above_and_the_tool_the_rest(double wanted, double cardDb, double own)
+    {
+        // The CM108's Speaker: raw 0 is mute, 1 to 37 are -36 to 0 dB.
+        static double? Level(long raw) => raw == 0 ? null : raw - 37;
+        double total = LevelSplit.Reachable(wanted, -36, 0);
+
+        double at = Level(MixerStep.LowestAtOrAbove(0, 37, total, Level))!.Value;
+
+        at.Should().Be(cardDb);
+        LevelSplit.Own(total, at).Should().Be(own);
+    }
+
     [Fact]
-    public void The_card_stops_at_the_top_and_short_of_mute()
+    public void Fine_and_uneven_steps_are_found_by_their_decibels_and_never_mute()
+    {
+        static double? Fine(long raw) => raw * 0.25;
+        MixerStep.LowestAtOrAbove(-100, 0, -3.1, Fine).Should().Be(-12, "-3.00 is the first at or above -3.1");
+
+        double?[] table = [null, -50, -30, -18, -12, -11, -10.5, 0];
+        double? Uneven(long raw) => table[raw];
+        MixerStep.LowestAtOrAbove(0, 7, -29, Uneven).Should().Be(3);
+        MixerStep.LowestAtOrAbove(0, 7, -10.6, Uneven).Should().Be(6);
+        MixerStep.LowestAtOrAbove(0, 7, -90, Uneven).Should().Be(1, "not the mute step");
+        MixerStep.LowestAtOrAbove(0, 7, 3, Uneven).Should().Be(7);
+    }
+
+    [Fact]
+    public void The_figure_stops_at_what_the_card_and_level_can_reach_between_them()
     {
         FakeMixer card = FakeMixer.Cm108();
-        MixerToneLevel level = MixerToneLevel.TryOpen(card)!;
+        var level = new ToneLevel(PlaybackControl.TryOpen(card), new NullOutput(), 0);
 
         for (int i = 0; i < 50; i++)
         {
-            level.Step(1);
+            level.Step(1, fine: false);
         }
 
-        level.Current().Should().Be("Speaker 0.00 dB");
-        for (int i = 0; i < 50; i++)
+        level.Current().Should().Be("Level 0.4 dB", "the top step, and the little that --level may raise");
+        card.PlaybackDb("Speaker").Should().Be(0);
+        for (int i = 0; i < 100; i++)
         {
-            level.Step(-1);
+            level.Step(-1, fine: false);
         }
 
-        level.Current().Should().Be("Speaker -36.00 dB");
+        level.Current().Should().Be("Level -66.0 dB");
         card.Find("Speaker")!.Playback!.Raw.Should().Be(1, "the step below is the card's mute");
+    }
+
+    [Fact]
+    public void Nothing_moves_until_a_key_and_then_the_split_is_the_tools()
+    {
+        FakeMixer card = FakeMixer.Cm108();
+        var level = new ToneLevel(PlaybackControl.TryOpen(card), new NullOutput(), -3.3);
+
+        level.Current().Should().Be("Level -23.3 dB");
+        card.Find("Speaker")!.Playback!.Raw.Should().Be(17);
+        level.Output.Gain.Should().Be(1);
+
+        level.Step(1, fine: true);
+
+        level.Current().Should().Be("Level -23.2 dB");
+        card.PlaybackDb("Speaker").Should().Be(-23);
+        level.Output.Gain.Should().BeApproximately((float)Math.Pow(10, (-0.2 + 3.3) / 20), 1e-5f);
+    }
+
+    [Fact]
+    public void A_card_with_uneven_steps_still_shows_one_true_figure()
+    {
+        var card = new FakeMixer("hw:1", new FakeControl
+        {
+            Name = "PCM",
+            Playback = new FakeLevel { Max = 3, Raw = 1, MinDb = -20, MaxDb = 0, Table = [-20, -13.5, -6, 0] },
+        });
+        var level = new ToneLevel(PlaybackControl.TryOpen(card), new NullOutput(), 0);
+
+        level.Step(1, fine: false);
+
+        level.Current().Should().Be("Level -12.5 dB");
+        card.PlaybackDb("PCM").Should().Be(-6);
+        var said = new List<string>();
+        level.SayFinal(said.Add);
+        said.Should().Equal("Level -12.5 dB: PCM -6.00 dB, --level -6.5 on later commands; sudo alsactl store keeps the card setting over a reboot");
     }
 
     [Fact]
@@ -144,33 +210,35 @@ public partial class ToneTests
         var level = new FakeLevel { Max = 10, Raw = 5, MinDb = -10, MaxDb = 0 };
         var raw = new FakeLevel { Max = 10, Raw = 5 };
 
-        MixerToneLevel.TryOpen(new FakeMixer("hw:1", new FakeControl { Name = "Master", Playback = level }, new FakeControl { Name = "PCM", Playback = level }))!
+        PlaybackControl.TryOpen(new FakeMixer("hw:1", new FakeControl { Name = "Master", Playback = level }, new FakeControl { Name = "PCM", Playback = level }))!
             .Control.Should().Be("PCM");
-        MixerToneLevel.TryOpen(new FakeMixer("hw:1", new FakeControl { Name = "Speaker" }, new FakeControl { Name = "PCM", Playback = level }))!
+        PlaybackControl.TryOpen(new FakeMixer("hw:1", new FakeControl { Name = "Speaker" }, new FakeControl { Name = "PCM", Playback = level }))!
             .Control.Should().Be("PCM");
-        MixerToneLevel.TryOpen(new FakeMixer("hw:1", new FakeControl { Name = "Speaker", Playback = raw })).Should().BeNull();
-        MixerToneLevel.TryOpen(new FakeMixer("hw:1", new FakeControl { Name = "Speaker", Playback = raw }, new FakeControl { Name = "PCM", Playback = level }))!
+        PlaybackControl.TryOpen(new FakeMixer("hw:1", new FakeControl { Name = "Speaker", Playback = raw })).Should().BeNull();
+        PlaybackControl.TryOpen(new FakeMixer("hw:1", new FakeControl { Name = "Speaker", Playback = raw }, new FakeControl { Name = "PCM", Playback = level }))!
             .Control.Should().Be("PCM");
-        MixerToneLevel.TryOpen(new FakeMixer("hw:1", new FakeControl { Name = "Mic", Capture = level })).Should().BeNull();
-        MixerToneLevel.TryOpen(new ThrowingMixer()).Should().BeNull();
-        MixerToneLevel.TryOpen(null).Should().BeNull();
+        PlaybackControl.TryOpen(new FakeMixer("hw:1", new FakeControl { Name = "Mic", Capture = level })).Should().BeNull();
+        PlaybackControl.TryOpen(new ThrowingMixer()).Should().BeNull();
+        PlaybackControl.TryOpen(null).Should().BeNull();
     }
 
     [Fact]
     public void The_tools_own_level_keeps_to_the_range_of_level()
     {
-        var level = new DigitalToneLevel(new NullOutput(), 0);
+        var level = new ToneLevel(null, new NullOutput(), 0);
+        var said = new List<string>();
 
-        level.Final().Should().Be("--level 0.0 dB, unchanged");
+        level.SayFinal(said.Add);
         level.Step(1, fine: false);
-        level.Current().Should().Be("--level 0.4 dB");
+        level.Current().Should().Be("Level 0.4 dB");
         level.Output.Gain.Should().BeApproximately((float)Math.Pow(10, 0.4 / 20), 1e-6f);
         for (int i = 0; i < 100; i++)
         {
             level.Step(-1, fine: false);
         }
 
-        level.Current().Should().Be("--level -30.0 dB");
+        level.Current().Should().Be("Level -30.0 dB");
+        said.Should().Equal("Level 0.0 dB");
     }
 
     [Fact]
@@ -178,15 +246,15 @@ public partial class ToneTests
     {
         var keys = new FakeTerminal();
         var clock = new FakeTimeProvider();
-        var level = new DigitalToneLevel(new NullOutput(), 0);
+        var level = new ToneLevel(null, new NullOutput(), 0);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         keys.Press(ToneKey.Down);
 
-        Task run = new ToneAdjuster(keys, new ToneLevel(null, level), clock).RunAsync(started.Task, sent.Task, 3, _ => { }, CancellationToken.None);
+        Task run = new ToneAdjuster(keys, level, clock).RunAsync(started.Task, sent.Task, 3, _ => { }, CancellationToken.None);
         keys.Shown.Should().BeEmpty("nothing is shown before the tone");
         started.SetResult();
-        await keys.ShownAsync("--level 0.0 dB, 3 s left");
+        await keys.ShownAsync("Level 0.0 dB, 3 s left");
         using var patience = new CancellationTokenSource(Rig.Patience);
         while (!keys.Shown.EndsWith(", 0 s left", StringComparison.Ordinal))
         {
@@ -198,7 +266,7 @@ public partial class ToneTests
         sent.SetResult();
         await run.WaitAsync(Rig.Patience);
         keys.Shown.Should().BeEmpty();
-        level.Final().Should().Be("--level 0.0 dB, unchanged");
+        level.Current().Should().Be("Level 0.0 dB", "the key was typed before the tone");
     }
 
     [Fact]
@@ -257,51 +325,14 @@ public partial class ToneTests
         channels[0].Should().Be(to);
     }
 
-    [Theory]
-    [InlineData(1.0, 1, 1)]
-    [InlineData(1.0, -1, -1)]
-    [InlineData(0.5, 1, 2)]
-    [InlineData(0.4, 1, 2)]
-    [InlineData(0.3, -1, -3)]
-    [InlineData(3.0, 1, 1)]
-    [InlineData(0.00390625, 1, 256)]
-    public void A_coarse_step_is_the_card_steps_closest_to_1_dB(double dbPerStep, int sign, int steps) =>
-        MixerStep.Nearest(5000, 0, 10000, sign, raw => raw * dbPerStep).Should().Be(steps);
-
     [Fact]
-    public void A_coarse_step_is_at_least_one_and_does_not_count_past_the_mute_or_the_end()
+    public void A_move_of_several_steps_down_ends_at_the_lowest_level_not_mute()
     {
-        static double? Level(long raw) => raw == 0 ? null : raw * 0.25;
-
-        MixerStep.Nearest(10, 0, 20, 1, Level).Should().Be(4);
-        MixerStep.Nearest(3, 0, 20, -1, Level).Should().Be(-2, "the step below 1 is mute");
-        MixerStep.Nearest(1, 0, 20, -1, Level).Should().Be(-1);
-        MixerStep.Nearest(0, 0, 20, 1, Level).Should().Be(1, "from mute, one step");
-        MixerStep.Nearest(20, 0, 20, 1, Level).Should().Be(1);
-
         long[] channels = [10, 3];
+
         MixerStep.Move(channels, 0, 20, -4, raw => raw == 0).Should().BeTrue();
-        channels.Should().Equal([6L, 1L], "the quieter channel goes to the lowest level, not to mute");
-    }
 
-    [Fact]
-    public void Up_moves_the_card_about_1_dB_and_right_moves_the_tools_own_level()
-    {
-        var card = new FakeMixer("hw:1", new FakeControl { Name = "PCM", Playback = new FakeLevel { Max = 100, Raw = 50, MinDb = -40, MaxDb = 0 } });
-        var own = new DigitalToneLevel(new NullOutput(), -3);
-        var level = new ToneLevel(MixerToneLevel.TryOpen(card)!, own);
-
-        level.Step(1, fine: false);
-        level.Current().Should().Be("PCM -19.20 dB", "two steps of 0.4 dB");
-        level.Step(1, fine: true);
-        level.Current().Should().Be("PCM -19.20 dB, level -2.9 dB");
-        card.Find("PCM")!.Playback!.Raw.Should().Be(52);
-        level.Step(-1, fine: true);
-        level.Step(-1, fine: false);
-        level.Current().Should().Be("PCM -20.00 dB");
-        var said = new List<string>();
-        level.SayFinal(said.Add);
-        said.Should().Equal("PCM -20.00 dB, unchanged");
+        channels.Should().Equal([6L, 1L]);
     }
 
     [Fact]
@@ -319,15 +350,12 @@ public partial class ToneTests
     }
 
     [Fact]
-    public void A_control_switched_off_reads_muted_and_still_reports_a_change()
+    public void A_control_switched_off_reads_muted()
     {
         var card = new FakeMixer("hw:1", new FakeControl { Name = "Speaker", PlaybackOn = false, Playback = new FakeLevel { Max = 10, Raw = 5, MinDb = -10, MaxDb = 0 } });
-        MixerToneLevel level = MixerToneLevel.TryOpen(card)!;
+        var level = new ToneLevel(PlaybackControl.TryOpen(card), new NullOutput(), 0);
 
-        level.Current().Should().Be("Speaker muted");
-        level.Final().Should().Be("Speaker muted, unchanged");
-        level.Step(1);
-        level.Final().Should().Be("Speaker muted; sudo alsactl store keeps it over a reboot");
+        level.Current().Should().Be("Level -5.0 dB muted");
     }
 
     [Theory]
@@ -356,7 +384,7 @@ public partial class ToneTests
         var card = new FailingMixer(FakeMixer.Cm108());
         await using var rig = new Rig("--channel 12.5 --seconds 2", blockKeyup: 2, terminal: keys, mixer: card);
         await rig.Output.Blocked.Task.WaitAsync(Rig.Patience);
-        await keys.ShownAsync("Speaker -20.00 dB, 2 s left");
+        await keys.ShownAsync("Level -20.0 dB, 2 s left");
 
         card.Gone = true;
         keys.Press(ToneKey.Up);
@@ -407,6 +435,8 @@ public partial class ToneTests
             Check();
             return card.TryStepVolume(control, direction, steps);
         }
+
+        public int StepsTo(string control, MixerDirection direction, double decibels) => card.StepsTo(control, direction, decibels);
 
         public bool TryReadVolume(string control, MixerDirection direction, out int percent, out double? decibels)
         {
