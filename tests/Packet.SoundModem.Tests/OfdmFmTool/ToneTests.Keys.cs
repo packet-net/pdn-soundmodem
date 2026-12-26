@@ -4,6 +4,7 @@ using AwesomeAssertions;
 using M0LTE.Radio.Audio;
 using Microsoft.Extensions.Time.Testing;
 using Packet.SoundModem.Audio;
+using Packet.SoundModem.Linux;
 using Packet.SoundModem.OfdmFmTool;
 using Packet.SoundModem.Tests.Audio;
 
@@ -83,7 +84,7 @@ public partial class ToneTests
 
         (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
         rig.Lines[^1].Should().EndWith("Tone stopped; PTT released", "no key was pressed, so there is nothing to save or say");
-        Directory.GetFiles(Path.Combine(rig.State, "pdn-ofdm"), "level-*").Should().BeEmpty();
+        Directory.GetFiles(Path.Combine(rig.State, "machine"), "level-*").Should().BeEmpty();
     }
 
     [Fact]
@@ -249,7 +250,7 @@ public partial class ToneTests
         var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         keys.Press(ToneKey.Down);
 
-        Task run = new ToneAdjuster(keys, level, new LevelMemory(null, "card"), clock).RunAsync(started.Task, sent.Task, 3, _ => { }, CancellationToken.None);
+        Task run = new ToneAdjuster(keys, level, new LevelMemory(new SavedLevelStore(Path.Combine(Path.GetTempPath(), "pdn-ofdm-none"), null), "card", clock), clock).RunAsync(started.Task, sent.Task, 3, _ => { }, CancellationToken.None);
         keys.Shown.Should().BeEmpty("nothing is shown before the tone");
         started.SetResult();
         await keys.ShownAsync("Level 0.0 dB, 3 s left");
@@ -404,7 +405,7 @@ public partial class ToneTests
         rig.Lines.Should().ContainSingle(line => line.EndsWith("Arrow keys off: gone", StringComparison.Ordinal));
         rig.Lines.Should().ContainSingle(line => line.EndsWith("Tone stopped; PTT released", StringComparison.Ordinal));
         rig.Lines[^1].Should().EndWith("Tone stopped; PTT released", "a level that could not be followed is not saved");
-        Directory.GetFiles(Path.Combine(rig.State, "pdn-ofdm"), "level-*").Should().BeEmpty();
+        Directory.GetFiles(Path.Combine(rig.State, "machine"), "level-*").Should().BeEmpty();
     }
 
     /// <summary>A card that works until it is <see cref="Gone"/>, then throws.</summary>

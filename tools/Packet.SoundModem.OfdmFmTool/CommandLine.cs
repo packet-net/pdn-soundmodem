@@ -68,10 +68,10 @@ internal sealed record ToolOptions
     public double? OccupiedBandwidthKhz { get; init; }
 
     /// <summary>The most <see cref="TransmitLevelDb"/> may be raised: the modem's bursts peak at 0.95 of full scale, leaving this much before it.</summary>
-    public const double MaxLevelDb = 0.4;
+    public const double MaxLevelDb = Linux.SavedLevel.MaxOwnDb;
 
     /// <summary>The least <see cref="TransmitLevelDb"/> may be lowered. The Morse identification comes down with it, so it stops well short of silence.</summary>
-    public const double MinLevelDb = -30;
+    public const double MinLevelDb = Linux.SavedLevel.MinOwnDb;
 
     public bool Detail { get; init; }
 

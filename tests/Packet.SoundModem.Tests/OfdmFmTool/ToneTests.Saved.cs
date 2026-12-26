@@ -17,6 +17,8 @@ public partial class ToneTests
         string state = Path.Combine(Path.GetTempPath(), $"pdn-ofdm-level-{Guid.NewGuid():N}");
         try
         {
+            // The machine's directory, as a package would have made it.
+            Directory.CreateDirectory(Path.Combine(state, "machine"));
             var keys = new FakeTerminal();
             await using (var first = new Rig("--channel 12.5 --seconds 2", blockKeyup: 2, terminal: keys, mixer: FakeMixer.Cm108(), state: state))
             {
@@ -121,25 +123,83 @@ public partial class ToneTests
     }
 
     [Fact]
-    public void A_saved_level_comes_back_as_it_went_and_only_for_its_own_card()
+    public void The_machines_directory_is_written_and_read_first_and_is_open_to_the_group()
+    {
+        using var places = new Places(machine: true);
+        var level = new SavedLevel("Device usb:0d8c:0012@1-1.2", "Speaker", -12.6, -12, -0.6, DateTimeOffset.UnixEpoch);
+        new SavedLevelStore(places.Missing, places.User).Write(level with { TotalDb = -1 }, out _).Should().Be(SavedWhere.User);
+
+        places.Store.Write(level, out _).Should().Be(SavedWhere.Machine);
+
+        places.Store.Read(level.Card, out string? problem).Should().Be(level, "the machine's comes before the user's");
+        problem.Should().BeNull();
+        string file = Path.Combine(places.Machine, SavedLevelStore.FileName(level.Card));
+        Directory.GetFiles(places.Machine).Should().Equal([file], "no temporary file is left");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.GetUnixFileMode(file).Should().Be(
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.OtherRead);
+        }
+
+        places.Store.Read("another card", out problem).Should().BeNull();
+        problem.Should().BeNull("nothing saved is not a fault");
+        SavedLevelStore.FileName("Device usb:0d8c:0012@1-1.3").Should().NotBe(SavedLevelStore.FileName(level.Card));
+        SavedLevelStore.DefaultUserDirectory(_ => null).Should().BeNull();
+    }
+
+    [Fact]
+    public void Without_the_machines_directory_or_the_right_to_write_it_the_level_is_the_users_own()
+    {
+        using var places = new Places(machine: false);
+        var level = new SavedLevel("card", null, -4, null, -4);
+
+        places.Store.Write(level, out _).Should().Be(SavedWhere.User);
+        places.Store.Read("card", out _).Should().Be(level);
+
+        // Root may write anywhere, so there is no refusing it.
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
+        {
+            return;
+        }
+
+        const UnixFileMode Closed = UnixFileMode.UserRead | UnixFileMode.UserExecute;
+        const UnixFileMode Open = Closed | UnixFileMode.UserWrite;
+        Directory.CreateDirectory(places.Machine);
+        try
+        {
+            File.SetUnixFileMode(places.Machine, Closed);
+            places.Store.Write(level with { TotalDb = -5 }, out _).Should().Be(SavedWhere.User);
+
+            // With an older level in the machine's directory, one of the user's own would never be read.
+            File.SetUnixFileMode(places.Machine, Open);
+            places.Store.Write(level, out _).Should().Be(SavedWhere.Machine);
+            File.SetUnixFileMode(places.Machine, Closed);
+            places.Store.Write(level with { TotalDb = -6 }, out string why).Should().Be(SavedWhere.Nowhere);
+            why.Should().Be("add this user to group audio");
+        }
+        finally
+        {
+            File.SetUnixFileMode(places.Machine, Open);
+        }
+    }
+
+    [Fact]
+    public async Task Tone_says_when_the_level_is_for_this_user_only()
     {
         string state = Path.Combine(Path.GetTempPath(), $"pdn-ofdm-level-{Guid.NewGuid():N}");
         try
         {
-            string one = StateFiles.LevelPath("Device usb:0d8c:0012@1-1.2", name => name == "XDG_STATE_HOME" ? state : null)!;
-            string other = StateFiles.LevelPath("Device usb:0d8c:0012@1-1.3", name => name == "XDG_STATE_HOME" ? state : null)!;
-            one.Should().NotBe(other);
-            one.Should().StartWith(Path.Combine(state, "pdn-ofdm", "level-"));
-            var level = new SavedLevel("Device usb:0d8c:0012@1-1.2", "Speaker", -12.6, -12, -0.6);
+            var keys = new FakeTerminal();
+            await using var rig = new Rig("--channel 12.5 --seconds 2", blockKeyup: 2, terminal: keys, state: state);
+            await rig.Output.Blocked.Task.WaitAsync(Rig.Patience);
+            await keys.ShownAsync("Level 0.0 dB, 2 s left");
+            keys.Press(ToneKey.Down);
+            await keys.ShownAsync("Level -1.0 dB, 2 s left");
+            rig.Output.LetGo();
 
-            new LevelMemory(one, level.Card).Write(level, out _).Should().BeTrue();
+            (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
 
-            new LevelMemory(one, level.Card).Read(out string? problem).Should().Be(level);
-            problem.Should().BeNull();
-            new LevelMemory(other, "Device usb:0d8c:0012@1-1.3").Read(out problem).Should().BeNull();
-            problem.Should().BeNull("nothing saved is not a fault");
-            Directory.GetFiles(Path.Combine(state, "pdn-ofdm")).Should().Equal([one], "no temporary file is left");
-            StateFiles.LevelPath("x", _ => null).Should().BeNull();
+            rig.Lines[^1].Should().EndWith("Level -1.0 dB, saved for this user only.");
         }
         finally
         {
@@ -161,24 +221,47 @@ public partial class ToneTests
         CardKey.For(device, [Card(1, "Device", "usb:0d8c:0012@1-1.2"), Card(2, "Device_1", "usb:0d8c:0012:ABC123")]).Should().Be(key);
     }
 
+    /// <summary>A machine's directory and a user's, in a place of their own.</summary>
+    private sealed class Places : IDisposable
+    {
+        private readonly string _root = Path.Combine(Path.GetTempPath(), $"pdn-levels-{Guid.NewGuid():N}");
+
+        public Places(bool machine)
+        {
+            Directory.CreateDirectory(_root);
+            if (machine)
+            {
+                Directory.CreateDirectory(Machine);
+            }
+        }
+
+        public string Machine => Path.Combine(_root, "machine");
+
+        public string Missing => Path.Combine(_root, "missing");
+
+        public string User => Path.Combine(_root, "user");
+
+        public SavedLevelStore Store => new(Machine, User);
+
+        public void Dispose() => Directory.Delete(_root, recursive: true);
+    }
+
     /// <summary>A state directory holding one saved level, or whatever text stands in its place.</summary>
     private sealed class SavedState : IAsyncDisposable
     {
-        private readonly string _path;
-
         public SavedState(SavedLevel level)
-            : this("") => new LevelMemory(_path, level.Card).Write(level, out _).Should().BeTrue();
+            : this("") => new SavedLevelStore(Path.Combine(State, "none"), Path.Combine(State, "pdn-ofdm")).Write(level, out _).Should().Be(SavedWhere.User);
 
         public SavedState(string content)
         {
-            _path = StateFiles.LevelPath(Device, name => name == "XDG_STATE_HOME" ? State : null)!;
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            File.WriteAllText(_path, content);
+            string user = Path.Combine(State, "pdn-ofdm");
+            Directory.CreateDirectory(user);
+            File.WriteAllText(Path.Combine(user, SavedLevelStore.FileName(Device)), content);
         }
 
         public string State { get; } = Path.Combine(Path.GetTempPath(), $"pdn-ofdm-level-{Guid.NewGuid():N}");
 
-        public SavedLevel? Read() => new LevelMemory(_path, Device).Read(out _);
+        public SavedLevel? Read() => new SavedLevelStore(Path.Combine(State, "none"), Path.Combine(State, "pdn-ofdm")).Read(Device, out _);
 
         public ValueTask DisposeAsync()
         {

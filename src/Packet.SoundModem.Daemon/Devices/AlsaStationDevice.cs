@@ -1,3 +1,4 @@
+using Packet.SoundModem.Linux;
 using M0LTE.Radio.Audio;
 using Packet.SoundModem.Audio;
 using Packet.SoundModem.Channel;
@@ -207,6 +208,16 @@ internal sealed class AlsaStationDevice(DeviceKind kind, string spec) : StationD
                 $"{MixerSetup.JournalPrefix}{mixerCard} has no mixer ({mixerWhy}); levels left as the card has them");
         }
 
+        // The level pdn-ofdm tone saved, on an OFDM-FM station: more mixer work, so above the PCMs with the rest.
+        double? toneTrimDb = null;
+        if (context.ToneLevels is { } toneLevels)
+        {
+            IAlsaMixer? playbackCard = mixerSplit ? playbackMixer : mixer;
+            toneTrimDb = SavedToneLevel.Apply(
+                toneLevels, CardKey.For(playbackDevice, CardKey.Discover()), () => playbackCard,
+                alsaConfig?.Mixer?.PlaybackDb, mixerRuntime?.State, Console.WriteLine);
+        }
+
         // Which key chose the device being opened, so a failure names the one to fix: on a split
         // station either side can be the card that is missing.
         string opening = playbackDevice;
@@ -272,6 +283,17 @@ internal sealed class AlsaStationDevice(DeviceKind kind, string spec) : StationD
         if (alsaOut?.ConfigurationWarning is string playbackRefusal)
         {
             Console.Error.WriteLine($"audio: {playbackRefusal}");
+        }
+
+        // The digital part of a saved level goes on everything written. A level set on the page from now on replaces the whole of it.
+        if (toneTrimDb is double trim && trim != 0)
+        {
+            var trimmed = new ScaledOutput(playback) { Gain = (float)Math.Pow(10, trim / 20) };
+            playback = trimmed;
+            if (mixerRuntime is not null)
+            {
+                mixerRuntime.PlaybackSet = () => trimmed.Gain = 1;
+            }
         }
 
         return new DeviceOpening

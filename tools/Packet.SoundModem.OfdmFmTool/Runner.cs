@@ -31,7 +31,7 @@ internal static class Runner
 {
     private const int Rate = 48000;
 
-    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null, Action<Transmitter>? afterIdentification = null, IAlsaMixer? testMixer = null, IToneTerminal? terminal = null, Func<IReadOnlyList<RadioInterface>>? cards = null)
+    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null, Action<Transmitter>? afterIdentification = null, IAlsaMixer? testMixer = null, IToneTerminal? terminal = null, Func<IReadOnlyList<RadioInterface>>? cards = null, string? levelDirectory = null)
     {
         FileStream? logFile = null;
         StreamWriter? fileWriter = null;
@@ -54,7 +54,7 @@ internal static class Runner
         log.Write(Versions.Line());
         try
         {
-            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener, afterIdentification, testMixer, terminal, cards ?? CardKey.Discover);
+            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener, afterIdentification, testMixer, terminal, cards ?? CardKey.Discover, levelDirectory ?? SavedLevelStore.DefaultMachineDirectory);
         }
         finally
         {
@@ -109,7 +109,7 @@ internal static class Runner
         return owned;
     }
 
-    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener, Action<Transmitter>? afterIdentification, IAlsaMixer? testMixer, IToneTerminal? terminal, Func<IReadOnlyList<RadioInterface>> cards)
+    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener, Action<Transmitter>? afterIdentification, IAlsaMixer? testMixer, IToneTerminal? terminal, Func<IReadOnlyList<RadioInterface>> cards, string levelDirectory)
     {
         bool canTransmit = options.Ptt is not null;
         PttConfig? pttConfig = null;
@@ -153,7 +153,7 @@ internal static class Runner
         if (canTransmit && device.ReceiveOnlyReason is null)
         {
             string card = CardKey.For(options.Device, cards());
-            memory = new LevelMemory(StateFiles.LevelPath(card, environment), card);
+            memory = new LevelMemory(new SavedLevelStore(levelDirectory, SavedLevelStore.DefaultUserDirectory(environment)), card, time);
             AlsaMixer? own = null;
             options = memory.Apply(options, () => testMixer ?? (AlsaMixer.TryOpen(AlsaMixer.CardFor(options.Device), out own, out _) ? own : null), log.Write);
             own?.Dispose();

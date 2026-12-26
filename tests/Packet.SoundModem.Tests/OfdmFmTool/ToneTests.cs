@@ -382,6 +382,11 @@ public partial class ToneTests
         {
             _ownState = state is null;
             State = state ?? Path.Combine(Path.GetTempPath(), $"pdn-ofdm-tone-{Guid.NewGuid():N}");
+            if (state is null)
+            {
+                // The machine's directory, as a package would have made it.
+                Directory.CreateDirectory(Path.Combine(State, "machine"));
+            }
             Output = new FakeOutput(this, blockKeyup, holdDrain, failWrite, failDrain);
             Stopping = new Stopping(Clock, Say, _ => { });
             // A command with a station needs audio, and the fake clock keeps pace with it, as its transmissions wait their slot on that clock. Not while keyed: a key-up is timed on it too.
@@ -401,7 +406,7 @@ public partial class ToneTests
 
             Run = Runner.RunAsync(
                 options, Clock, Stopping, Say, (_, _) => device, name => name == "XDG_STATE_HOME" ? State : null,
-                carrier is null ? null : () => carrier, afterIdentification, mixer, terminal, () => []);
+                carrier is null ? null : () => carrier, afterIdentification, mixer, terminal, () => [], Path.Combine(State, "machine"));
         }
 
         public FakeTimeProvider Clock { get; } = new();

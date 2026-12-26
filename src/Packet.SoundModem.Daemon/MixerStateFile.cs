@@ -39,6 +39,10 @@ internal sealed record MixerState
     [JsonPropertyName("playbackDb")]
     public double? PlaybackDb { get; init; }
 
+    /// <summary>When the transmit-side level was last set, which a change to the capture gain alone does not move.</summary>
+    [JsonPropertyName("playbackWrittenAt")]
+    public DateTimeOffset? PlaybackWrittenAt { get; init; }
+
     /// <summary>Whether this holds any setting at all.</summary>
     [JsonIgnore]
     public bool HoldsAnything => CaptureGainDb is not null || PlaybackDb is not null;
@@ -56,6 +60,7 @@ internal sealed record MixerState
             WrittenAt = now,
             CaptureGainDb = change.CaptureGainDb ?? CaptureGainDb,
             PlaybackDb = change.PlaybackDb ?? PlaybackDb,
+            PlaybackWrittenAt = change.PlaybackDb is not null ? now : PlaybackWrittenAt ?? (PlaybackDb is not null ? WrittenAt : null),
         };
     }
 

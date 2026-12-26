@@ -1,6 +1,7 @@
 using System.Globalization;
 using M0LTE.Radio.Audio;
 using Packet.SoundModem.Audio;
+using Packet.SoundModem.Linux;
 
 namespace Packet.SoundModem.OfdmFmTool;
 
@@ -201,53 +202,6 @@ internal sealed class PlaybackControl
         return decibels < MutedBelowDb ? (BottomDb, true) : (decibels, off);
     }
 
-    /// <summary>
-    /// Puts <paramref name="control"/> back on the step that is <paramref name="decibels"/>. False, with the card as it was, when the control, its dB scale or that step is not there.
-    /// </summary>
-    public static bool Restore(IAlsaMixer? mixer, string control, double decibels)
-    {
-        // Half the card's unit: the step saved, and no neighbour of it.
-        const double Same = 0.005;
-        if (mixer is null)
-        {
-            return false;
-        }
-
-        try
-        {
-            if (MixerSetup.Find(mixer, [control]) is not string found || !mixer.HasVolume(found, MixerDirection.Playback)
-                || mixer.ReadDbRange(found, MixerDirection.Playback) is not { } range
-                || decibels < range.MinDb - Same || decibels > range.MaxDb + Same)
-            {
-                return false;
-            }
-
-            mixer.Refresh();
-            int steps = mixer.StepsTo(found, MixerDirection.Playback, decibels);
-            if (steps != 0)
-            {
-                mixer.TryStepVolume(found, MixerDirection.Playback, steps);
-            }
-
-            mixer.Refresh();
-            if (mixer.TryReadVolume(found, MixerDirection.Playback, out _, out double? now) && now is double at && Math.Abs(at - decibels) < Same)
-            {
-                return true;
-            }
-
-            if (steps != 0)
-            {
-                mixer.TryStepVolume(found, MixerDirection.Playback, -steps);
-            }
-
-            return false;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
-
     /// <summary>Puts the card on the quietest step of at least <paramref name="decibels"/>. A card already there is not written to.</summary>
     public void MoveTo(double decibels)
     {
@@ -258,45 +212,6 @@ internal sealed class PlaybackControl
             _mixer.TryStepVolume(Control, MixerDirection.Playback, steps);
         }
     }
-}
-
-/// <summary>An output with a gain that may change while a transmission is being written.</summary>
-internal sealed class ScaledOutput(IAudioOutput inner) : IAudioOutput
-{
-    private volatile float _gain = 1;
-    private float[] _scaled = [];
-
-    public float Gain
-    {
-        get => _gain;
-        set => _gain = value;
-    }
-
-    public int SampleRate => inner.SampleRate;
-
-    public void Write(ReadOnlySpan<float> samples)
-    {
-        float gain = _gain;
-        if (gain == 1)
-        {
-            inner.Write(samples);
-            return;
-        }
-
-        if (_scaled.Length < samples.Length)
-        {
-            _scaled = new float[samples.Length];
-        }
-
-        for (int i = 0; i < samples.Length; i++)
-        {
-            _scaled[i] = samples[i] * gain;
-        }
-
-        inner.Write(_scaled.AsSpan(0, samples.Length));
-    }
-
-    public void Drain() => inner.Drain();
 }
 
 /// <summary>Acts on the arrows and keeps the status line while the tone is on the air.</summary>
@@ -342,7 +257,13 @@ internal sealed class ToneAdjuster(IToneTerminal terminal, ToneLevel level, Leve
         else
         {
             string figure = $"Level {ToneLevel.Figure(now.TotalDb)} dB";
-            say(memory.Write(now, out string why) ? $"{figure}, saved for this card." : $"{figure}, not saved: {why}");
+            SavedWhere saved = memory.Write(now, out string why);
+            say(saved switch
+            {
+                SavedWhere.Machine => $"{figure}, saved for this card.",
+                SavedWhere.User => $"{figure}, saved for this user only.",
+                _ => $"{figure}, not saved: {why}",
+            });
         }
     }
 

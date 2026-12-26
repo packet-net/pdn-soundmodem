@@ -69,6 +69,7 @@ mkdir -p "$STAGE/root$PKGDIR" \
          "$STAGE/root/etc/pdn-soundmodem" \
          "$STAGE/root$DATADIR" \
          "$STAGE/root$DOCDIR" \
+         "$STAGE/root/var/lib/pdn-levels" \
          "$STAGE/root/DEBIAN"
 
 install -m 0755 "$STAGE/publish/pdn-soundmodem" "$STAGE/root$PKGDIR/pdn-soundmodem"
@@ -121,6 +122,8 @@ pdn-soundmodem ($VERSION) unstable; urgency=medium
 EOF
 gzip -9n -c "$STAGE/changelog.Debian" > "$STAGE/root$DOCDIR/changelog.Debian.gz"
 chmod 0644 "$STAGE/root$DOCDIR/changelog.Debian.gz"
+
+chmod 2775 "$STAGE/root/var/lib/pdn-levels"
 
 INSTALLED_SIZE="$(du -k -s --exclude=DEBIAN "$STAGE/root" | cut -f1)"
 
@@ -290,6 +293,11 @@ case "$1" in
         done
     else
         echo "pdn-soundmodem: no pdn-soundmodem group; leaving the config files' permissions alone"
+    fi
+    # The level pdn-ofdm tone saves, one file a sound card, read by the service and by every user of the card: the audio
+    # group, which is who may use one. Setgid, so the files are that group's whoever writes them. Never fatal.
+    if ! { mkdir -p /var/lib/pdn-levels && chgrp audio /var/lib/pdn-levels && chmod 2775 /var/lib/pdn-levels; }; then
+        echo "pdn-soundmodem: could not set up /var/lib/pdn-levels; saved levels stay with each user"
     fi
     # Apply the hidraw rule to interfaces already plugged in, so CM108 PTT works without a
     # re-plug. Skipped where udev is not running (a container, a chroot).

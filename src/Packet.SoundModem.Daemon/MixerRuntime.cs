@@ -59,6 +59,12 @@ internal sealed class MixerRuntime
     /// <summary>Where a change from the page or the API is remembered.</summary>
     public string StatePath { get; }
 
+    /// <summary>What the state file held at start-up for this device, and every change since.</summary>
+    public MixerState State => _state;
+
+    /// <summary>Run after the page or the API has set the transmit level.</summary>
+    public Action? PlaybackSet { get; set; }
+
     /// <summary>What the start-up apply found and read back.</summary>
     public MixerReport StartUpReport { get; private init; } = new() { Card = "" };
 
@@ -162,6 +168,10 @@ internal sealed class MixerRuntime
         ArgumentNullException.ThrowIfNull(change);
 
         MixerReport report = MixerSetup.Apply(_mixer, _playback, change.Over(_baseline), _journal);
+        if (change.PlaybackDb is not null)
+        {
+            PlaybackSet?.Invoke();
+        }
 
         // Said first, because it is the surprising one. The card is set now either way, but a
         // control the config file pins comes back to the file's value at the next start-up, and

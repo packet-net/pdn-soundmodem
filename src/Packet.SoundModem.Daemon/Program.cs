@@ -2604,6 +2604,7 @@ DeviceOpening opened = await stationDevice.OpenAsync(new DeviceOpenContext
     Alsa = alsaConfig,
     Ptt = pttConfig,
     Rig = rig,
+    ToneLevels = benchTxTest is null && ofdmFmModem is not null ? Packet.SoundModem.Linux.SavedLevelStore.Default() : null,
 });
 
 if (opened.ExitCode is int openRefused)
