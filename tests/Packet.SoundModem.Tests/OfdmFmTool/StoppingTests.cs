@@ -5,7 +5,7 @@ using Packet.SoundModem.OfdmFmTool;
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 
 /// <summary>
-/// Issue #999: what Ctrl-C, SIGTERM, SIGHUP and SIGQUIT do to a run. The signal handlers in the tool's Program call exactly these methods; the deadline runs on a fake clock.
+/// Issue #999: what Ctrl-C, SIGTERM, SIGHUP, SIGQUIT and SIGTSTP do to a run. The signal handlers in the tool's Program call exactly these methods; the deadline runs on a fake clock.
 /// </summary>
 public class StoppingTests
 {
@@ -77,6 +77,19 @@ public class StoppingTests
         run.Releases.Should().Be(1, "an ssh session that drops must not leave the radio keyed");
         run.Stopping.Token.IsCancellationRequested.Should().BeTrue();
         run.Stopping.AtOnce.IsCancellationRequested.Should().BeTrue("there is no time to wind up: nothing more can be sent");
+    }
+
+    [Fact]
+    public void Ctrl_z_releases_the_ptt_and_stops_rather_than_leave_it_keyed_in_a_suspended_process()
+    {
+        var run = new Run();
+
+        run.Stopping.Suspend();
+
+        run.Releases.Should().Be(1);
+        run.Stopping.Token.IsCancellationRequested.Should().BeTrue();
+        run.Stopping.AtOnce.IsCancellationRequested.Should().BeTrue();
+        run.Said.Should().Equal("Ctrl-Z; PTT released, stopping");
     }
 
     [Fact]

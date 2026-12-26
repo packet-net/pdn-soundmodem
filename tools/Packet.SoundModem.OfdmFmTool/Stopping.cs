@@ -3,7 +3,7 @@ using System.Globalization;
 namespace Packet.SoundModem.OfdmFmTool;
 
 /// <summary>
-/// What the tool does when it is asked to stop: Ctrl-C, SIGTERM, SIGHUP and SIGQUIT all come here.
+/// What the tool does when it is asked to stop: Ctrl-C, SIGTERM, SIGHUP, SIGQUIT and SIGTSTP all come here.
 /// </summary>
 /// <remarks>
 /// <para><b>Ctrl-C or SIGTERM, the first time.</b> The command winds up: a call sends its DISC and waits a few seconds for the answer, an answer stops answering. The transmitter keeps running for that, and
@@ -11,6 +11,7 @@ namespace Packet.SoundModem.OfdmFmTool;
 /// <para><b>Ctrl-C or SIGTERM again.</b> The PTT is released at once and the signal's default action ends the process.</para>
 /// <para><b>SIGHUP or SIGQUIT.</b> The terminal or the session has gone (an ssh connection that dropped): the PTT is released at once, and the command stops without winding up. Without a handler the kernel
 /// ends the process on SIGHUP with nothing run at all, and a CM108's GPIO stays latched with the radio keyed.</para>
+/// <para><b>SIGTSTP.</b> Ctrl-Z would freeze the process with the radio keyed, so it is not suspended: it is treated as SIGHUP is.</para>
 /// <para>Every release here runs on a thread of its own and is waited for at most <see cref="ReleaseWait"/>, so a PTT that blocks cannot keep the process alive.</para>
 /// </remarks>
 internal sealed class Stopping : IDisposable
@@ -91,11 +92,16 @@ internal sealed class Stopping : IDisposable
     }
 
     /// <summary>SIGHUP or SIGQUIT: the PTT is released at once and the command stops without winding up.</summary>
-    public void HangUp()
+    public void HangUp() => AtOnceFor("Hung up");
+
+    /// <summary>SIGTSTP (Ctrl-Z): as <see cref="HangUp"/>. A suspended process would leave the radio keyed, so it ends instead.</summary>
+    public void Suspend() => AtOnceFor("Ctrl-Z");
+
+    private void AtOnceFor(string why)
     {
         Interlocked.Increment(ref _requests);
         ReleaseNow();
-        Say($"Hung up; {Released()}, stopping");
+        Say($"{why}; {Released()}, stopping");
         Begin();
         _atOnce.Cancel();
         _windUp.Cancel();

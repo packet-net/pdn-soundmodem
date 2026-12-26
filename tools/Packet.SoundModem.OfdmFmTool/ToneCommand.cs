@@ -176,7 +176,7 @@ internal static class ToneCommand
             {
                 log.Write(adjuster.Level.Final());
             }
-            catch (EntryPointNotFoundException e)
+            catch (Exception e)
             {
                 log.Write($"Level unreadable: {e.Message}");
             }

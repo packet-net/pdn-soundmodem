@@ -5,8 +5,11 @@ namespace Packet.SoundModem.OfdmFmTool;
 /// <summary>
 /// <see cref="IToneTerminal"/> on the real console. Every other line goes through <see cref="Line"/>, so that it does not run into the status line.
 /// </summary>
-/// <remarks>The console is read only while this process is in the terminal's foreground: a background process that reads it is stopped by the kernel, with the radio still keyed.</remarks>
-internal sealed class ConsoleToneTerminal(Action<string> write, Func<ConsoleKey?> poll, TimeProvider time) : IToneTerminal
+/// <remarks>
+/// The console is read only while this process is in the terminal's foreground: a background process that reads it is stopped by the kernel, with the radio still keyed. Nor is the status line
+/// drawn from the background, over whatever has the terminal.
+/// </remarks>
+internal sealed class ConsoleToneTerminal(Action<string> write, Func<ConsoleKey?> poll, Func<bool> foreground, TimeProvider time) : IToneTerminal
 {
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(50);
 
@@ -21,7 +24,7 @@ internal sealed class ConsoleToneTerminal(Action<string> write, Func<ConsoleKey?
             return null;
         }
 
-        return new ConsoleToneTerminal(Console.Write, ReadConsole, time);
+        return new ConsoleToneTerminal(Console.Write, ReadConsole, InForeground, time);
     }
 
     public void Discard()
@@ -42,6 +45,10 @@ internal sealed class ConsoleToneTerminal(Action<string> write, Func<ConsoleKey?
                     return ToneKey.Up;
                 case ConsoleKey.DownArrow:
                     return ToneKey.Down;
+                case ConsoleKey.LeftArrow:
+                    return ToneKey.Left;
+                case ConsoleKey.RightArrow:
+                    return ToneKey.Right;
                 case null:
                     await Task.Delay(Poll, time, cancel);
                     break;
@@ -53,7 +60,7 @@ internal sealed class ConsoleToneTerminal(Action<string> write, Func<ConsoleKey?
     {
         lock (_gate)
         {
-            if (text != _status)
+            if (text != _status && foreground())
             {
                 Out("\r" + text.PadRight(_status.Length));
                 _status = text;
@@ -65,11 +72,12 @@ internal sealed class ConsoleToneTerminal(Action<string> write, Func<ConsoleKey?
     {
         lock (_gate)
         {
-            if (_status.Length > 0)
+            if (_status.Length > 0 && foreground())
             {
                 Out(Blank());
-                _status = "";
             }
+
+            _status = "";
         }
     }
 
@@ -78,7 +86,8 @@ internal sealed class ConsoleToneTerminal(Action<string> write, Func<ConsoleKey?
     {
         lock (_gate)
         {
-            Out((_status.Length > 0 ? Blank() : "") + line + "\n" + _status);
+            string status = foreground() ? _status : "";
+            Out((status.Length > 0 ? Blank() : "") + line + "\n" + status);
         }
     }
 

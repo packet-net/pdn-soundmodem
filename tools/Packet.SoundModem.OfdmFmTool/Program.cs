@@ -36,7 +36,7 @@ if (options.Verb == Verb.Formats)
 ConsoleToneTerminal? terminal = options.Verb == Verb.Tone ? ConsoleToneTerminal.TryOpen(time) : null;
 Action<string> print = terminal is null ? Print : terminal.Line;
 
-// Ctrl-C and SIGTERM wind the command up and a second one ends it at once; SIGHUP and SIGQUIT (a dropped ssh session) release the PTT straight away. See Stopping.
+// Ctrl-C and SIGTERM wind the command up and a second one ends it at once; SIGHUP and SIGQUIT (a dropped ssh session) release the PTT straight away, as does Ctrl-Z, which does not suspend. See Stopping.
 using var stopping = new Stopping(time, line => print(StampedLog.Format(time, line)), Environment.Exit);
 Console.CancelKeyPress += (_, e) => e.Cancel = stopping.Interrupt(keyboard: true);
 using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context => context.Cancel = stopping.Interrupt(keyboard: false));
@@ -49,6 +49,11 @@ using var quit = PosixSignalRegistration.Create(PosixSignal.SIGQUIT, context =>
 {
     context.Cancel = true;
     stopping.HangUp();
+});
+using var suspend = OperatingSystem.IsWindows() ? null : PosixSignalRegistration.Create(PosixSignal.SIGTSTP, context =>
+{
+    context.Cancel = true;
+    stopping.Suspend();
 });
 
 return await Runner.RunAsync(options, time, stopping, print, terminal: terminal);

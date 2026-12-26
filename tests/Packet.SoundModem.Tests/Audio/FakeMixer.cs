@@ -75,6 +75,9 @@ internal sealed class FakeLevel
     /// <summary>Where it is now.</summary>
     public required long Raw { get; set; }
 
+    /// <summary>The second channel, when it can differ from the first; null for one that cannot.</summary>
+    public long? Right { get; set; }
+
     /// <summary>The dB at <see cref="Min"/>, or null when this card publishes no dB scale.</summary>
     public double? MinDb { get; init; }
 
@@ -133,6 +136,9 @@ internal sealed class FakeControl
 
     /// <summary>Its on/off state, or null when it has no switch.</summary>
     public bool? On { get; set; }
+
+    /// <summary>Its playback switch, or null when it has none to read on that side.</summary>
+    public bool? PlaybackOn { get; init; }
 
     /// <summary>A control that answers a write with a failure (a card that will not be told).</summary>
     public bool RefusesWrites { get; init; }
@@ -287,19 +293,39 @@ internal sealed class FakeMixer : IAlsaMixer
             return false;
         }
 
-        long target = Math.Clamp(level.Raw + steps, level.Min, level.Max);
-        if (target == level.Raw || (steps < 0 && target < level.LowestLevel))
+        long[] channels = level.Right is long right ? [level.Raw, right] : [level.Raw];
+        if (!MixerStep.Move(channels, level.Min, level.Max, steps, raw => raw < level.LowestLevel))
         {
             return false;
         }
 
         if (!found.IgnoresWrites)
         {
-            level.Raw = target;
+            level.Raw = channels[0];
+            level.Right = level.Right is null ? null : channels[1];
         }
 
         return true;
     }
+
+    /// <inheritdoc />
+    public bool TryReadSwitch(string control, MixerDirection direction, out bool on)
+    {
+        on = false;
+        if (direction != MixerDirection.Playback || Find(control)?.PlaybackOn is not bool state)
+        {
+            return false;
+        }
+
+        on = state;
+        return true;
+    }
+
+    /// <inheritdoc />
+    public int StepsFor(string control, MixerDirection direction, double decibels) =>
+        Find(control) is FakeControl found && Level(found, direction) is { HasDb: true } level
+            ? MixerStep.Nearest(level.Raw, level.Min, level.Max, decibels, raw => raw < level.LowestLevel ? null : level.DecibelsAt(raw))
+            : Math.Sign(decibels);
 
     /// <inheritdoc />
     public bool TryReadVolume(string control, MixerDirection direction, out int percent, out double? decibels)
