@@ -89,19 +89,11 @@ public interface IAlsaMixer : IDisposable
     /// </remarks>
     bool TrySetVolume(string control, MixerDirection direction, int percent);
 
-    /// <summary>Moves every channel of a control's volume up or down by whole card steps.</summary>
-    /// <param name="control">The control's name, as <see cref="Controls"/> spells it.</param>
-    /// <param name="direction">Capture or playback.</param>
-    /// <param name="steps">Positive for louder, negative for quieter.</param>
-    /// <returns>True when the card was moved. False at the end of the range, when a step down would
-    /// land on the card's mute, when there is no such volume, or when a mixer cannot step.</returns>
-    bool TryStepVolume(string control, MixerDirection direction, int steps) => false;
-
     /// <summary>How many card steps lie between where the control is and the quietest step of at least <paramref name="decibels"/> (its top step when none reaches that).</summary>
     /// <param name="control">The control's name, as <see cref="Controls"/> spells it.</param>
     /// <param name="direction">Capture or playback.</param>
     /// <param name="decibels">The level wanted, in dB.</param>
-    /// <returns>A step count for <see cref="TryStepVolume"/>; zero when the control is already there or the card cannot say.</returns>
+    /// <returns>A step count for <see cref="TrySetStep"/>; zero when the control is already there or the card cannot say.</returns>
     int StepsTo(string control, MixerDirection direction, double decibels) => 0;
 
     /// <summary>The level the card step <paramref name="steps"/> away from where the control is stands for.</summary>

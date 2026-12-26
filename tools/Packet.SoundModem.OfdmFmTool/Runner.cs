@@ -158,7 +158,7 @@ internal static class Runner
             AlsaMixer? own = null;
             ToolOptions? applied = memory.Apply(
                 options, () => testMixer ?? (AlsaMixer.TryOpen(AlsaMixer.CardFor(options.Device), out own, out _) ? own : null),
-                !options.Device.StartsWith("pipe:", StringComparison.Ordinal), log.Write);
+                !options.Device.StartsWith("pipe:", StringComparison.Ordinal), terminal is not null, log.Write);
             own?.Dispose();
             if (applied is null)
             {

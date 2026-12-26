@@ -26,7 +26,8 @@ public static class CardKey
 {
     /// <summary>
     /// What identifies the hardware behind the card (<see cref="RadioInterface.Key"/>): for a USB card its vendor, product and serial number, or the port without one, and not its ALSA id, which follows
-    /// the order cards are found in. A card not on USB is its id, and one that cannot be found the device string.
+    /// the order cards are found in. Where two attached devices share vendor, product and serial number, each has its USB port added. A card not on USB is its id, and one that cannot be found the device
+    /// string.
     /// </summary>
     /// <param name="device">The ALSA device, as configured.</param>
     /// <param name="radios">The machine's cards (<see cref="Discover"/>).</param>
@@ -39,7 +40,13 @@ public static class CardKey
         name = name.StartsWith("CARD=", StringComparison.Ordinal) ? name[5..] : name;
         bool numbered = int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out int number);
         RadioInterface? found = radios.FirstOrDefault(r => r.Card is { } card && (numbered ? card.Number == number : card.Id == name));
-        return found?.Key ?? device;
+        if (found is null)
+        {
+            return device;
+        }
+
+        bool twin = found.UsbDevice is not null && radios.Any(r => r.Key == found.Key && r.UsbDevice != found.UsbDevice);
+        return twin ? $"{found.Key}@{Path.GetFileName(found.UsbDevice)}" : found.Key;
     }
 
     /// <summary>The machine's own cards; none where they cannot be read.</summary>

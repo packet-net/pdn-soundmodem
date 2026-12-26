@@ -11,6 +11,9 @@ internal sealed class LevelMemory(SavedLevelStore store, string card)
     /// <summary>The saved level this run is using, or null.</summary>
     public SavedLevel? InForce { get; private set; }
 
+    /// <summary>The saved level could not be used, and this run of <c>tone</c>, at a terminal, is to replace it.</summary>
+    public bool Replacing { get; private set; }
+
     public SavedWhere Write(SavedLevel level, out string why) => store.Write(level, out why);
 
     /// <summary>
@@ -19,7 +22,8 @@ internal sealed class LevelMemory(SavedLevelStore store, string card)
     /// </summary>
     /// <param name="openMixer">Opens the card's mixer, or null when it has none; asked only for a level that needs it.</param>
     /// <param name="soundCard">Whether the audio goes to a sound card, where a level could have been saved.</param>
-    public ToolOptions? Apply(ToolOptions options, Func<IAlsaMixer?> openMixer, bool soundCard, Action<string> say)
+    /// <param name="terminal">Whether the run has arrow keys, without which <c>tone</c> saves nothing.</param>
+    public ToolOptions? Apply(ToolOptions options, Func<IAlsaMixer?> openMixer, bool soundCard, bool terminal, Action<string> say)
     {
         SavedLevelResult result = TransmitLevel.Apply(store, card, openMixer);
         if (result.Problem is { } problem)
@@ -30,7 +34,8 @@ internal sealed class LevelMemory(SavedLevelStore store, string card)
                 return null;
             }
 
-            say($"Saved level unusable ({problem}); it will be replaced.");
+            Replacing = terminal;
+            say($"Saved level unusable ({problem}); " + (terminal ? "this tone replaces it." : "run pdn-ofdm tone at a terminal."));
             return options;
         }
 

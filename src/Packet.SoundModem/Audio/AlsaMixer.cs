@@ -36,8 +36,6 @@ public sealed class AlsaMixer : IAlsaMixer
     /// </summary>
     private const int FirstChannel = 0;
 
-    /// <summary><c>SND_MIXER_SCHN_LAST</c>.</summary>
-    private const int LastChannel = 31;
 
     /// <summary>
     /// Anything at or below this is a sentinel rather than a reading, in hundredths of a dB.
@@ -302,65 +300,6 @@ public sealed class AlsaMixer : IAlsaMixer
                 ? snd_mixer_selem_set_capture_volume_all(element, value)
                 : snd_mixer_selem_set_playback_volume_all(element, value);
             return err >= 0;
-        }
-    }
-
-    /// <inheritdoc />
-    public bool TryStepVolume(string control, MixerDirection direction, int steps)
-    {
-        lock (_gate)
-        {
-            if (!TryElement(control, out IntPtr element) || !HasVolume(element, direction)
-                || Raw(element, direction) is not (long min, long max))
-            {
-                return false;
-            }
-
-            bool capture = direction == MixerDirection.Capture;
-            Span<int> ids = stackalloc int[LastChannel + 1];
-            Span<long> levels = stackalloc long[LastChannel + 1];
-            int count = 0;
-            for (int channel = FirstChannel; channel <= LastChannel; channel++)
-            {
-                if ((capture ? snd_mixer_selem_has_capture_channel(element, channel) : snd_mixer_selem_has_playback_channel(element, channel)) == 0)
-                {
-                    continue;
-                }
-
-                int read = capture
-                    ? snd_mixer_selem_get_capture_volume(element, channel, out CLong current)
-                    : snd_mixer_selem_get_playback_volume(element, channel, out current);
-                if (read < 0)
-                {
-                    return false;
-                }
-
-                ids[count] = channel;
-                levels[count++] = current.Value;
-            }
-
-            bool moved = MixerStep.Move(
-                levels[..count], min, max, steps,
-                raw => AskDb(element, direction, raw) is long decibels && decibels <= NotALevel);
-            if (!moved)
-            {
-                return false;
-            }
-
-            // A channel that did not move is written back with what it had.
-            for (int i = 0; i < count; i++)
-            {
-                var value = new CLong((nint)levels[i]);
-                int err = capture
-                    ? snd_mixer_selem_set_capture_volume(element, ids[i], value)
-                    : snd_mixer_selem_set_playback_volume(element, ids[i], value);
-                if (err < 0)
-                {
-                    return false;
-                }
-            }
-
-            return true;
         }
     }
 
@@ -816,18 +755,6 @@ public sealed class AlsaMixer : IAlsaMixer
 
     [DllImport(Lib)]
     private static extern int snd_mixer_selem_set_playback_volume_all(IntPtr element, CLong value);
-
-    [DllImport(Lib)]
-    private static extern int snd_mixer_selem_has_capture_channel(IntPtr element, int channel);
-
-    [DllImport(Lib)]
-    private static extern int snd_mixer_selem_has_playback_channel(IntPtr element, int channel);
-
-    [DllImport(Lib)]
-    private static extern int snd_mixer_selem_set_capture_volume(IntPtr element, int channel, CLong value);
-
-    [DllImport(Lib)]
-    private static extern int snd_mixer_selem_set_playback_volume(IntPtr element, int channel, CLong value);
 
     [DllImport(Lib)]
     private static extern int snd_mixer_selem_get_capture_volume(

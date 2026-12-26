@@ -289,29 +289,6 @@ internal sealed class FakeMixer : IAlsaMixer
     }
 
     /// <inheritdoc />
-    public bool TryStepVolume(string control, MixerDirection direction, int steps)
-    {
-        if (Find(control) is not FakeControl found || Level(found, direction) is not FakeLevel level || found.RefusesWrites)
-        {
-            return false;
-        }
-
-        long[] channels = level.Right is long right ? [level.Raw, right] : [level.Raw];
-        if (!MixerStep.Move(channels, level.Min, level.Max, steps, raw => raw < level.LowestLevel))
-        {
-            return false;
-        }
-
-        if (!found.IgnoresWrites)
-        {
-            level.Raw = channels[0];
-            level.Right = level.Right is null ? null : channels[1];
-        }
-
-        return true;
-    }
-
-    /// <inheritdoc />
     public bool TryReadSwitch(string control, MixerDirection direction, out bool on)
     {
         on = false;

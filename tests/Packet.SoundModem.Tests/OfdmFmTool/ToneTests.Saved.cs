@@ -125,8 +125,48 @@ public partial class ToneTests
 
         (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
 
-        rig.Lines.Should().ContainSingle(line => line.EndsWith("); it will be replaced.", StringComparison.Ordinal));
+        rig.Lines.Should().ContainSingle(line => line.EndsWith("); this tone replaces it.", StringComparison.Ordinal));
         saved.Read().Should().Be(new SavedLevel(Device, "Speaker", -19, -19, 0));
+    }
+
+    [Fact]
+    public async Task Tone_replaces_a_level_it_could_not_use_with_no_arrow_pressed_and_every_channel_alike()
+    {
+        await using var saved = new SavedState("not json");
+        var card = new FakeMixer("hw:1", new FakeControl { Name = "Speaker", Playback = new FakeLevel { Max = 10, Raw = 5, Right = 2, MinDb = -10, MaxDb = 0 } });
+        await using var rig = new Rig("--channel 12.5 --seconds 1 --level -3", terminal: new FakeTerminal(), mixer: card, state: saved.State);
+
+        (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
+
+        rig.Lines[^1].Should().EndWith("Level -5.0 dB, saved for this user only.");
+        saved.Read().Should().Be(new SavedLevel(Device, "Speaker", -5, -5, 0), "--level is not saved");
+        card.Find("Speaker")!.Playback!.Right.Should().Be(5);
+    }
+
+    [Fact]
+    public async Task Without_a_terminal_tone_promises_no_replacement_and_saves_nothing()
+    {
+        await using var saved = new SavedState("not json");
+        await using var rig = new Rig("--channel 12.5 --seconds 1", mixer: FakeMixer.Cm108(), state: saved.State);
+
+        (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
+
+        rig.Lines.Should().ContainSingle(line => line.EndsWith("); run pdn-ofdm tone at a terminal.", StringComparison.Ordinal));
+        rig.Lines.Should().NotContain(line => line.Contains("replaces", StringComparison.Ordinal) || line.Contains("saved for", StringComparison.Ordinal));
+        saved.Read().Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("plughw:CARD=Device,DEV=0", "usb:1209:7388:1@1-1.2")]
+    [InlineData("plughw:CARD=Device_1,DEV=0", "usb:1209:7388:1@1-1.3")]
+    [InlineData("plughw:CARD=Other,DEV=0", "usb:1209:7388:2")]
+    public void Two_devices_alike_down_to_the_serial_number_are_told_apart_by_port(string device, string key)
+    {
+        static RadioInterface Card(int number, string id, string hardware, string port) =>
+            new(id, RadioInterfaceKind.Aioc, new AlsaCard(number, id, 0, 0), null, null, hardware, $"/sys/devices/usb1/{port}", null, null);
+
+        CardKey.For(device, [Card(1, "Device", "usb:1209:7388:1", "1-1.2"), Card(2, "Device_1", "usb:1209:7388:1", "1-1.3"), Card(3, "Other", "usb:1209:7388:2", "1-1.4")])
+            .Should().Be(key);
     }
 
     [Fact]
@@ -181,7 +221,7 @@ public partial class ToneTests
         var said = new List<string>();
         var options = new ToolOptions { Verb = Verb.Send, Device = "plughw:1,0", Call = "G4ABC-1" };
 
-        memory.Apply(options, () => null, soundCard: true, said.Add).Should().BeSameAs(options);
+        memory.Apply(options, () => null, soundCard: true, terminal: true, said.Add).Should().BeSameAs(options);
 
         said.Should().Equal("Saved levels exist, none for this sound card.");
     }

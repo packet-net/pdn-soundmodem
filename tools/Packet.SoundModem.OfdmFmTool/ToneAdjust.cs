@@ -159,6 +159,9 @@ internal sealed class ToneLevel
     /// <summary>Whether an arrow has been acted on.</summary>
     public bool Pressed { get; private set; }
 
+    /// <summary>Brings every channel to the first's step, for a level saved with no arrow pressed: a restore will do the same.</summary>
+    public void Align() => _card?.Move(0);
+
     /// <summary>The level to save for <paramref name="card"/>, or null when the control will not say where it is.</summary>
     public SavedLevel? Snapshot(string card)
     {
@@ -253,14 +256,13 @@ internal sealed class PlaybackControl
         return _mixer.ReadStepDb(Control, MixerDirection.Playback, steps) is double there ? (steps, there) : null;
     }
 
-    /// <summary>Moves each channel by <paramref name="steps"/>. A card already there is not written to.</summary>
+    /// <summary>
+    /// Puts every channel on the step <paramref name="steps"/> from the first channel's, as a restore does, so that what is heard is what will be restored. 0 brings the others to the first.
+    /// </summary>
     public void Move(int steps)
     {
-        if (steps != 0)
-        {
-            _mixer.Refresh();
-            _mixer.TryStepVolume(Control, MixerDirection.Playback, steps);
-        }
+        _mixer.Refresh();
+        _mixer.TrySetStep(Control, MixerDirection.Playback, steps);
     }
 }
 
@@ -274,12 +276,13 @@ internal sealed class ToneAdjuster(IToneTerminal terminal, ToneLevel level, Leve
     public ToneLevel Level => level;
 
     /// <summary>
-    /// The run's last word on the level. It is saved when an arrow was acted on and the tone ended without a fault; otherwise a saved level in force is named.
+    /// The run's last word on the level. It is saved when the tone ended without a fault and either an arrow was acted on or it is to replace a saved level that could not be used; otherwise a saved
+    /// level in force is named.
     /// </summary>
     /// <param name="ended">The tone ran out or was stopped, and nothing failed.</param>
     public void Conclude(bool ended, Action<string> say)
     {
-        if (!ended || _failed || !level.Pressed)
+        if (!ended || _failed || !(level.Pressed || memory.Replacing))
         {
             if (memory.InForce is { } saved)
             {
@@ -292,6 +295,11 @@ internal sealed class ToneAdjuster(IToneTerminal terminal, ToneLevel level, Leve
         SavedLevel? now;
         try
         {
+            if (!level.Pressed)
+            {
+                level.Align();
+            }
+
             now = level.Snapshot(memory.Card);
         }
         catch (Exception e)

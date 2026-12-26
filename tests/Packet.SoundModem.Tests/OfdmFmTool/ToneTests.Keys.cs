@@ -308,46 +308,6 @@ public partial class ToneTests
         written.Should().Equal("\rstatus", "one\n", "two\n");
     }
 
-    [Theory]
-    [InlineData(5, 1, 6, true)]
-    [InlineData(5, -1, 4, true)]
-    [InlineData(10, 1, 10, false)]
-    [InlineData(1, -1, 1, false)]
-    [InlineData(0, -1, 0, false)]
-    [InlineData(0, 1, 1, true)]
-    public void A_step_stops_at_the_top_and_short_of_mute(long from, int steps, long to, bool moved)
-    {
-        long[] channels = [from];
-
-        MixerStep.Move(channels, 0, 10, steps, raw => raw == 0).Should().Be(moved);
-
-        channels[0].Should().Be(to);
-    }
-
-    [Fact]
-    public void A_move_of_several_steps_down_ends_at_the_lowest_level_not_mute()
-    {
-        long[] channels = [10, 3];
-
-        MixerStep.Move(channels, 0, 20, -4, raw => raw == 0).Should().BeTrue();
-
-        channels.Should().Equal([6L, 1L]);
-    }
-
-    [Fact]
-    public void Each_channel_steps_from_its_own_value()
-    {
-        long[] channels = [10, 4];
-
-        MixerStep.Move(channels, 0, 10, 1, _ => false).Should().BeTrue("one channel still has room");
-        channels.Should().Equal(10, 5);
-        MixerStep.Move(channels, 0, 10, -1, _ => false).Should().BeTrue();
-        channels.Should().Equal(9, 4);
-        long[] low = [3, 1];
-        MixerStep.Move(low, 0, 10, -1, raw => raw == 0).Should().BeTrue();
-        low.Should().Equal([2L, 1L], "the quieter channel does not step into mute");
-    }
-
     [Fact]
     public void A_control_switched_off_reads_muted()
     {
@@ -434,12 +394,6 @@ public partial class ToneTests
 
         public bool TrySetVolume(string control, MixerDirection direction, int percent) => card.TrySetVolume(control, direction, percent);
 
-        public bool TryStepVolume(string control, MixerDirection direction, int steps)
-        {
-            Check();
-            return card.TryStepVolume(control, direction, steps);
-        }
-
         public int StepsTo(string control, MixerDirection direction, double decibels) => card.StepsTo(control, direction, decibels);
 
         public bool TryReadVolume(string control, MixerDirection direction, out int percent, out double? decibels)
@@ -501,6 +455,21 @@ public partial class ToneTests
         await up.WaitAsync(Rig.Patience);
 
         card.PlaybackDb("Speaker").Should().Be(-19);
+    }
+
+    [Theory]
+    [InlineData(1, true, 5)]
+    [InlineData(1, false, 6)]
+    public async Task An_arrow_puts_every_channel_on_one_step_even_when_the_card_step_stays(int direction, bool fine, long raw)
+    {
+        // Started with --level's part at -0.5, so a fine step up needs no card step.
+        var card = new FakeMixer("hw:1", new FakeControl { Name = "Speaker", Playback = new FakeLevel { Max = 10, Raw = 5, Right = 9, MinDb = -10, MaxDb = 0 } });
+        ToneLevel level = Level(PlaybackControl.TryOpen(card), -0.5);
+
+        await level.StepAsync(direction, fine);
+
+        card.Find("Speaker")!.Playback!.Raw.Should().Be(raw);
+        card.Find("Speaker")!.Playback!.Right.Should().Be(raw);
     }
 
     [Fact]
