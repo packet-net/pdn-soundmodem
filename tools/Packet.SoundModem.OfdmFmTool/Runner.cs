@@ -1,9 +1,11 @@
 using System.Globalization;
+using M0LTE.Radio.Audio;
 using Packet.SoundModem.Audio;
 using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Daemon;
 using Packet.SoundModem.FlexRadio;
+using Packet.SoundModem.Linux;
 using Packet.SoundModem.Rig;
 using DaemonStation = Packet.SoundModem.Daemon.Station;
 using Packet.SoundModem.Modems.OfdmFmStation;
@@ -19,9 +21,9 @@ namespace Packet.SoundModem.OfdmFmTool;
 /// <para><b>The longest key-up.</b> The tool keys only through the channel's transmitter, from what the station asks for. The station's bursts end at 2.5 s of audio
 /// (<c>Station.BurstCeilingSamples</c> in M0LTE.OfdmFm, 120000 samples at 48 kHz), and a datagram too big for one burst is refused before anything is queued. The host adds its lead-in
 /// (none unless <c>--txdelay</c> asks for it, and at most 300 ms) and the channel its tail (20 ms unless set). The station's identification burst is at most 1.5 s, and the Morse identification is a callsign of at most 16 characters. <c>tone</c> keys that Morse and then one tone of at most
-/// <see cref="ToneCommand.MaxSeconds"/> s, each on its own. No command asks for anything else.</para>
+/// <see cref="ToneCommand.MaxSeconds"/> s, each on its own, the tone under a limit of its own (<see cref="Transmitter.LimitForTone"/>). No command asks for anything else.</para>
 /// <para><b>Release.</b> The PTT is wrapped so that, once released, nothing keys it again (<see cref="Transmitter"/>). It is released first thing when the command ends, however it ends, before anything else is closed; when a key-up runs past
-/// <see cref="Transmitter.KeyUpLimit"/>; at once on SIGHUP, SIGQUIT or a second Ctrl-C or SIGTERM (<see cref="Stopping"/>); when the process exits for any reason; and on an unhandled exception.</para>
+/// its limit (<see cref="Transmitter.KeyUpLimit"/>, more for a long tone); at once on SIGHUP, SIGQUIT or a second Ctrl-C or SIGTERM (<see cref="Stopping"/>); when the process exits for any reason; and on an unhandled exception.</para>
 /// <para><b>Stopping.</b> The command and the transmitter stop on different tokens: when asked to stop, a command still has frames to send (a call its DISC, an answer its reply to one), so the transmitter
 /// and the receiver run until the command has returned.</para>
 /// </remarks>
@@ -29,7 +31,7 @@ internal static class Runner
 {
     private const int Rate = 48000;
 
-    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null, Action<Transmitter>? afterIdentification = null, IAlsaMixer? testMixer = null)
+    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null, Action<Transmitter>? afterIdentification = null, IAlsaMixer? testMixer = null, IToneTerminal? terminal = null, Func<IReadOnlyList<RadioInterface>>? cards = null, string? levelDirectory = null, TimeSpan? settle = null)
     {
         FileStream? logFile = null;
         StreamWriter? fileWriter = null;
@@ -52,7 +54,7 @@ internal static class Runner
         log.Write(Versions.Line());
         try
         {
-            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener, afterIdentification, testMixer);
+            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener, afterIdentification, testMixer, terminal, cards ?? CardKey.Discover, levelDirectory ?? SavedLevelStore.DefaultMachineDirectory, settle ?? ToneLevel.Settle);
         }
         finally
         {
@@ -107,7 +109,7 @@ internal static class Runner
         return owned;
     }
 
-    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener, Action<Transmitter>? afterIdentification, IAlsaMixer? testMixer)
+    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener, Action<Transmitter>? afterIdentification, IAlsaMixer? testMixer, IToneTerminal? terminal, Func<IReadOnlyList<RadioInterface>> cards, string levelDirectory, TimeSpan settle)
     {
         bool canTransmit = options.Ptt is not null;
         PttConfig? pttConfig = null;
@@ -144,6 +146,26 @@ internal static class Runner
         {
             log.Write(pttRefusal);
             return 2;
+        }
+
+        // The level tone was left on for this card, put on it now: every mixer call before the audio is opened.
+        LevelMemory? memory = null;
+        double levelGiven = options.TransmitLevelDb;
+        if (canTransmit && device.ReceiveOnlyReason is null)
+        {
+            string card = CardKey.For(options.Device, cards());
+            memory = new LevelMemory(new SavedLevelStore(levelDirectory, SavedLevelStore.DefaultUserDirectory(environment)), card);
+            AlsaMixer? own = null;
+            ToolOptions? applied = memory.Apply(
+                options, () => testMixer ?? (AlsaMixer.TryOpen(AlsaMixer.CardFor(options.Device), out own, out _) ? own : null),
+                !options.Device.StartsWith("pipe:", StringComparison.Ordinal), terminal is not null, log.Write);
+            own?.Dispose();
+            if (applied is null)
+            {
+                return 2;
+            }
+
+            options = applied;
         }
 
         // The command's stop: asked for, or a fault. The device, the receiver and the transmitter run on their own until the command has returned.
@@ -193,6 +215,8 @@ internal static class Runner
                 Alsa = null,
                 Ptt = pttConfig,
                 Rig = null,
+                // The tool has no station page, so nothing in the working directory is its own.
+                IgnoreMixerState = true,
             });
         }
         finally
@@ -217,7 +241,8 @@ internal static class Runner
             log.Write(line);
         }
 
-        if (canTransmit)
+        // One figure for the level: not for tone at a terminal, which shows its own, nor where a saved level has just been named.
+        if (canTransmit && !(options.Verb == Verb.Tone && terminal is not null) && memory?.InForce is null)
         {
             string applies = options.Verb == Verb.Tone ? "scales the tone and the Morse" : "the modem's bursts are -12.8 dBFS rms and at most 0.95 peak at 0 dB; the Morse identification follows";
             log.Write($"Transmit level {options.TransmitLevelDb.ToString("0.0", CultureInfo.InvariantCulture)} dB ({applies})");
@@ -272,9 +297,20 @@ internal static class Runner
                     log.Write($"ptt: {failure.Message}");
                 }
             };
+            // tone at a terminal: the arrows move one level, held by the card's playback control and a scale of the tool's own on the way to the card.
+            ToneAdjuster? adjuster = null;
+            IAudioOutput playback = opened.Playback;
+            if (options.Verb == Verb.Tone && terminal is not null && canTransmit && memory is not null)
+            {
+                var level = new ToneLevel(
+                    PlaybackControl.TryOpen(testMixer ?? opened.PlaybackMixer ?? opened.Mixer), playback, memory.InForce?.OwnDb ?? 0, levelGiven, time, settle);
+                playback = level.Output;
+                adjuster = new ToneAdjuster(terminal, level, memory, time);
+            }
+
             if (canTransmit)
             {
-                transmitter.Start(channel, opened.Playback);
+                transmitter.Start(channel, playback);
                 _ = transmitter.Loop.ContinueWith(
                     failed =>
                     {
@@ -304,7 +340,7 @@ internal static class Runner
                     return 2;
                 }
 
-                int toned = await ToneCommand.RunAsync(options, channel, transmitter, carrier, note, log, time, cancellation.Token, afterIdentification);
+                int toned = await ToneCommand.RunAsync(options, channel, transmitter, carrier, note, log, time, cancellation.Token, afterIdentification, adjuster);
                 return faulted ? 1 : toned;
             }
 

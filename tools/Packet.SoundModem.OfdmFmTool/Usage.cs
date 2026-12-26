@@ -36,7 +36,7 @@ internal static class Usage
           --channel 12.5|25
                            tone: the channel spacing; bursts peak at 2.5 or 5.0 kHz.
           --deviation KHZ  tone: the peak deviation wanted of the bursts, 0.5 to 7.5.
-          --seconds N      tone: how long to send it (default 20, 1 to 25).
+          --seconds N      tone: how long to send it (default 60, 1 to 60).
           --once           answer: stop after the first session has ended.
           --carrier SPEC   The radio's own carrier indication: tait:DEVICE (its control port).
           --txdelay MS     Silence from keying to the station's own 88 ms lead-in
@@ -45,7 +45,7 @@ internal static class Usage
                            link knows.
           --level DB       Scale everything sent, the Morse included, by DB from
                            the modem's own level (default 0; -30 to +0.4, its
-                           peak being 0.95).
+                           peak being 0.95). On top of a level saved by tone.
           --occupied-bandwidth-khz KHZ
                            The station's occupied bandwidth, ITU 99 percent power,
                            in kHz: an emission limit, not a channel spacing. 11 for

@@ -1,3 +1,4 @@
+using Packet.SoundModem.Linux;
 using M0LTE.Radio.Audio;
 using Packet.SoundModem.Audio;
 using Packet.SoundModem.Channel;
@@ -179,7 +180,7 @@ internal sealed class AlsaStationDevice(DeviceKind kind, string spec) : StationD
             mixerRuntime = MixerRuntime.Start(
                 captureSide, playbackSide, alsaConfig?.Mixer, configPath ?? ".",
                 MixerStateFile.StampFor(captureDevice, playbackDevice), Console.WriteLine,
-                out string applyWhy);
+                out string applyWhy, useStateFile: !context.IgnoreMixerState);
             if (mixerRuntime is null)
             {
                 string unread = !mixerSplit || playbackMixer is null ? mixerCard
@@ -205,6 +206,18 @@ internal sealed class AlsaStationDevice(DeviceKind kind, string spec) : StationD
             mixerWhyNot = $"{mixerCard} has no mixer: {mixerWhy}";
             Console.WriteLine(
                 $"{MixerSetup.JournalPrefix}{mixerCard} has no mixer ({mixerWhy}); levels left as the card has them");
+        }
+
+        // The level pdn-ofdm tone saved, on an OFDM-FM station: more mixer work, so above the PCMs with the rest.
+        SavedToneLevel? toneLevel = null;
+        if (context.ToneLevels is { } toneLevels)
+        {
+            IReadOnlyList<RadioInterface> cards = CardKey.Discover();
+            string key = CardKey.For(playbackDevice, cards);
+            toneLevel = SavedToneLevel.Apply(
+                toneLevels, key, mixerSplit ? playbackMixer : mixer, alsaConfig?.Mixer,
+                alsaConfig?.Mixer?.Card is { } named && AlsaMixer.CardFor(named) != AlsaMixer.CardFor(playbackDevice) && CardKey.For(named, cards) != key,
+                Console.WriteLine);
         }
 
         // Which key chose the device being opened, so a failure names the one to fix: on a split
@@ -272,6 +285,20 @@ internal sealed class AlsaStationDevice(DeviceKind kind, string spec) : StationD
         if (alsaOut?.ConfigurationWarning is string playbackRefusal)
         {
             Console.Error.WriteLine($"audio: {playbackRefusal}");
+        }
+
+        // The digital part of a saved level goes on everything written, and stays; a level set on the page moves the card's part, which is then saved.
+        if (toneLevel is not null)
+        {
+            if (toneLevel.OwnDb != 0)
+            {
+                playback = new ScaledOutput(playback) { Gain = (float)Math.Pow(10, toneLevel.OwnDb / 20) };
+            }
+
+            if (mixerRuntime is not null)
+            {
+                mixerRuntime.PlaybackSet = toneLevel.PageChanged;
+            }
         }
 
         return new DeviceOpening

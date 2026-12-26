@@ -48,6 +48,7 @@ apt-get install -y -qq "/debs/$DEB" >/dev/null 2>&1 || apt-get install -y "/debs
 
 echo "== install =="
 check "package is installed"            "dpkg -l pdn-ofdm | grep -q '^ii'"
+check "saved levels directory"          "[ \"\$(stat -c '%U:%G %a' /var/lib/pdn-levels)\" = 'root:audio 2775' ]"
 check "/usr/bin/pdn-ofdm symlink"       "[ -L /usr/bin/pdn-ofdm ]"
 check "payload in /usr/lib"             "[ -x /usr/lib/pdn-ofdm/pdn-ofdm ]"
 check "native shim shipped"             "[ -f /usr/lib/pdn-ofdm/libSystem.IO.Ports.Native.so ]"

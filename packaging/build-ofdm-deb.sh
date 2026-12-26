@@ -66,6 +66,7 @@ mkdir -p "$STAGE/root$PKGDIR" \
          "$STAGE/root/usr/bin" \
          "$STAGE/root$DOCDIR" \
          "$STAGE/root$UDEVDIR" \
+         "$STAGE/root/var/lib/pdn-levels" \
          "$STAGE/root/DEBIAN"
 
 install -m 0755 "$STAGE/publish/pdn-ofdm" "$STAGE/root$PKGDIR/pdn-ofdm"
@@ -119,6 +120,8 @@ dotnet SDK $SDK_VERSION
 publish command: dotnet publish tools/Packet.SoundModem.OfdmFmTool/Packet.SoundModem.OfdmFmTool.csproj -c Release -r $RID --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=true -p:Version=$VERSION
 EOF
 chmod 0644 "$STAGE/root$PKGDIR/BUILD.txt"
+
+chmod 2775 "$STAGE/root/var/lib/pdn-levels"
 
 INSTALLED_SIZE="$(du -k -s --apparent-size --exclude=DEBIAN "$STAGE/root" | cut -f1)"
 
@@ -226,6 +229,11 @@ cat > "$STAGE/root/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
 if [ "$1" = configure ]; then
+    # The level pdn-ofdm tone saves, one file a sound card, read by the service and by every user of the card: the audio
+    # group, which is who may use one. Setgid, so the files are that group's whoever writes them. Never fatal.
+    if ! { mkdir -p /var/lib/pdn-levels && chgrp audio /var/lib/pdn-levels && chmod 2775 /var/lib/pdn-levels; }; then
+        echo "pdn-ofdm: could not set up /var/lib/pdn-levels; saved levels stay with each user"
+    fi
     # Apply the hidraw rule to interfaces already plugged in. Skipped where udev is not running
     # (a container, a chroot).
     if [ -d /run/udev ] && command -v udevadm >/dev/null; then

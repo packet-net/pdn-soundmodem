@@ -89,6 +89,27 @@ public interface IAlsaMixer : IDisposable
     /// </remarks>
     bool TrySetVolume(string control, MixerDirection direction, int percent);
 
+    /// <summary>How many card steps lie between where the control is and the quietest step of at least <paramref name="decibels"/> (its top step when none reaches that).</summary>
+    /// <param name="control">The control's name, as <see cref="Controls"/> spells it.</param>
+    /// <param name="direction">Capture or playback.</param>
+    /// <param name="decibels">The level wanted, in dB.</param>
+    /// <returns>A step count for <see cref="TrySetStep"/>; zero when the control is already there or the card cannot say.</returns>
+    int StepsTo(string control, MixerDirection direction, double decibels) => 0;
+
+    /// <summary>The level the card step <paramref name="steps"/> away from where the control is stands for.</summary>
+    /// <param name="control">The control's name, as <see cref="Controls"/> spells it.</param>
+    /// <param name="direction">Capture or playback.</param>
+    /// <param name="steps">As <see cref="StepsTo"/> gives them.</param>
+    /// <returns>The level in dB, or null when the card cannot say or that step is its mute.</returns>
+    double? ReadStepDb(string control, MixerDirection direction, int steps) => null;
+
+    /// <summary>Puts every channel on the one raw step <paramref name="steps"/> away from where the first channel is.</summary>
+    /// <param name="control">The control's name, as <see cref="Controls"/> spells it.</param>
+    /// <param name="direction">Capture or playback.</param>
+    /// <param name="steps">As <see cref="StepsTo"/> gives them; 0 brings the other channels to the first.</param>
+    /// <returns>True when every channel was written.</returns>
+    bool TrySetStep(string control, MixerDirection direction, int steps) => false;
+
     /// <summary>Reads a control's volume back from the card.</summary>
     /// <param name="control">The control's name.</param>
     /// <param name="direction">Capture or playback.</param>

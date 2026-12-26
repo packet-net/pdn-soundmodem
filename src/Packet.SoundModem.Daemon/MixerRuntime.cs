@@ -59,6 +59,9 @@ internal sealed class MixerRuntime
     /// <summary>Where a change from the page or the API is remembered.</summary>
     public string StatePath { get; }
 
+    /// <summary>Run after the page or the API has set the transmit level for good (not a one-run try).</summary>
+    public Action? PlaybackSet { get; set; }
+
     /// <summary>What the start-up apply found and read back.</summary>
     public MixerReport StartUpReport { get; private init; } = new() { Card = "" };
 
@@ -101,18 +104,23 @@ internal sealed class MixerRuntime
     /// <param name="journal">Where each line goes as it is produced.</param>
     /// <param name="why">What went wrong, when this returns null.</param>
     /// <param name="clock">The clock the state file is stamped from.</param>
+    /// <param name="useStateFile">False for a program that remembers nothing from the station page (<c>pdn-ofdm</c>): no state file is read, whatever is in the working directory.</param>
     /// <returns>The runtime, or null when the cards could not be read or set at all.</returns>
     public static MixerRuntime? Start(
         IAlsaMixer capture, IAlsaMixer playback, AlsaMixerConfig? config, string configPath,
-        string device, Action<string> journal, out string why, TimeProvider? clock = null)
+        string device, Action<string> journal, out string why, TimeProvider? clock = null, bool useStateFile = true)
     {
         ArgumentNullException.ThrowIfNull(capture);
         ArgumentNullException.ThrowIfNull(playback);
         ArgumentNullException.ThrowIfNull(journal);
 
         string statePath = MixerStateFile.PathFor(config?.StateFile, configPath);
-        MixerState? read = MixerStateFile.TryRead(statePath, device, out string ignored);
-        journal(MixerSetup.JournalPrefix + MixerStateFile.StartUpLine(statePath, read, ignored));
+        MixerState? read = null;
+        if (useStateFile)
+        {
+            read = MixerStateFile.TryRead(statePath, device, out string ignored);
+            journal(MixerSetup.JournalPrefix + MixerStateFile.StartUpLine(statePath, read, ignored));
+        }
 
         MixerSettings wanted = MixerStateFile.Combine(config, read);
         if (MixerSetup.TryApply(capture, playback, wanted, journal, out why) is not MixerReport report)
@@ -162,6 +170,10 @@ internal sealed class MixerRuntime
         ArgumentNullException.ThrowIfNull(change);
 
         MixerReport report = MixerSetup.Apply(_mixer, _playback, change.Over(_baseline), _journal);
+        if (change.PlaybackDb is not null && persist)
+        {
+            PlaybackSet?.Invoke();
+        }
 
         // Said first, because it is the surprising one. The card is set now either way, but a
         // control the config file pins comes back to the file's value at the next start-up, and

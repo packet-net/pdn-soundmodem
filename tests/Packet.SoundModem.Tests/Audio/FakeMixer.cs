@@ -75,6 +75,9 @@ internal sealed class FakeLevel
     /// <summary>Where it is now.</summary>
     public required long Raw { get; set; }
 
+    /// <summary>The second channel, when it can differ from the first; null for one that cannot.</summary>
+    public long? Right { get; set; }
+
     /// <summary>The dB at <see cref="Min"/>, or null when this card publishes no dB scale.</summary>
     public double? MinDb { get; init; }
 
@@ -87,6 +90,9 @@ internal sealed class FakeLevel
     /// <summary>The dB at <see cref="Max"/>.</summary>
     public double? MaxDb { get; init; }
 
+    /// <summary>The dB of each raw step from <see cref="Min"/>, for a card whose steps are uneven; null for even ones.</summary>
+    public double[]? Table { get; init; }
+
     /// <summary>Whether the card publishes a dB scale for this side of this control.</summary>
     public bool HasDb => MinDb is not null && MaxDb is not null && Max > Min;
 
@@ -95,7 +101,7 @@ internal sealed class FakeLevel
 
     /// <summary>The dB the card would report for a raw step, ignoring mute.</summary>
     public double DecibelsAt(long raw) =>
-        MinDb!.Value + ((MaxDb!.Value - MinDb.Value) * (raw - Min) / (double)(Max - Min));
+        Table is not null ? Table[raw - Min] : MinDb!.Value + ((MaxDb!.Value - MinDb.Value) * (raw - Min) / (double)(Max - Min));
 
     /// <summary>The dB the card would report for where it is now.</summary>
     public double? Decibels => HasDb ? DecibelsAt(Raw) : null;
@@ -133,6 +139,9 @@ internal sealed class FakeControl
 
     /// <summary>Its on/off state, or null when it has no switch.</summary>
     public bool? On { get; set; }
+
+    /// <summary>Its playback switch, or null when it has none to read on that side.</summary>
+    public bool? PlaybackOn { get; init; }
 
     /// <summary>A control that answers a write with a failure (a card that will not be told).</summary>
     public bool RefusesWrites { get; init; }
@@ -274,6 +283,54 @@ internal sealed class FakeMixer : IAlsaMixer
         {
             level.Raw = level.Min
                 + (long)Math.Round((level.Max - level.Min) * Math.Clamp(percent, 0, 100) / 100.0);
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc />
+    public bool TryReadSwitch(string control, MixerDirection direction, out bool on)
+    {
+        on = false;
+        if (direction != MixerDirection.Playback || Find(control)?.PlaybackOn is not bool state)
+        {
+            return false;
+        }
+
+        on = state;
+        return true;
+    }
+
+    /// <inheritdoc />
+    public int StepsTo(string control, MixerDirection direction, double decibels) =>
+        Find(control) is FakeControl found && Level(found, direction) is { HasDb: true } level
+            ? (int)(MixerStep.LowestAtOrAbove(level.Min, level.Max, decibels, raw => raw < level.LowestLevel ? null : level.DecibelsAt(raw)) - level.Raw)
+            : 0;
+
+    /// <inheritdoc />
+    public double? ReadStepDb(string control, MixerDirection direction, int steps)
+    {
+        if (Find(control) is not FakeControl found || Level(found, direction) is not { HasDb: true } level)
+        {
+            return null;
+        }
+
+        long raw = Math.Clamp(level.Raw + steps, level.Min, level.Max);
+        return raw < level.LowestLevel ? null : level.DecibelsAt(raw);
+    }
+
+    /// <inheritdoc />
+    public bool TrySetStep(string control, MixerDirection direction, int steps)
+    {
+        if (Find(control) is not FakeControl found || Level(found, direction) is not FakeLevel level || found.RefusesWrites)
+        {
+            return false;
+        }
+
+        if (!found.IgnoresWrites)
+        {
+            level.Raw = Math.Clamp(level.Raw + steps, level.Min, level.Max);
+            level.Right = level.Right is null ? null : level.Raw;
         }
 
         return true;

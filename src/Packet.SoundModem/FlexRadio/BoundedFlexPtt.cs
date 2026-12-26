@@ -76,7 +76,7 @@ internal sealed class BoundedFlexPtt : IPttControl, IDisposable
     public void Unkey() => Bounded(_inner.Unkey, "unkey", _unkeyLimit, abandoningKeyup: false);
 
     /// <inheritdoc />
-    public void Dispose() => (_inner as IDisposable)?.Dispose();
+    public void Dispose() => Channel.PttClose.Quietly(static () => { }, () => (_inner as IDisposable)?.Dispose());
 
     private void Bounded(Action call, string what, TimeSpan limit, bool abandoningKeyup)
     {

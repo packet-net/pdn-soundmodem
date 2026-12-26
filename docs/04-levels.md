@@ -97,6 +97,8 @@ Move the TX gain slider while the test is running and watch the effect on your m
 
 When the reading is right, either leave it, in which case it is remembered in the state file, or write it down as `alsa.mixer.playbackDb`.
 
+On an OFDM-FM station, set the transmit level with [`pdn-ofdm tone`](17-trial-ofdm-fm.md#set-the-levels) instead, with the service stopped; the service uses it when it starts. The TX gain slider then moves the card's part of that level and saves it. A `playbackDb` in the config wins over it.
+
 ## Check it worked
 
 Watch the station page for a few minutes of real traffic.

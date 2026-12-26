@@ -116,4 +116,29 @@ internal static partial class LinuxNative
 
     [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int access(string path, int mode);
+
+    /// <summary><c>O_RDONLY | O_NONBLOCK | O_CLOEXEC</c>, which are the same numbers on x86 and ARM.</summary>
+    public const int ReadOnlyNoWait = 0x800 | 0x80000;
+
+    /// <summary><c>SEEK_SET</c>.</summary>
+    public const int SeekSet = 0;
+
+    /// <summary><c>SEEK_END</c>.</summary>
+    public const int SeekEnd = 2;
+
+    /// <summary><c>open(2)</c> of something that exists.</summary>
+    [LibraryImport("libc", EntryPoint = "open", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    public static partial int Open(string path, int flags);
+
+    /// <summary><c>lseek(2)</c>: an <c>off_t</c> is a C long, or wider where a long is 32 bits and this returns its low half.</summary>
+    [LibraryImport("libc", EntryPoint = "lseek", SetLastError = true)]
+    public static partial nint Seek(int descriptor, nint offset, int whence);
+
+    /// <summary><c>read(2)</c>.</summary>
+    [LibraryImport("libc", EntryPoint = "read", SetLastError = true)]
+    public static partial nint ReadBytes(int descriptor, [Out] byte[] buffer, nuint count);
+
+    /// <summary><c>close(2)</c>.</summary>
+    [LibraryImport("libc", EntryPoint = "close", SetLastError = true)]
+    public static partial int Close(int descriptor);
 }

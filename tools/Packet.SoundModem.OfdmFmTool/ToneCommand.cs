@@ -45,17 +45,18 @@ internal static class DeviationTone
 /// <remarks>After a PTT or audio failure nothing further is keyed.</remarks>
 internal static class ToneCommand
 {
-    public const int DefaultSeconds = 20;
+    public const int DefaultSeconds = 60;
 
-    /// <summary>The most <c>--seconds</c> takes: the tone, the channel's TXDELAY and its tail must end inside <see cref="Transmitter.KeyUpLimit"/>.</summary>
-    public const int MaxSeconds = 25;
+    /// <summary>The most <c>--seconds</c> takes. The key-up limit for the tone follows its length (<see cref="Transmitter.LimitForTone"/>).</summary>
+    public const int MaxSeconds = 60;
 
     /// <returns>0 when the tone went on the air, whether it ran out or was stopped, and the PTT was released; otherwise 1.</returns>
     /// <param name="carrier">The radio's carrier indication, or null for none.</param>
     /// <param name="afterIdentification">A test's hook, run between the two keyups.</param>
+    /// <param name="adjuster">The arrow keys and status line while the tone is on the air, or null away from a terminal.</param>
     public static async Task<int> RunAsync(
         ToolOptions options, SoundModemChannel channel, Transmitter transmitter, IChannelBusySource? carrier, IdentificationNote? note, StampedLog log, TimeProvider time,
-        CancellationToken stop, Action<Transmitter>? afterIdentification = null)
+        CancellationToken stop, Action<Transmitter>? afterIdentification = null, ToneAdjuster? adjuster = null)
     {
         // Key as soon as the channel is clear. With no modem on the channel, only a carrier the radio has reported can say it is not.
         channel.Csma.Persistence = 255;
@@ -77,6 +78,8 @@ internal static class ToneCommand
             null => $"Transmitting without listening first: {what}",
         });
 
+        adjuster?.Discard();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         bool toneStarted = false;
         Exception? failure = null;
         try
@@ -94,7 +97,8 @@ internal static class ToneCommand
             if (!transmitter.Failed)
             {
                 afterIdentification?.Invoke(transmitter);
-                await SendAsync(
+                transmitter.AllowKeyUp(Transmitter.LimitForTone(options.ToneSeconds));
+                Task sent = SendAsync(
                     channel,
                     () =>
                     {
@@ -102,10 +106,22 @@ internal static class ToneCommand
                         toneStarted = true;
                         log.Write($"Tone {tone} for {options.ToneSeconds} s. Watch the carrier on an SDR waterfall or through a narrow CW filter.");
                         log.Write($"Raise the radio or sound card level from low until the carrier first vanishes: the modem's bursts then peak at {deviation}.");
+                        if (adjuster is not null)
+                        {
+                            log.Write(adjuster.Level.Hint);
+                        }
+
+                        started.TrySetResult();
                         return audio;
                     },
                     () => stop.IsCancellationRequested,
                     stop);
+                if (adjuster is not null)
+                {
+                    await adjuster.RunAsync(started.Task, sent, options.ToneSeconds, log.Write, stop);
+                }
+
+                await sent;
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
@@ -130,12 +146,14 @@ internal static class ToneCommand
         if (transmitter.PttFailed)
         {
             // Already said: the channel's line for a keyup, the transmitter's for a release.
+            SayLevel(ended: false);
             return 1;
         }
 
         if (failure is not null)
         {
             log.Write($"Transmit failed: {failure.Message}" + (released ? "; PTT released" : ""));
+            SayLevel(ended: false);
             return 1;
         }
 
@@ -144,7 +162,17 @@ internal static class ToneCommand
             log.Write(toneStarted ? "Tone stopped; PTT released" : "Stopped before the tone; PTT released");
         }
 
+        SayLevel(ended: released);
         return released && toneStarted ? 0 : 1;
+
+        // Where the arrows left the level, saved if the tone ended well.
+        void SayLevel(bool ended)
+        {
+            if (adjuster is not null && toneStarted)
+            {
+                adjuster.Conclude(ended, log.Write);
+            }
+        }
     }
 
     /// <summary>Queues one transmission of its own and waits until the channel has unkeyed after it, so that the release at the end of the run cannot cut it short.</summary>
