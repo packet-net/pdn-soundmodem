@@ -11,7 +11,7 @@ using Packet.SoundModem.OfdmFmTool;
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 
 /// <summary><c>pdn-ofdm tone</c>: the arithmetic, the command line, and a whole run against a fake sound card and PTT on a fake clock.</summary>
-public class ToneTests
+public partial class ToneTests
 {
     private const int Rate = 48000;
 
@@ -370,14 +370,14 @@ public class ToneTests
 
         public Rig(
             string arguments, int blockKeyup = 0, int holdDrain = 0, int failWrite = 0, int failDrain = 0, int failKey = 0, int failUnkey = 0, bool forGood = false,
-            int? morseSecondsAgo = null, IChannelBusySource? carrier = null, Action<Transmitter>? afterIdentification = null)
-            : this(Parse(arguments).Options!, blockKeyup, holdDrain, failWrite, failDrain, failKey, failUnkey, forGood, morseSecondsAgo, carrier, afterIdentification)
+            int? morseSecondsAgo = null, IChannelBusySource? carrier = null, Action<Transmitter>? afterIdentification = null, IToneTerminal? terminal = null, IAlsaMixer? mixer = null)
+            : this(Parse(arguments).Options!, blockKeyup, holdDrain, failWrite, failDrain, failKey, failUnkey, forGood, morseSecondsAgo, carrier, afterIdentification, terminal, mixer)
         {
         }
 
         public Rig(
             ToolOptions options, int blockKeyup = 0, int holdDrain = 0, int failWrite = 0, int failDrain = 0, int failKey = 0, int failUnkey = 0, bool forGood = false,
-            int? morseSecondsAgo = null, IChannelBusySource? carrier = null, Action<Transmitter>? afterIdentification = null)
+            int? morseSecondsAgo = null, IChannelBusySource? carrier = null, Action<Transmitter>? afterIdentification = null, IToneTerminal? terminal = null, IAlsaMixer? mixer = null)
         {
             Output = new FakeOutput(this, blockKeyup, holdDrain, failWrite, failDrain);
             Stopping = new Stopping(Clock, Say, _ => { });
@@ -398,7 +398,7 @@ public class ToneTests
 
             Run = Runner.RunAsync(
                 options, Clock, Stopping, Say, (_, _) => device, name => name == "XDG_STATE_HOME" ? State : null,
-                carrier is null ? null : () => carrier, afterIdentification);
+                carrier is null ? null : () => carrier, afterIdentification, mixer, terminal);
         }
 
         public FakeTimeProvider Clock { get; } = new();

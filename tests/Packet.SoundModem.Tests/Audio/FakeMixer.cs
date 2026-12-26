@@ -280,6 +280,28 @@ internal sealed class FakeMixer : IAlsaMixer
     }
 
     /// <inheritdoc />
+    public bool TryStepVolume(string control, MixerDirection direction, int steps)
+    {
+        if (Find(control) is not FakeControl found || Level(found, direction) is not FakeLevel level || found.RefusesWrites)
+        {
+            return false;
+        }
+
+        long target = Math.Clamp(level.Raw + steps, level.Min, level.Max);
+        if (target == level.Raw || (steps < 0 && target < level.LowestLevel))
+        {
+            return false;
+        }
+
+        if (!found.IgnoresWrites)
+        {
+            level.Raw = target;
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc />
     public bool TryReadVolume(string control, MixerDirection direction, out int percent, out double? decibels)
     {
         percent = 0;

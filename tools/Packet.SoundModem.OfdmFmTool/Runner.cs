@@ -1,4 +1,5 @@
 using System.Globalization;
+using M0LTE.Radio.Audio;
 using Packet.SoundModem.Audio;
 using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Channel;
@@ -29,7 +30,7 @@ internal static class Runner
 {
     private const int Rate = 48000;
 
-    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null, Action<Transmitter>? afterIdentification = null, IAlsaMixer? testMixer = null)
+    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null, Action<Transmitter>? afterIdentification = null, IAlsaMixer? testMixer = null, IToneTerminal? terminal = null)
     {
         FileStream? logFile = null;
         StreamWriter? fileWriter = null;
@@ -52,7 +53,7 @@ internal static class Runner
         log.Write(Versions.Line());
         try
         {
-            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener, afterIdentification, testMixer);
+            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener, afterIdentification, testMixer, terminal);
         }
         finally
         {
@@ -107,7 +108,7 @@ internal static class Runner
         return owned;
     }
 
-    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener, Action<Transmitter>? afterIdentification, IAlsaMixer? testMixer)
+    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener, Action<Transmitter>? afterIdentification, IAlsaMixer? testMixer, IToneTerminal? terminal)
     {
         bool canTransmit = options.Ptt is not null;
         PttConfig? pttConfig = null;
@@ -272,9 +273,25 @@ internal static class Runner
                     log.Write($"ptt: {failure.Message}");
                 }
             };
+            // tone at a terminal: the arrows move the card's playback level, or failing that a scale of the tool's own on the way to the card.
+            ToneAdjuster? adjuster = null;
+            IAudioOutput playback = opened.Playback;
+            if (options.Verb == Verb.Tone && terminal is not null && canTransmit)
+            {
+                IToneLevel? level = MixerToneLevel.TryOpen(testMixer ?? opened.PlaybackMixer ?? opened.Mixer);
+                if (level is null)
+                {
+                    var digital = new DigitalToneLevel(playback, options.TransmitLevelDb);
+                    playback = digital.Output;
+                    level = digital;
+                }
+
+                adjuster = new ToneAdjuster(terminal, level, time);
+            }
+
             if (canTransmit)
             {
-                transmitter.Start(channel, opened.Playback);
+                transmitter.Start(channel, playback);
                 _ = transmitter.Loop.ContinueWith(
                     failed =>
                     {
@@ -304,7 +321,7 @@ internal static class Runner
                     return 2;
                 }
 
-                int toned = await ToneCommand.RunAsync(options, channel, transmitter, carrier, note, log, time, cancellation.Token, afterIdentification);
+                int toned = await ToneCommand.RunAsync(options, channel, transmitter, carrier, note, log, time, cancellation.Token, afterIdentification, adjuster);
                 return faulted ? 1 : toned;
             }
 

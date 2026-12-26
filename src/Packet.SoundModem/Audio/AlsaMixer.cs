@@ -303,6 +303,40 @@ public sealed class AlsaMixer : IAlsaMixer
     }
 
     /// <inheritdoc />
+    public bool TryStepVolume(string control, MixerDirection direction, int steps)
+    {
+        lock (_gate)
+        {
+            if (!TryElement(control, out IntPtr element) || !HasVolume(element, direction)
+                || Raw(element, direction) is not (long min, long max))
+            {
+                return false;
+            }
+
+            int err = direction == MixerDirection.Capture
+                ? snd_mixer_selem_get_capture_volume(element, FirstChannel, out CLong current)
+                : snd_mixer_selem_get_playback_volume(element, FirstChannel, out current);
+            if (err < 0)
+            {
+                return false;
+            }
+
+            long raw = current.Value;
+            long target = Math.Clamp(raw + steps, min, max);
+            if (target == raw || (steps < 0 && AskDb(element, direction, target) is long decibels && decibels <= NotALevel))
+            {
+                return false;
+            }
+
+            var value = new CLong((nint)target);
+            err = direction == MixerDirection.Capture
+                ? snd_mixer_selem_set_capture_volume_all(element, value)
+                : snd_mixer_selem_set_playback_volume_all(element, value);
+            return err >= 0;
+        }
+    }
+
+    /// <inheritdoc />
     public bool TryReadVolume(string control, MixerDirection direction, out int percent, out double? decibels)
     {
         percent = 0;
