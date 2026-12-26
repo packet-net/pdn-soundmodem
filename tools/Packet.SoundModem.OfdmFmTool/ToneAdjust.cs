@@ -57,24 +57,40 @@ internal static class LevelSplit
 /// <summary>
 /// What the arrows change: one figure, the card's playback level in dB plus the tool's own level. Up and Down move it 1 dB, Left and Right 0.1 dB. With no card control in dB it is the tool's level alone.
 /// </summary>
-/// <remarks>Nothing moves until a key is pressed, however the card and <c>--level</c> were when the run started.</remarks>
+/// <remarks>
+/// Nothing moves until a key is pressed, however the card was when the run started. A <c>--level</c> given to the run scales what is sent on top and is neither shown nor saved.
+/// </remarks>
 internal sealed class ToneLevel
 {
+    /// <summary>How long the card waits after the tool has turned down, so that what was already queued for the card at the old level has played.</summary>
+    public static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(250);
+
     private const double CoarseDb = 1;
     private const double FineDb = 0.1;
 
     private readonly PlaybackControl? _card;
-    private readonly double _initial;
+    private readonly double _given;
+    private readonly double _started;
+    private readonly TimeProvider _time;
+    private readonly TimeSpan _settle;
     private double _own;
 
-    public ToneLevel(PlaybackControl? card, IAudioOutput output, double levelDb)
+    /// <param name="card">The card's control, or null.</param>
+    /// <param name="output">Where the audio goes.</param>
+    /// <param name="ownDb">The tool's own part as the run starts: the saved one, or 0.</param>
+    /// <param name="givenDb">The run's <c>--level</c>.</param>
+    public ToneLevel(PlaybackControl? card, IAudioOutput output, double ownDb, double givenDb, TimeProvider time, TimeSpan settle)
     {
         _card = card;
-        _initial = _own = levelDb;
+        _own = ownDb;
+        _given = givenDb;
+        _started = LevelSplit.Kept(ownDb + givenDb);
+        _time = time;
+        _settle = settle;
         Output = new ScaledOutput(output);
     }
 
-    /// <summary>The output to transmit through: what it is given, scaled by the change from <c>--level</c>.</summary>
+    /// <summary>The output to transmit through: what it is given was rendered at the run's level, and is scaled by the change since.</summary>
     public ScaledOutput Output { get; }
 
     /// <summary>Said once, when the tone starts.</summary>
@@ -91,25 +107,52 @@ internal sealed class ToneLevel
         return _card.Read() is (double card, bool muted) ? Total(card + _own, muted) : "Level unreadable";
     }
 
-    /// <summary>One step louder (1) or quieter (-1). Stops at the ends of what can be reached.</summary>
-    public void Step(int direction, bool fine)
+    /// <summary>
+    /// One step louder (1) or quieter (-1). Stops at the ends of what can be reached. Of the two parts, the one that turns down moves first, so that the level on the air is never above both where it was
+    /// and where it is going. <paramref name="cancel"/> cuts the wait short and the card is still moved.
+    /// </summary>
+    public async Task StepAsync(int direction, bool fine, CancellationToken cancel = default)
     {
         Pressed = true;
         double by = direction * (fine ? FineDb : CoarseDb);
         if (_card is null)
         {
             SetOwn(LevelSplit.Kept(_own + by));
+            return;
         }
-        else if (_card.Read() is (double card, _))
-        {
-            double total = LevelSplit.Reachable(card + _own + by, _card.BottomDb, _card.TopDb);
-            _card.MoveTo(total);
 
-            // Made up from where the card says it is, so that the figure shown is true of a card that did not take the step.
-            if (_card.Read() is (double now, _))
+        if (_card.Read() is not (double card, _))
+        {
+            return;
+        }
+
+        double total = LevelSplit.Reachable(card + _own + by, _card.BottomDb, _card.TopDb);
+        (int steps, double there) = _card.Find(total) ?? (0, card);
+        double own = LevelSplit.Own(total, there);
+        bool down = own < _own;
+        if (down)
+        {
+            SetOwn(own);
+        }
+
+        // The card's change is heard at once and the tool's only when the queued audio has gone: going up, wait for that.
+        if (down && steps > 0 && _settle > TimeSpan.Zero)
+        {
+            try
             {
-                SetOwn(LevelSplit.Own(total, now));
+                await Task.Delay(_settle, _time, cancel);
             }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
+        _card.Move(steps);
+
+        // Made up from where the card says it is, so that the figure shown is true of a card that did not take the step.
+        if (_card.Read() is (double now, _))
+        {
+            SetOwn(LevelSplit.Own(total, now));
         }
     }
 
@@ -130,7 +173,7 @@ internal sealed class ToneLevel
     private void SetOwn(double own)
     {
         _own = own;
-        Output.Gain = (float)Math.Pow(10, (_own - _initial) / 20);
+        Output.Gain = (float)Math.Pow(10, (LevelSplit.Kept(_own + _given) - _started) / 20);
     }
 
     /// <summary>A level as printed, to a tenth of a dB.</summary>
@@ -202,13 +245,20 @@ internal sealed class PlaybackControl
         return decibels < MutedBelowDb ? (BottomDb, true) : (decibels, off);
     }
 
-    /// <summary>Puts the card on the quietest step of at least <paramref name="decibels"/>. A card already there is not written to.</summary>
-    public void MoveTo(double decibels)
+    /// <summary>The quietest step of at least <paramref name="decibels"/>: how far off it is, and its level. Null when the card cannot say.</summary>
+    public (int Steps, double Decibels)? Find(double decibels)
     {
         _mixer.Refresh();
         int steps = _mixer.StepsTo(Control, MixerDirection.Playback, decibels);
+        return _mixer.ReadStepDb(Control, MixerDirection.Playback, steps) is double there ? (steps, there) : null;
+    }
+
+    /// <summary>Moves each channel by <paramref name="steps"/>. A card already there is not written to.</summary>
+    public void Move(int steps)
+    {
         if (steps != 0)
         {
+            _mixer.Refresh();
             _mixer.TryStepVolume(Control, MixerDirection.Playback, steps);
         }
     }
@@ -310,7 +360,7 @@ internal sealed class ToneAdjuster(IToneTerminal terminal, ToneLevel level, Leve
                 if (key.IsCompleted && !sent.IsCompleted && !stop.IsCancellationRequested)
                 {
                     ToneKey pressed = await key;
-                    level.Step(pressed is ToneKey.Up or ToneKey.Right ? 1 : -1, pressed is ToneKey.Left or ToneKey.Right);
+                    await level.StepAsync(pressed is ToneKey.Up or ToneKey.Right ? 1 : -1, pressed is ToneKey.Left or ToneKey.Right, reading.Token);
                     key = null;
                 }
             }

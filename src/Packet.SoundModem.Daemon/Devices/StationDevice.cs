@@ -139,6 +139,9 @@ internal sealed record DeviceOpenContext
     /// <summary>Where <c>pdn-ofdm tone</c> saves its level, for a station that is to use it (OFDM-FM); null otherwise.</summary>
     public Linux.SavedLevelStore? ToneLevels { get; init; }
 
+    /// <summary>Read no mixer state file: a program with no station page has none of its own, and must not pick one up from the working directory.</summary>
+    public bool IgnoreMixerState { get; init; }
+
     /// <summary>The channel's DSP rate.</summary>
     public required int DspRate { get; init; }
 

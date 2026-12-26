@@ -97,6 +97,7 @@ internal static class ToneCommand
             if (!transmitter.Failed)
             {
                 afterIdentification?.Invoke(transmitter);
+                transmitter.AllowKeyUp(Transmitter.LimitForTone(options.ToneSeconds));
                 Task sent = SendAsync(
                     channel,
                     () =>

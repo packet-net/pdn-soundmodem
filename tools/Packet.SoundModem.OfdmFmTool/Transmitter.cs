@@ -28,7 +28,7 @@ internal sealed class Transmitter : IAsyncDisposable
 
     private readonly ReleasablePtt _releasable;
     private readonly TimeProvider _time;
-    private readonly TimeSpan _keyUpLimit;
+    private TimeSpan _keyUpLimit = KeyUpLimit;
     private readonly Action<string> _stalled;
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _gate = new();
@@ -45,12 +45,10 @@ internal sealed class Transmitter : IAsyncDisposable
     /// <param name="time">The clock the key-up limit and the stop wait are measured on.</param>
     /// <param name="stalled">Called once, with a line to print, when a key-up ran past its limit and the PTT was released.</param>
     /// <param name="releaseFailed">Called once, with a line to print, the first time the PTT would not unkey.</param>
-    /// <param name="keyUpLimit">The longest a key-up may run, or null for <see cref="KeyUpLimit"/>.</param>
-    public Transmitter(IPttControl ptt, TimeProvider time, Action<string> stalled, Action<string>? releaseFailed = null, TimeSpan? keyUpLimit = null)
+    public Transmitter(IPttControl ptt, TimeProvider time, Action<string> stalled, Action<string>? releaseFailed = null)
     {
         _releasable = new ReleasablePtt(new CheckedPtt(this, ptt));
         _time = time;
-        _keyUpLimit = keyUpLimit ?? KeyUpLimit;
         _stalled = stalled;
         _releaseFailed = releaseFailed;
     }
@@ -82,6 +80,15 @@ internal sealed class Transmitter : IAsyncDisposable
     /// <summary>Starts the channel's transmit loop on <paramref name="output"/>, on a thread of its own (a keyup writes synchronously, and a write may block), keying through this transmitter's PTT.</summary>
     public void Start(SoundModemChannel channel, IAudioOutput output) =>
         _loop = Task.Run(() => channel.RunTransmitterAsync(new CheckedOutput(this, output), new WatchedPtt(this), _stop.Token));
+
+    /// <summary>The limit for the key-ups from now on: <c>tone</c> raises it for its tone alone, after the identification.</summary>
+    public void AllowKeyUp(TimeSpan limit)
+    {
+        lock (_gate)
+        {
+            _keyUpLimit = limit;
+        }
+    }
 
     /// <summary>Releases the PTT: unkeys it once any keyup in progress has finished, and refuses every keyup after. Safe from any thread, any number of times. Never throws.</summary>
     /// <returns>False when the PTT would not unkey.</returns>
@@ -132,7 +139,8 @@ internal sealed class Transmitter : IAsyncDisposable
         {
             long keyup = ++_keyups;
             _limit?.Dispose();
-            _limit = _time.CreateTimer(_ => Expire(keyup), null, _keyUpLimit, Timeout.InfiniteTimeSpan);
+            TimeSpan allowed = _keyUpLimit;
+            _limit = _time.CreateTimer(_ => Expire(keyup, allowed), null, allowed, Timeout.InfiniteTimeSpan);
         }
     }
 
@@ -148,7 +156,7 @@ internal sealed class Transmitter : IAsyncDisposable
         _releasable.Unkey();
     }
 
-    private void Expire(long keyup)
+    private void Expire(long keyup, TimeSpan allowed)
     {
         lock (_gate)
         {
@@ -161,7 +169,7 @@ internal sealed class Transmitter : IAsyncDisposable
         }
 
         string outcome = Release() ? "; PTT released" : "";
-        _stalled($"transmit: keyed for {_keyUpLimit.TotalSeconds.ToString("0", CultureInfo.InvariantCulture)} s and the audio output is not taking samples{outcome}");
+        _stalled($"transmit: keyed for {allowed.TotalSeconds.ToString("0", CultureInfo.InvariantCulture)} s and the audio output is not taking samples{outcome}");
     }
 
     /// <summary>The device's PTT, noting what it throws.</summary>

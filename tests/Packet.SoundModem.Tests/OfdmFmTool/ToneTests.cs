@@ -391,7 +391,11 @@ public partial class ToneTests
             Stopping = new Stopping(Clock, Say, _ => { });
             // A command with a station needs audio, and the fake clock keeps pace with it, as its transmissions wait their slot on that clock. Not while keyed: a key-up is timed on it too.
             // tone reads no audio.
-            var device = new FakeDevice(() => RawAtOpen = (mixer as FakeMixer)?.Find("Speaker")?.Playback?.Raw, new FakePtt(this, failKey, failUnkey, forGood), Output, new SilentInput(() => _ended || Run is { IsCompleted: true }, () =>
+            var device = new FakeDevice(context =>
+            {
+                Context = context;
+                RawAtOpen = (mixer as FakeMixer)?.Find("Speaker")?.Playback?.Raw;
+            }, new FakePtt(this, failKey, failUnkey, forGood), Output, new SilentInput(() => _ended || Run is { IsCompleted: true }, () =>
             {
                 if (Events is not [.., "key"] and not [.., "key", "drain"])
                 {
@@ -406,7 +410,7 @@ public partial class ToneTests
 
             Run = Runner.RunAsync(
                 options, Clock, Stopping, Say, (_, _) => device, name => name == "XDG_STATE_HOME" ? State : null,
-                carrier is null ? null : () => carrier, afterIdentification, mixer, terminal, () => [], Path.Combine(State, "machine"));
+                carrier is null ? null : () => carrier, afterIdentification, mixer, terminal, () => [], Path.Combine(State, "machine"), TimeSpan.Zero);
         }
 
         public FakeTimeProvider Clock { get; } = new();
@@ -435,6 +439,9 @@ public partial class ToneTests
 
         /// <summary>Where the card's Speaker was as the device was opened, before any audio.</summary>
         public long? RawAtOpen { get; private set; }
+
+        /// <summary>What the device was opened with.</summary>
+        public DeviceOpenContext? Context { get; private set; }
 
         public FakeOutput Output { get; }
 
@@ -626,11 +633,11 @@ public partial class ToneTests
         }
     }
 
-    private sealed class FakeDevice(Action opened, IPttControl ptt, IAudioOutput output, IAudioInput input) : StationDevice(DeviceKinds.Pipe, "fake")
+    private sealed class FakeDevice(Action<DeviceOpenContext> opened, IPttControl ptt, IAudioOutput output, IAudioInput input) : StationDevice(DeviceKinds.Pipe, "fake")
     {
         public override Task<DeviceOpening> OpenAsync(DeviceOpenContext context)
         {
-            opened();
+            opened(context);
             return Task.FromResult(new DeviceOpening { Ptt = ptt, Playback = output, Input = input });
         }
     }

@@ -12,8 +12,7 @@ namespace Packet.SoundModem.Linux;
 /// <param name="TotalDb">The figure shown: the control's level and the digital part.</param>
 /// <param name="CardDb">The control's level, or null without one.</param>
 /// <param name="OwnDb">The digital part: a gain on everything sent, <see cref="MinOwnDb"/> to <see cref="MaxOwnDb"/>.</param>
-/// <param name="SavedAt">When it was saved.</param>
-public sealed record SavedLevel(string Card, string? Control, double TotalDb, double? CardDb, double OwnDb, DateTimeOffset? SavedAt = null)
+public sealed record SavedLevel(string Card, string? Control, double TotalDb, double? CardDb, double OwnDb)
 {
     /// <summary>The least the digital part may be.</summary>
     public const double MinOwnDb = -30;
@@ -26,8 +25,8 @@ public sealed record SavedLevel(string Card, string? Control, double TotalDb, do
 public static class CardKey
 {
     /// <summary>
-    /// The card's ALSA id and what identifies the hardware behind it (<see cref="RadioInterface.Key"/>: USB vendor, product and serial number, or the port without one), or the device string when the
-    /// card cannot be found.
+    /// What identifies the hardware behind the card (<see cref="RadioInterface.Key"/>): for a USB card its vendor, product and serial number, or the port without one, and not its ALSA id, which follows
+    /// the order cards are found in. A card not on USB is its id, and one that cannot be found the device string.
     /// </summary>
     /// <param name="device">The ALSA device, as configured.</param>
     /// <param name="radios">The machine's cards (<see cref="Discover"/>).</param>
@@ -40,7 +39,7 @@ public static class CardKey
         name = name.StartsWith("CARD=", StringComparison.Ordinal) ? name[5..] : name;
         bool numbered = int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out int number);
         RadioInterface? found = radios.FirstOrDefault(r => r.Card is { } card && (numbered ? card.Number == number : card.Id == name));
-        return found is { Card: { } at } ? $"{at.Id} {found.Key}" : device;
+        return found?.Key ?? device;
     }
 
     /// <summary>The machine's own cards; none where they cannot be read.</summary>
@@ -124,39 +123,66 @@ public sealed class SavedLevelStore(string machineDirectory, string? userDirecto
         return $"level-{(safe.Length > 60 ? safe[..60] : safe)}-{hash}.json";
     }
 
-    /// <summary>The saved level, the machine's before the user's; null with no <paramref name="problem"/> when none has been saved. Never throws.</summary>
+    // Far more than a level takes; anything bigger is not one.
+    private const int MostBytes = 4096;
+
+    /// <summary>
+    /// The saved level: the machine's, or failing there being one the user's. Null with no <paramref name="problem"/> when none has been saved. A file that is there and cannot be used is a problem, and
+    /// no other is looked for behind it. Never throws, and never waits on what is there.
+    /// </summary>
     /// <param name="card">As <see cref="CardKey.For"/> names it.</param>
-    /// <param name="problem">Why a file that is there was not used, or null.</param>
+    /// <param name="problem">Why the file that is there cannot be used, or null.</param>
     public SavedLevel? Read(string card, out string? problem)
     {
         problem = null;
         foreach (string path in Paths(card))
         {
+            if (!Present(path))
+            {
+                continue;
+            }
+
             try
             {
-                if (!File.Exists(path))
-                {
-                    continue;
-                }
-
-                SavedLevel? saved = JsonSerializer.Deserialize<SavedLevel>(File.ReadAllText(path), Json);
+                SavedLevel? saved = ReadSmallFile(path) is { } text ? JsonSerializer.Deserialize<SavedLevel>(text, Json) : null;
                 if (saved is not null && saved.Card == card && (saved.Control is null) == (saved.CardDb is null)
                     && double.IsFinite(saved.TotalDb) && (saved.CardDb is null || double.IsFinite(saved.CardDb.Value))
                     && saved.OwnDb >= SavedLevel.MinOwnDb && saved.OwnDb <= SavedLevel.MaxOwnDb)
                 {
-                    problem = null;
                     return saved;
                 }
 
-                problem ??= $"{path} is not a level saved for this card";
+                problem = $"{path} is not a level saved for this card";
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or NotSupportedException or DecoderFallbackException)
             {
-                problem ??= $"cannot read {path}";
+                problem = $"cannot read {path}";
             }
+
+            return null;
         }
 
         return null;
+    }
+
+    /// <summary>Whether any card has a saved level: what tells a new machine from one whose card has moved.</summary>
+    public bool AnySaved()
+    {
+        foreach (string? directory in new[] { machineDirectory, userDirectory })
+        {
+            try
+            {
+                if (directory is not null && Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory, "level-*.json").Any())
+                {
+                    return true;
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -173,7 +199,7 @@ public sealed class SavedLevelStore(string machineDirectory, string? userDirecto
             return SavedWhere.Machine;
         }
 
-        if (File.Exists(Path.Combine(machineDirectory, file)))
+        if (Present(Path.Combine(machineDirectory, file)))
         {
             why = "add this user to group audio";
             return SavedWhere.Nowhere;
@@ -198,18 +224,78 @@ public sealed class SavedLevelStore(string machineDirectory, string? userDirecto
         }
     }
 
+    // Anything at all under the name, a link to nowhere included.
+    private static bool Present(string path) => Path.Exists(path) || new FileInfo(path).LinkTarget is not null;
+
+    /// <summary>
+    /// The text of a small regular file, or null. A link is refused, and the open does not wait: a FIFO under the name, which anyone in the group could make, would otherwise hold the service's start-up
+    /// for ever.
+    /// </summary>
+    private static string? ReadSmallFile(string path)
+    {
+        if (new FileInfo(path).LinkTarget is not null || Directory.Exists(path))
+        {
+            return null;
+        }
+
+        byte[] buffer = new byte[MostBytes + 1];
+        if (OperatingSystem.IsWindows())
+        {
+            using FileStream stream = File.OpenRead(path);
+            int got = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+            return got > MostBytes ? null : Encoding.UTF8.GetString(buffer, 0, got);
+        }
+
+        int descriptor = LinuxNative.Open(path, LinuxNative.ReadOnlyNoWait);
+        if (descriptor < 0)
+        {
+            throw new IOException($"cannot open {path}");
+        }
+
+        try
+        {
+            // A pipe or a socket has no end to seek to.
+            nint length = LinuxNative.Seek(descriptor, 0, LinuxNative.SeekEnd);
+            if (length < 0 || length > MostBytes || LinuxNative.Seek(descriptor, 0, LinuxNative.SeekSet) != 0)
+            {
+                return null;
+            }
+
+            nint read = LinuxNative.ReadBytes(descriptor, buffer, (nuint)buffer.Length);
+            return read < 0 || read > MostBytes ? null : Encoding.UTF8.GetString(buffer, 0, (int)read);
+        }
+        finally
+        {
+            _ = LinuxNative.Close(descriptor);
+        }
+    }
+
     private static bool TryWrite(string path, SavedLevel level, bool shared, out string why)
     {
         why = "";
-        string temp = $"{path}.{Environment.ProcessId.ToString(CultureInfo.InvariantCulture)}.tmp";
+
+        // A name nobody can guess, created only if nothing is there: a link planted under it is not followed.
+        string temp = $"{path}.{Path.GetRandomFileName()}.tmp";
+        bool made = false;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(temp, JsonSerializer.Serialize(level, Json) + "\n");
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
             if (shared && !OperatingSystem.IsWindows())
             {
-                // Whatever the writer's umask.
-                File.SetUnixFileMode(temp, Shared);
+                options.UnixCreateMode = Shared;
+            }
+
+            using (var stream = new FileStream(temp, options))
+            {
+                made = true;
+                if (shared && !OperatingSystem.IsWindows())
+                {
+                    // Whatever the writer's umask took off at creation.
+                    File.SetUnixFileMode(stream.SafeFileHandle, Shared);
+                }
+
+                stream.Write(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(level, Json) + "\n"));
             }
 
             File.Move(temp, path, overwrite: true);
@@ -220,7 +306,10 @@ public sealed class SavedLevelStore(string machineDirectory, string? userDirecto
             why = e.Message;
             try
             {
-                File.Delete(temp);
+                if (made)
+                {
+                    File.Delete(temp);
+                }
             }
             catch (Exception)
             {
@@ -232,6 +321,15 @@ public sealed class SavedLevelStore(string machineDirectory, string? userDirecto
     }
 }
 
+/// <summary>What a saved level came to on a card.</summary>
+/// <param name="Level">The level read, or null when there is none or its file cannot be read.</param>
+/// <param name="Problem">Why a saved level cannot be used, or null. With neither, nothing is saved.</param>
+public sealed record SavedLevelResult(SavedLevel? Level, string? Problem)
+{
+    /// <summary>The digital part for a program that carries on regardless: the saved one, or where the level cannot be used, only as much of it as turns down.</summary>
+    public double OwnDb => Level is null ? 0 : Problem is null ? Level.OwnDb : Math.Min(Level.OwnDb, 0);
+}
+
 /// <summary>
 /// Putting a saved level back. A program that hosts an OFDM-FM station on a sound card calls <see cref="ApplySaved"/> before it opens the audio, and gives the station the result as its burst level.
 /// </summary>
@@ -241,8 +339,9 @@ public static class TransmitLevel
     private const double Same = 0.005;
 
     /// <summary>
-    /// For a host: puts the saved level for <paramref name="playbackDevice"/>'s card on the card, and gives the digital part, in dB, for <c>OfdmFmStationHostOptions.BurstLevelDb</c>. 0 with nothing saved or
-    /// nothing usable. All the mixer work is done and the mixer closed before this returns; call it before the audio is opened.
+    /// For a host: puts the saved level for <paramref name="playbackDevice"/>'s card on the card, and gives the digital part, in dB, for <c>OfdmFmStationHostOptions.BurstLevelDb</c>. 0 with nothing saved. A
+    /// saved level that cannot be used is said, and only as much of its digital part as turns down is given. All the mixer work is done and the mixer closed before this returns; call it before the audio is
+    /// opened.
     /// </summary>
     /// <param name="playbackDevice">The ALSA device the station transmits through.</param>
     /// <param name="say">Where the one line about what was done goes.</param>
@@ -252,16 +351,23 @@ public static class TransmitLevel
         AlsaMixer? mixer = null;
         try
         {
-            SavedLevel? saved = Apply(
-                SavedLevelStore.Default(), CardKey.For(playbackDevice, CardKey.Discover()),
-                () => AlsaMixer.TryOpen(AlsaMixer.CardFor(playbackDevice), out mixer, out _) ? mixer : null, say);
-            if (saved is null)
+            SavedLevelStore store = SavedLevelStore.Default();
+            string card = CardKey.For(playbackDevice, CardKey.Discover());
+            SavedLevelResult result = Apply(store, card, () => AlsaMixer.TryOpen(AlsaMixer.CardFor(playbackDevice), out mixer, out _) ? mixer : null);
+            if (result.Problem is not null)
             {
-                return 0;
+                say($"Saved level unusable: {result.Problem}; run pdn-ofdm tone.");
+            }
+            else if (result.Level is { } saved)
+            {
+                say(string.Create(CultureInfo.InvariantCulture, $"Transmit level {saved.TotalDb:0.0} dB, set by pdn-ofdm tone."));
+            }
+            else if (store.AnySaved())
+            {
+                say("Saved levels exist, none for this sound card.");
             }
 
-            say(string.Create(CultureInfo.InvariantCulture, $"Transmit level {saved.TotalDb:0.0} dB, set by pdn-ofdm tone."));
-            return saved.OwnDb;
+            return result.OwnDb;
         }
         finally
         {
@@ -269,43 +375,27 @@ public static class TransmitLevel
         }
     }
 
-    /// <summary>
-    /// Reads the saved level for a card and puts its card step on the card. Null, with the card as it was, when nothing is saved or what is saved cannot be used (which is said).
-    /// </summary>
+    /// <summary>Reads the saved level for a card and puts its card step on the card. Says nothing: the result does.</summary>
     /// <param name="store">Where levels are saved.</param>
     /// <param name="card">As <see cref="CardKey.For"/> names it.</param>
     /// <param name="openMixer">The card's playback mixer, or null when it has none; asked only for a level that needs it. The caller disposes it.</param>
-    /// <param name="say">Where the line about something unusable goes.</param>
-    public static SavedLevel? Apply(SavedLevelStore store, string card, Func<IAlsaMixer?> openMixer, Action<string> say)
+    public static SavedLevelResult Apply(SavedLevelStore store, string card, Func<IAlsaMixer?> openMixer)
     {
         ArgumentNullException.ThrowIfNull(store);
-        ArgumentNullException.ThrowIfNull(openMixer);
-        ArgumentNullException.ThrowIfNull(say);
         SavedLevel? saved = store.Read(card, out string? problem);
-        if (problem is not null)
-        {
-            say($"Saved level ignored: {problem}");
-        }
-
-        return saved is null || Restore(saved, openMixer, say) ? saved : null;
+        return saved is null ? new SavedLevelResult(null, problem) : new SavedLevelResult(saved, Restore(saved, openMixer));
     }
 
-    /// <summary>Puts a saved level's card step on the card. False, and said, when the card no longer has it.</summary>
+    /// <summary>Puts a saved level's card step on every channel of its control. Null when done, or why it could not be, with the card as it was.</summary>
     /// <param name="saved">The level.</param>
     /// <param name="openMixer">The card's playback mixer, or null when it has none; asked only for a level that needs it.</param>
-    /// <param name="say">Where the line goes.</param>
-    public static bool Restore(SavedLevel saved, Func<IAlsaMixer?> openMixer, Action<string> say)
+    public static string? Restore(SavedLevel saved, Func<IAlsaMixer?> openMixer)
     {
         ArgumentNullException.ThrowIfNull(saved);
         ArgumentNullException.ThrowIfNull(openMixer);
-        ArgumentNullException.ThrowIfNull(say);
-        if (saved is not { Control: { } control, CardDb: { } cardDb } || TryRestore(openMixer(), control, cardDb))
-        {
-            return true;
-        }
-
-        say("Saved level not used: this card's mixer no longer offers it.");
-        return false;
+        return saved is not { Control: { } control, CardDb: { } cardDb } || TryRestore(openMixer(), control, cardDb)
+            ? null
+            : "this card's mixer no longer offers it";
     }
 
     private static bool TryRestore(IAlsaMixer? mixer, string control, double decibels)
@@ -326,23 +416,16 @@ public static class TransmitLevel
 
             mixer.Refresh();
             int steps = mixer.StepsTo(found, MixerDirection.Playback, decibels);
-            if (steps != 0)
+
+            // Looked at before anything is written: a step that has gone leaves the card alone.
+            if (mixer.ReadStepDb(found, MixerDirection.Playback, steps) is not double there || Math.Abs(there - decibels) >= Same
+                || !mixer.TrySetStep(found, MixerDirection.Playback, steps))
             {
-                mixer.TryStepVolume(found, MixerDirection.Playback, steps);
+                return false;
             }
 
             mixer.Refresh();
-            if (mixer.TryReadVolume(found, MixerDirection.Playback, out _, out double? now) && now is double at && Math.Abs(at - decibels) < Same)
-            {
-                return true;
-            }
-
-            if (steps != 0)
-            {
-                mixer.TryStepVolume(found, MixerDirection.Playback, -steps);
-            }
-
-            return false;
+            return mixer.TryReadVolume(found, MixerDirection.Playback, out _, out double? now) && now is double at && Math.Abs(at - decibels) < Same;
         }
         catch (Exception)
         {

@@ -4,31 +4,50 @@ using Packet.SoundModem.Linux;
 namespace Packet.SoundModem.OfdmFmTool;
 
 /// <summary>The tool's saved level for one card, over the library's store.</summary>
-internal sealed class LevelMemory(SavedLevelStore store, string card, TimeProvider time)
+internal sealed class LevelMemory(SavedLevelStore store, string card)
 {
     public string Card => card;
 
     /// <summary>The saved level this run is using, or null.</summary>
     public SavedLevel? InForce { get; private set; }
 
-    /// <summary>Saves, stamped with the time.</summary>
-    public SavedWhere Write(SavedLevel level, out string why) => store.Write(level with { SavedAt = time.GetUtcNow() }, out why);
+    public SavedWhere Write(SavedLevel level, out string why) => store.Write(level, out why);
 
     /// <summary>
-    /// Puts the saved level on the card and gives the options to run with: <c>--level</c> becomes the saved part plus any given. With nothing saved, or a level the card can no longer take, the
-    /// options are unchanged and the card is left as it is. Every mixer call is made here, before the audio is opened.
+    /// Puts the saved level on the card and gives the options to run with: <c>--level</c> becomes the saved part plus any given. Every mixer call is made here, before the audio is opened. Null when
+    /// there is a saved level that cannot be used and this command is not the one that sets it: it must not transmit at some other level.
     /// </summary>
     /// <param name="openMixer">Opens the card's mixer, or null when it has none; asked only for a level that needs it.</param>
-    public ToolOptions Apply(ToolOptions options, Func<IAlsaMixer?> openMixer, Action<string> say)
+    /// <param name="soundCard">Whether the audio goes to a sound card, where a level could have been saved.</param>
+    public ToolOptions? Apply(ToolOptions options, Func<IAlsaMixer?> openMixer, bool soundCard, Action<string> say)
     {
-        if (TransmitLevel.Apply(store, card, openMixer, say) is not { } saved)
+        SavedLevelResult result = TransmitLevel.Apply(store, card, openMixer);
+        if (result.Problem is { } problem)
         {
+            if (options.Verb != Verb.Tone)
+            {
+                say($"Saved level unusable ({problem}); run pdn-ofdm tone.");
+                return null;
+            }
+
+            say($"Saved level unusable ({problem}); it will be replaced.");
+            return options;
+        }
+
+        if (result.Level is not { } saved)
+        {
+            if (soundCard && store.AnySaved())
+            {
+                say("Saved levels exist, none for this sound card.");
+            }
+
             return options;
         }
 
         InForce = saved;
-        double own = LevelSplit.Kept(saved.OwnDb + options.TransmitLevelDb);
-        say($"Transmit level {ToneLevel.Figure((saved.CardDb ?? 0) + own)} dB, set by pdn-ofdm tone.");
-        return options with { TransmitLevelDb = own };
+        double given = options.TransmitLevelDb;
+        string scaled = given == 0 ? "." : $"; --level {ToneLevel.Figure(given)}.";
+        say($"Transmit level {ToneLevel.Figure((saved.CardDb ?? 0) + saved.OwnDb)} dB, set by pdn-ofdm tone{scaled}");
+        return options with { TransmitLevelDb = LevelSplit.Kept(saved.OwnDb + given) };
     }
 }

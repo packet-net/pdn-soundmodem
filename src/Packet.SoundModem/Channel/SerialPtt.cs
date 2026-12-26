@@ -50,15 +50,5 @@ public sealed class SerialPtt : IPttControl, IDisposable
     }
 
     /// <inheritdoc />
-    public void Dispose()
-    {
-        try
-        {
-            Unkey();
-        }
-        finally
-        {
-            _port.Dispose();
-        }
-    }
+    public void Dispose() => PttClose.Quietly(Unkey, _port.Dispose);
 }

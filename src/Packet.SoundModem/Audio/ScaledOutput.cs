@@ -4,7 +4,7 @@ namespace Packet.SoundModem.Audio;
 
 /// <summary>An output with a gain that may change while a transmission is being written.</summary>
 /// <param name="inner">The output written to.</param>
-public sealed class ScaledOutput(IAudioOutput inner) : IAudioOutput
+public sealed class ScaledOutput(IAudioOutput inner) : IAudioOutput, IDisposable
 {
     private volatile float _gain = 1;
     private float[] _scaled = [];
@@ -44,4 +44,7 @@ public sealed class ScaledOutput(IAudioOutput inner) : IAudioOutput
 
     /// <inheritdoc />
     public void Drain() => inner.Drain();
+
+    /// <summary>Disposes the output written to, where it can be.</summary>
+    public void Dispose() => (inner as IDisposable)?.Dispose();
 }

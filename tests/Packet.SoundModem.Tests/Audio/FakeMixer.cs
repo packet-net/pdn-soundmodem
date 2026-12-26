@@ -331,6 +331,35 @@ internal sealed class FakeMixer : IAlsaMixer
             : 0;
 
     /// <inheritdoc />
+    public double? ReadStepDb(string control, MixerDirection direction, int steps)
+    {
+        if (Find(control) is not FakeControl found || Level(found, direction) is not { HasDb: true } level)
+        {
+            return null;
+        }
+
+        long raw = Math.Clamp(level.Raw + steps, level.Min, level.Max);
+        return raw < level.LowestLevel ? null : level.DecibelsAt(raw);
+    }
+
+    /// <inheritdoc />
+    public bool TrySetStep(string control, MixerDirection direction, int steps)
+    {
+        if (Find(control) is not FakeControl found || Level(found, direction) is not FakeLevel level || found.RefusesWrites)
+        {
+            return false;
+        }
+
+        if (!found.IgnoresWrites)
+        {
+            level.Raw = Math.Clamp(level.Raw + steps, level.Min, level.Max);
+            level.Right = level.Right is null ? null : level.Raw;
+        }
+
+        return true;
+    }
+
+    /// <inheritdoc />
     public bool TryReadVolume(string control, MixerDirection direction, out int percent, out double? decibels)
     {
         percent = 0;

@@ -31,7 +31,7 @@ internal static class Runner
 {
     private const int Rate = 48000;
 
-    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null, Action<Transmitter>? afterIdentification = null, IAlsaMixer? testMixer = null, IToneTerminal? terminal = null, Func<IReadOnlyList<RadioInterface>>? cards = null, string? levelDirectory = null)
+    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null, Action<Transmitter>? afterIdentification = null, IAlsaMixer? testMixer = null, IToneTerminal? terminal = null, Func<IReadOnlyList<RadioInterface>>? cards = null, string? levelDirectory = null, TimeSpan? settle = null)
     {
         FileStream? logFile = null;
         StreamWriter? fileWriter = null;
@@ -54,7 +54,7 @@ internal static class Runner
         log.Write(Versions.Line());
         try
         {
-            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener, afterIdentification, testMixer, terminal, cards ?? CardKey.Discover, levelDirectory ?? SavedLevelStore.DefaultMachineDirectory);
+            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener, afterIdentification, testMixer, terminal, cards ?? CardKey.Discover, levelDirectory ?? SavedLevelStore.DefaultMachineDirectory, settle ?? ToneLevel.Settle);
         }
         finally
         {
@@ -109,7 +109,7 @@ internal static class Runner
         return owned;
     }
 
-    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener, Action<Transmitter>? afterIdentification, IAlsaMixer? testMixer, IToneTerminal? terminal, Func<IReadOnlyList<RadioInterface>> cards, string levelDirectory)
+    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener, Action<Transmitter>? afterIdentification, IAlsaMixer? testMixer, IToneTerminal? terminal, Func<IReadOnlyList<RadioInterface>> cards, string levelDirectory, TimeSpan settle)
     {
         bool canTransmit = options.Ptt is not null;
         PttConfig? pttConfig = null;
@@ -150,13 +150,22 @@ internal static class Runner
 
         // The level tone was left on for this card, put on it now: every mixer call before the audio is opened.
         LevelMemory? memory = null;
+        double levelGiven = options.TransmitLevelDb;
         if (canTransmit && device.ReceiveOnlyReason is null)
         {
             string card = CardKey.For(options.Device, cards());
-            memory = new LevelMemory(new SavedLevelStore(levelDirectory, SavedLevelStore.DefaultUserDirectory(environment)), card, time);
+            memory = new LevelMemory(new SavedLevelStore(levelDirectory, SavedLevelStore.DefaultUserDirectory(environment)), card);
             AlsaMixer? own = null;
-            options = memory.Apply(options, () => testMixer ?? (AlsaMixer.TryOpen(AlsaMixer.CardFor(options.Device), out own, out _) ? own : null), log.Write);
+            ToolOptions? applied = memory.Apply(
+                options, () => testMixer ?? (AlsaMixer.TryOpen(AlsaMixer.CardFor(options.Device), out own, out _) ? own : null),
+                !options.Device.StartsWith("pipe:", StringComparison.Ordinal), log.Write);
             own?.Dispose();
+            if (applied is null)
+            {
+                return 2;
+            }
+
+            options = applied;
         }
 
         // The command's stop: asked for, or a fault. The device, the receiver and the transmitter run on their own until the command has returned.
@@ -206,6 +215,8 @@ internal static class Runner
                 Alsa = null,
                 Ptt = pttConfig,
                 Rig = null,
+                // The tool has no station page, so nothing in the working directory is its own.
+                IgnoreMixerState = true,
             });
         }
         finally
@@ -248,7 +259,7 @@ internal static class Runner
             log.Write(stalled);
             faulted = true;
             ShutdownDeadline.CancelRun(cancellation);
-        }, log.Write, options.Verb == Verb.Tone ? Transmitter.LimitForTone(options.ToneSeconds) : null);
+        }, log.Write);
         stopping.Arm(() => transmitter.Release(), log.Write, releaseBeforeSay: options.Verb is not (Verb.Answer or Verb.Call), () => transmitter.ReleaseConfirmed);
         EventHandler exitRelease = (_, _) => transmitter.Release();
         UnhandledExceptionEventHandler crashRelease = (_, _) => transmitter.Release();
@@ -291,7 +302,8 @@ internal static class Runner
             IAudioOutput playback = opened.Playback;
             if (options.Verb == Verb.Tone && terminal is not null && canTransmit && memory is not null)
             {
-                var level = new ToneLevel(PlaybackControl.TryOpen(testMixer ?? opened.PlaybackMixer ?? opened.Mixer), playback, options.TransmitLevelDb);
+                var level = new ToneLevel(
+                    PlaybackControl.TryOpen(testMixer ?? opened.PlaybackMixer ?? opened.Mixer), playback, memory.InForce?.OwnDb ?? 0, levelGiven, time, settle);
                 playback = level.Output;
                 adjuster = new ToneAdjuster(terminal, level, memory, time);
             }

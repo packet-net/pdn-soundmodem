@@ -104,6 +104,9 @@ row in the matrix. A fix isn't finished until the ledger records it.
   receive thread once audio is flowing, because it has to hear the card. It asks the mixer
   nothing when `Program.cs` builds it (`StartUpOrderTests` pins that), and a start on a real
   CM108 with it has not been run yet.
+  **Second exception:** the arrow keys of `pdn-ofdm tone` read and set the playback control with
+  the PCM open, while the tone plays. `tone` receives nothing, so there is no capture stream to
+  overrun.
 - CI: every job that builds, tests or packages MUST target `[self-hosted, Linux, X64]` - no
   GitHub-hosted runners (no minutes budget). Same rule as packet.net. **One carve-out, added
   2026-09-17**: a job that only moves files about may use `ubuntu-latest`, and `pages.yml`

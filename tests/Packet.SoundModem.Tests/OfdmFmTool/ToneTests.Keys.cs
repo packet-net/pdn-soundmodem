@@ -149,21 +149,21 @@ public partial class ToneTests
     }
 
     [Fact]
-    public void The_figure_stops_at_what_the_card_and_level_can_reach_between_them()
+    public async Task The_figure_stops_at_what_the_card_and_level_can_reach_between_them()
     {
         FakeMixer card = FakeMixer.Cm108();
-        var level = new ToneLevel(PlaybackControl.TryOpen(card), new NullOutput(), 0);
+        var level = Level(PlaybackControl.TryOpen(card), 0);
 
         for (int i = 0; i < 50; i++)
         {
-            level.Step(1, fine: false);
+            await level.StepAsync(1, false);
         }
 
         level.Current().Should().Be("Level 0.4 dB", "the top step, and the little that --level may raise");
         card.PlaybackDb("Speaker").Should().Be(0);
         for (int i = 0; i < 100; i++)
         {
-            level.Step(-1, fine: false);
+            await level.StepAsync(-1, false);
         }
 
         level.Current().Should().Be("Level -66.0 dB");
@@ -171,16 +171,16 @@ public partial class ToneTests
     }
 
     [Fact]
-    public void Nothing_moves_until_a_key_and_then_the_split_is_the_tools()
+    public async Task Nothing_moves_until_a_key_and_then_the_split_is_the_tools()
     {
         FakeMixer card = FakeMixer.Cm108();
-        var level = new ToneLevel(PlaybackControl.TryOpen(card), new NullOutput(), -3.3);
+        var level = Level(PlaybackControl.TryOpen(card), -3.3);
 
         level.Current().Should().Be("Level -23.3 dB");
         card.Find("Speaker")!.Playback!.Raw.Should().Be(17);
         level.Output.Gain.Should().Be(1);
 
-        level.Step(1, fine: true);
+        await level.StepAsync(1, true);
 
         level.Current().Should().Be("Level -23.2 dB");
         card.PlaybackDb("Speaker").Should().Be(-23);
@@ -188,16 +188,16 @@ public partial class ToneTests
     }
 
     [Fact]
-    public void A_card_with_uneven_steps_still_shows_one_true_figure()
+    public async Task A_card_with_uneven_steps_still_shows_one_true_figure()
     {
         var card = new FakeMixer("hw:1", new FakeControl
         {
             Name = "PCM",
             Playback = new FakeLevel { Max = 3, Raw = 1, MinDb = -20, MaxDb = 0, Table = [-20, -13.5, -6, 0] },
         });
-        var level = new ToneLevel(PlaybackControl.TryOpen(card), new NullOutput(), 0);
+        var level = Level(PlaybackControl.TryOpen(card), 0);
 
-        level.Step(1, fine: false);
+        await level.StepAsync(1, false);
 
         level.Current().Should().Be("Level -12.5 dB");
         card.PlaybackDb("PCM").Should().Be(-6);
@@ -223,17 +223,17 @@ public partial class ToneTests
     }
 
     [Fact]
-    public void The_tools_own_level_keeps_to_the_range_of_level()
+    public async Task The_tools_own_level_keeps_to_the_range_of_level()
     {
-        var level = new ToneLevel(null, new NullOutput(), 0);
+        var level = Level(null, 0);
 
         level.Pressed.Should().BeFalse();
-        level.Step(1, fine: false);
+        await level.StepAsync(1, false);
         level.Current().Should().Be("Level 0.4 dB");
         level.Output.Gain.Should().BeApproximately((float)Math.Pow(10, 0.4 / 20), 1e-6f);
         for (int i = 0; i < 100; i++)
         {
-            level.Step(-1, fine: false);
+            await level.StepAsync(-1, false);
         }
 
         level.Current().Should().Be("Level -30.0 dB");
@@ -245,12 +245,12 @@ public partial class ToneTests
     {
         var keys = new FakeTerminal();
         var clock = new FakeTimeProvider();
-        var level = new ToneLevel(null, new NullOutput(), 0);
+        var level = Level(null, 0);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         keys.Press(ToneKey.Down);
 
-        Task run = new ToneAdjuster(keys, level, new LevelMemory(new SavedLevelStore(Path.Combine(Path.GetTempPath(), "pdn-ofdm-none"), null), "card", clock), clock).RunAsync(started.Task, sent.Task, 3, _ => { }, CancellationToken.None);
+        Task run = new ToneAdjuster(keys, level, new LevelMemory(new SavedLevelStore(Path.Combine(Path.GetTempPath(), "pdn-ofdm-none"), null), "card"), clock).RunAsync(started.Task, sent.Task, 3, _ => { }, CancellationToken.None);
         keys.Shown.Should().BeEmpty("nothing is shown before the tone");
         started.SetResult();
         await keys.ShownAsync("Level 0.0 dB, 3 s left");
@@ -352,7 +352,7 @@ public partial class ToneTests
     public void A_control_switched_off_reads_muted()
     {
         var card = new FakeMixer("hw:1", new FakeControl { Name = "Speaker", PlaybackOn = false, Playback = new FakeLevel { Max = 10, Raw = 5, MinDb = -10, MaxDb = 0 } });
-        var level = new ToneLevel(PlaybackControl.TryOpen(card), new NullOutput(), 0);
+        var level = Level(PlaybackControl.TryOpen(card), 0);
 
         level.Current().Should().Be("Level -5.0 dB muted");
     }
@@ -426,6 +426,10 @@ public partial class ToneTests
 
         public bool TrySetDb(string control, MixerDirection direction, double decibels) => card.TrySetDb(control, direction, decibels);
 
+        public double? ReadStepDb(string control, MixerDirection direction, int steps) => card.ReadStepDb(control, direction, steps);
+
+        public bool TrySetStep(string control, MixerDirection direction, int steps) => card.TrySetStep(control, direction, steps);
+
         public MixerDbRange? ReadDbRange(string control, MixerDirection direction) => card.ReadDbRange(control, direction);
 
         public bool TrySetVolume(string control, MixerDirection direction, int percent) => card.TrySetVolume(control, direction, percent);
@@ -459,7 +463,57 @@ public partial class ToneTests
         }
     }
 
-    private sealed class NullOutput : IAudioOutput
+    private static ToneLevel Level(PlaybackControl? card, double own, double given = 0) =>
+        new(card, new NullOutput(), own, given, new FakeTimeProvider(), TimeSpan.Zero);
+
+    [Fact]
+    public async Task Going_up_across_a_card_step_the_tool_turns_down_first_and_the_card_waits_for_the_queued_audio()
+    {
+        FakeMixer card = FakeMixer.Cm108();
+        var clock = new FakeTimeProvider();
+        var level = new ToneLevel(PlaybackControl.TryOpen(card), new NullOutput(), 0, 0, clock, ToneLevel.Settle);
+
+        Task up = level.StepAsync(1, fine: true);
+
+        level.Output.Gain.Should().BeApproximately((float)Math.Pow(10, -0.9 / 20), 1e-5f);
+        card.PlaybackDb("Speaker").Should().Be(-20, "the card waits");
+        up.IsCompleted.Should().BeFalse();
+        clock.Advance(ToneLevel.Settle);
+        await up.WaitAsync(Rig.Patience);
+        card.PlaybackDb("Speaker").Should().Be(-19);
+
+        // Going down, the card moves at once and only then does the tool turn up.
+        Task down = level.StepAsync(-1, fine: true);
+        down.IsCompleted.Should().BeTrue();
+        card.PlaybackDb("Speaker").Should().Be(-20);
+        level.Output.Gain.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task A_wait_cut_short_still_moves_the_card()
+    {
+        FakeMixer card = FakeMixer.Cm108();
+        var level = new ToneLevel(PlaybackControl.TryOpen(card), new NullOutput(), 0, 0, new FakeTimeProvider(), ToneLevel.Settle);
+        using var cancel = new CancellationTokenSource();
+
+        Task up = level.StepAsync(1, fine: true, cancel.Token);
+        await cancel.CancelAsync();
+        await up.WaitAsync(Rig.Patience);
+
+        card.PlaybackDb("Speaker").Should().Be(-19);
+    }
+
+    [Fact]
+    public void The_scaled_output_disposes_what_it_wraps()
+    {
+        var inner = new NullOutput();
+
+        new ScaledOutput(inner).Dispose();
+
+        inner.Disposed.Should().BeTrue();
+    }
+
+    private sealed class NullOutput : IAudioOutput, IDisposable
     {
         public int SampleRate => Rate;
 
@@ -470,6 +524,10 @@ public partial class ToneTests
         public void Drain()
         {
         }
+
+        public bool Disposed { get; private set; }
+
+        public void Dispose() => Disposed = true;
     }
 
     /// <summary>Keys pressed by the test, and what the status line says.</summary>

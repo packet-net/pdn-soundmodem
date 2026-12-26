@@ -25,7 +25,7 @@ namespace Packet.SoundModem.Channel;
 /// </remarks>
 public sealed class Cm108Ptt : IPttControl, IDisposable
 {
-    private readonly FileStream _device;
+    private readonly Stream _device;
     private readonly byte _mask;
 
     /// <summary>Opens the hidraw device (e.g. /dev/hidraw0) and de-asserts PTT.</summary>
@@ -37,8 +37,16 @@ public sealed class Cm108Ptt : IPttControl, IDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(gpio, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(gpio, 8);
         _mask = (byte)(1 << (gpio - 1));
-        _device = new FileStream(hidrawPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+        // Unbuffered: a report that could not be written is not kept to be tried again at the close.
+        _device = new FileStream(hidrawPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite, bufferSize: 0);
         Unkey();
+    }
+
+    /// <summary>A test's device.</summary>
+    internal Cm108Ptt(Stream device, int gpio = 3)
+    {
+        _mask = (byte)(1 << (gpio - 1));
+        _device = device;
     }
 
     /// <inheritdoc />
@@ -55,18 +63,5 @@ public sealed class Cm108Ptt : IPttControl, IDisposable
     }
 
     /// <inheritdoc />
-    public void Dispose()
-    {
-        try
-        {
-            Unkey();
-        }
-        catch (IOException)
-        {
-        }
-        finally
-        {
-            _device.Dispose();
-        }
-    }
+    public void Dispose() => PttClose.Quietly(Unkey, _device.Dispose);
 }

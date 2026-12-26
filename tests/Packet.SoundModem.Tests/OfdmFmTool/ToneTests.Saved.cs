@@ -60,7 +60,7 @@ public partial class ToneTests
         (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
 
         card.PlaybackDb("Speaker").Should().Be(-19);
-        rig.Lines.Should().ContainSingle(line => line.EndsWith("Transmit level -25.1 dB, set by pdn-ofdm tone.", StringComparison.Ordinal));
+        rig.Lines.Should().ContainSingle(line => line.EndsWith("Transmit level -19.1 dB, set by pdn-ofdm tone; --level -6.0.", StringComparison.Ordinal));
         ((double)rig.Output.Keyups[^1].Max(MathF.Abs)).Should().BeApproximately(0.8 * Math.Pow(10, -6.1 / 20), 0.0005);
     }
 
@@ -77,37 +77,195 @@ public partial class ToneTests
     }
 
     [Theory]
-    [InlineData("PCM", -19.0)]
-    [InlineData("Speaker", -19.5)]
-    [InlineData("Speaker", 6.0)]
-    public async Task A_control_or_step_that_is_not_there_is_said_once_and_the_card_is_left_alone(string control, double cardDb)
+    [InlineData("PCM", -19.0, "this card's mixer no longer offers it")]
+    [InlineData("Speaker", -19.5, "this card's mixer no longer offers it")]
+    [InlineData("Speaker", 6.0, "this card's mixer no longer offers it")]
+    public async Task A_level_that_cannot_be_applied_stops_a_transmitting_command(string control, double cardDb, string why)
     {
         await using var saved = new SavedState(new SavedLevel(Device, control, cardDb, cardDb, 0));
-        FakeMixer card = FakeMixer.Cm108();
-        await using var rig = new Rig("--channel 12.5 --seconds 1", mixer: card, state: saved.State);
-
-        (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
-
-        card.Find("Speaker")!.Playback!.Raw.Should().Be(17);
-        rig.Lines.Should().ContainSingle(line => line.EndsWith("Saved level not used: this card's mixer no longer offers it.", StringComparison.Ordinal));
-        rig.Lines.Should().Contain(line => line.Contains("Transmit level 0.0 dB", StringComparison.Ordinal), "the run carries on as it would have");
+        await Refused(saved, why);
     }
 
     [Theory]
-    [InlineData("not json")]
-    [InlineData("null")]
-    [InlineData("{\"Card\":\"another\",\"Control\":null,\"TotalDb\":0,\"CardDb\":null,\"OwnDb\":0}")]
-    [InlineData("{\"Card\":\"d\",\"Control\":null,\"TotalDb\":0,\"CardDb\":null,\"OwnDb\":9}")]
-    public async Task A_file_that_cannot_be_used_is_one_line_and_the_run_carries_on(string content)
+    [InlineData("not json", "cannot read ")]
+    [InlineData("null", " is not a level saved for this card")]
+    [InlineData("{\"Card\":\"another\",\"Control\":null,\"TotalDb\":0,\"CardDb\":null,\"OwnDb\":0}", " is not a level saved for this card")]
+    [InlineData("{\"Card\":\"d\",\"Control\":null,\"TotalDb\":0,\"CardDb\":null,\"OwnDb\":9}", " is not a level saved for this card")]
+    public async Task A_file_that_cannot_be_used_stops_a_transmitting_command(string content, string why)
     {
         await using var saved = new SavedState(content);
+        await Refused(saved, why);
+    }
+
+    private static async Task Refused(SavedState saved, string why)
+    {
         FakeMixer card = FakeMixer.Cm108();
-        await using var rig = new Rig("--channel 12.5 --seconds 1", mixer: card, state: saved.State);
+        var send = new ToolOptions { Verb = Verb.Send, Device = Device, Ptt = "serial:/dev/fake", Call = "G4ABC-1", To = "M0XYZ-1", Text = "hello" };
+        await using var rig = new Rig(send, mixer: card, state: saved.State);
+
+        (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(2);
+
+        rig.Events.Should().BeEmpty("nothing is keyed at some other level");
+        card.Find("Speaker")!.Playback!.Raw.Should().Be(17);
+        rig.Lines.Should().ContainSingle(line => line.Contains("Saved level unusable (", StringComparison.Ordinal) && line.Contains(why, StringComparison.Ordinal)
+            && line.EndsWith("); run pdn-ofdm tone.", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Tone_carries_on_past_a_level_it_cannot_use_and_replaces_it()
+    {
+        await using var saved = new SavedState("not json");
+        var keys = new FakeTerminal();
+        await using var rig = new Rig("--channel 12.5 --seconds 2", blockKeyup: 2, terminal: keys, mixer: FakeMixer.Cm108(), state: saved.State);
+        await rig.Output.Blocked.Task.WaitAsync(Rig.Patience);
+        await keys.ShownAsync("Level -20.0 dB, 2 s left");
+        keys.Press(ToneKey.Up);
+        await keys.ShownAsync("Level -19.0 dB, 2 s left");
+        rig.Output.LetGo();
 
         (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
 
-        card.Find("Speaker")!.Playback!.Raw.Should().Be(17);
-        rig.Lines.Should().ContainSingle(line => line.Contains("Saved level ignored: ", StringComparison.Ordinal));
+        rig.Lines.Should().ContainSingle(line => line.EndsWith("); it will be replaced.", StringComparison.Ordinal));
+        saved.Read().Should().Be(new SavedLevel(Device, "Speaker", -19, -19, 0));
+    }
+
+    [Fact]
+    public async Task Level_on_a_tone_run_is_sent_but_not_saved()
+    {
+        await using var saved = new SavedState(new SavedLevel(Device, "Speaker", -19.1, -19, -0.1));
+        var keys = new FakeTerminal();
+        await using var rig = new Rig("--channel 12.5 --seconds 2 --level -3", blockKeyup: 2, terminal: keys, mixer: FakeMixer.Cm108(), state: saved.State);
+        await rig.Output.Blocked.Task.WaitAsync(Rig.Patience);
+        await keys.ShownAsync("Level -19.1 dB, 2 s left");
+        keys.Press(ToneKey.Left);
+        await keys.ShownAsync("Level -19.2 dB, 2 s left");
+        rig.Output.LetGo();
+
+        (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
+
+        rig.Lines.Should().ContainSingle(line => line.EndsWith("Transmit level -19.1 dB, set by pdn-ofdm tone; --level -3.0.", StringComparison.Ordinal));
+        saved.Read().Should().Be(new SavedLevel(Device, "Speaker", -19.2, -19, -0.2));
+        ((double)rig.Output.Keyups[1][^Rate..].Max(MathF.Abs)).Should().BeApproximately(0.8 * Math.Pow(10, -3.2 / 20), 0.0005);
+    }
+
+    [Fact]
+    public async Task The_tool_reads_no_mixer_state_file()
+    {
+        await using var rig = new Rig("--channel 12.5 --seconds 1");
+
+        (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
+
+        rig.Context!.IgnoreMixerState.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task The_long_key_up_limit_is_the_tones_alone()
+    {
+        await using var rig = new Rig("--channel 12.5", blockKeyup: 1);
+        await rig.Output.Blocked.Task.WaitAsync(Rig.Patience);
+
+        rig.Clock.Advance(Transmitter.KeyUpLimit);
+
+        rig.Events[^1].Should().Be("unkey", "the Morse has the ordinary limit");
+        rig.Output.LetGo();
+        (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(1);
+        rig.Lines.Should().ContainSingle(line => line.EndsWith("transmit: keyed for 30 s and the audio output is not taking samples; PTT released", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Levels_saved_for_other_cards_only_are_said()
+    {
+        await using var saved = new SavedState(new SavedLevel(Device, null, -4, null, -4));
+        var store = new SavedLevelStore(Path.Combine(saved.State, "none"), Path.Combine(saved.State, "pdn-ofdm"));
+        var memory = new LevelMemory(store, "usb:0d8c:0012@1-9");
+        var said = new List<string>();
+        var options = new ToolOptions { Verb = Verb.Send, Device = "plughw:1,0", Call = "G4ABC-1" };
+
+        memory.Apply(options, () => null, soundCard: true, said.Add).Should().BeSameAs(options);
+
+        said.Should().Equal("Saved levels exist, none for this sound card.");
+    }
+
+    [Fact]
+    public void Restoring_sets_every_channel_to_the_saved_step()
+    {
+        var card = new FakeMixer("hw:1", new FakeControl { Name = "Speaker", Playback = new FakeLevel { Max = 10, Raw = 8, Right = 2, MinDb = -10, MaxDb = 0 } });
+
+        TransmitLevel.Restore(new SavedLevel("card", "Speaker", -5, -5, 0), () => card).Should().BeNull();
+
+        card.Find("Speaker")!.Playback!.Raw.Should().Be(5);
+        card.Find("Speaker")!.Playback!.Right.Should().Be(5);
+    }
+
+    [Fact]
+    public void Where_a_level_cannot_be_used_only_the_part_that_turns_down_is_kept()
+    {
+        new SavedLevelResult(new SavedLevel("c", "Speaker", -1, -1.4, 0.4), "gone").OwnDb.Should().Be(0);
+        new SavedLevelResult(new SavedLevel("c", "Speaker", -2, -1, -1), "gone").OwnDb.Should().Be(-1);
+        new SavedLevelResult(new SavedLevel("c", "Speaker", -1, -1.4, 0.4), null).OwnDb.Should().Be(0.4);
+        new SavedLevelResult(null, "gone").OwnDb.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("fifo")]
+    [InlineData("large")]
+    [InlineData("directory")]
+    [InlineData("link")]
+    public void What_is_not_a_small_regular_file_is_refused_without_waiting_on_it(string what)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var places = new Places(machine: true);
+        var level = new SavedLevel("card", null, -4, null, -4);
+        new SavedLevelStore(places.Missing, places.User).Write(level, out _);
+        string file = Path.Combine(places.Machine, SavedLevelStore.FileName("card"));
+        switch (what)
+        {
+            case "fifo":
+                using (var made = System.Diagnostics.Process.Start("mkfifo", file))
+                {
+                    made.WaitForExit();
+                }
+
+                break;
+            case "large":
+                File.WriteAllText(file, new string(' ', 5000));
+                break;
+            case "directory":
+                Directory.CreateDirectory(file);
+                break;
+            default:
+                File.CreateSymbolicLink(file, Path.Combine(places.User, SavedLevelStore.FileName("card")));
+                break;
+        }
+
+        places.Store.Read("card", out string? problem).Should().BeNull("an older level of the user's own does not stand in");
+        problem.Should().NotBeNull();
+    }
+
+    [Fact]
+    public void Writing_replaces_a_planted_link_and_leaves_what_it_points_at()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var places = new Places(machine: true);
+        string elsewhere = Path.Combine(places.Missing + "-target");
+        Directory.CreateDirectory(places.User);
+        elsewhere = Path.Combine(places.User, "keep");
+        File.WriteAllText(elsewhere, "kept");
+        string file = Path.Combine(places.Machine, SavedLevelStore.FileName("card"));
+        File.CreateSymbolicLink(file, elsewhere);
+
+        places.Store.Write(new SavedLevel("card", null, -4, null, -4), out _).Should().Be(SavedWhere.Machine);
+
+        File.ReadAllText(elsewhere).Should().Be("kept");
+        new FileInfo(file).LinkTarget.Should().BeNull();
     }
 
     [Fact]
@@ -126,7 +284,7 @@ public partial class ToneTests
     public void The_machines_directory_is_written_and_read_first_and_is_open_to_the_group()
     {
         using var places = new Places(machine: true);
-        var level = new SavedLevel("Device usb:0d8c:0012@1-1.2", "Speaker", -12.6, -12, -0.6, DateTimeOffset.UnixEpoch);
+        var level = new SavedLevel("Device usb:0d8c:0012@1-1.2", "Speaker", -12.6, -12, -0.6);
         new SavedLevelStore(places.Missing, places.User).Write(level with { TotalDb = -1 }, out _).Should().Be(SavedWhere.User);
 
         places.Store.Write(level, out _).Should().Be(SavedWhere.Machine);
@@ -208,17 +366,18 @@ public partial class ToneTests
     }
 
     [Theory]
-    [InlineData("plughw:CARD=Device,DEV=0", "Device usb:0d8c:0012@1-1.2")]
-    [InlineData("hw:2", "Device_1 usb:0d8c:0012:ABC123")]
-    [InlineData("plughw:2,0", "Device_1 usb:0d8c:0012:ABC123")]
+    [InlineData("plughw:CARD=Device,DEV=0", "usb:0d8c:0012@1-1.2")]
+    [InlineData("hw:2", "usb:0d8c:0012:ABC123")]
+    [InlineData("plughw:2,0", "usb:0d8c:0012:ABC123")]
+    [InlineData("hw:CARD=PCH", "card:PCH")]
     [InlineData("plughw:CARD=Gone,DEV=0", "plughw:CARD=Gone,DEV=0")]
     [InlineData("default", "default")]
-    public void The_card_key_is_its_id_and_its_hardware_or_else_the_device(string device, string key)
+    public void The_card_key_is_the_hardware_and_not_the_alsa_id(string device, string key)
     {
         static RadioInterface Card(int number, string id, string hardware) =>
             new(id, RadioInterfaceKind.Cm108, new AlsaCard(number, id, 0, 0), null, null, hardware, null, null, null);
 
-        CardKey.For(device, [Card(1, "Device", "usb:0d8c:0012@1-1.2"), Card(2, "Device_1", "usb:0d8c:0012:ABC123")]).Should().Be(key);
+        CardKey.For(device, [Card(1, "Device", "usb:0d8c:0012@1-1.2"), Card(2, "Device_1", "usb:0d8c:0012:ABC123"), Card(0, "PCH", "card:PCH")]).Should().Be(key);
     }
 
     /// <summary>A machine's directory and a user's, in a place of their own.</summary>

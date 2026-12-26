@@ -180,7 +180,7 @@ internal sealed class AlsaStationDevice(DeviceKind kind, string spec) : StationD
             mixerRuntime = MixerRuntime.Start(
                 captureSide, playbackSide, alsaConfig?.Mixer, configPath ?? ".",
                 MixerStateFile.StampFor(captureDevice, playbackDevice), Console.WriteLine,
-                out string applyWhy);
+                out string applyWhy, useStateFile: !context.IgnoreMixerState);
             if (mixerRuntime is null)
             {
                 string unread = !mixerSplit || playbackMixer is null ? mixerCard
@@ -209,13 +209,15 @@ internal sealed class AlsaStationDevice(DeviceKind kind, string spec) : StationD
         }
 
         // The level pdn-ofdm tone saved, on an OFDM-FM station: more mixer work, so above the PCMs with the rest.
-        double? toneTrimDb = null;
+        SavedToneLevel? toneLevel = null;
         if (context.ToneLevels is { } toneLevels)
         {
-            IAlsaMixer? playbackCard = mixerSplit ? playbackMixer : mixer;
-            toneTrimDb = SavedToneLevel.Apply(
-                toneLevels, CardKey.For(playbackDevice, CardKey.Discover()), () => playbackCard,
-                alsaConfig?.Mixer?.PlaybackDb, mixerRuntime?.State, Console.WriteLine);
+            IReadOnlyList<RadioInterface> cards = CardKey.Discover();
+            string key = CardKey.For(playbackDevice, cards);
+            toneLevel = SavedToneLevel.Apply(
+                toneLevels, key, mixerSplit ? playbackMixer : mixer, alsaConfig?.Mixer,
+                alsaConfig?.Mixer?.Card is { } named && AlsaMixer.CardFor(named) != AlsaMixer.CardFor(playbackDevice) && CardKey.For(named, cards) != key,
+                Console.WriteLine);
         }
 
         // Which key chose the device being opened, so a failure names the one to fix: on a split
@@ -285,14 +287,17 @@ internal sealed class AlsaStationDevice(DeviceKind kind, string spec) : StationD
             Console.Error.WriteLine($"audio: {playbackRefusal}");
         }
 
-        // The digital part of a saved level goes on everything written. A level set on the page from now on replaces the whole of it.
-        if (toneTrimDb is double trim && trim != 0)
+        // The digital part of a saved level goes on everything written, and stays; a level set on the page moves the card's part, which is then saved.
+        if (toneLevel is not null)
         {
-            var trimmed = new ScaledOutput(playback) { Gain = (float)Math.Pow(10, trim / 20) };
-            playback = trimmed;
+            if (toneLevel.OwnDb != 0)
+            {
+                playback = new ScaledOutput(playback) { Gain = (float)Math.Pow(10, toneLevel.OwnDb / 20) };
+            }
+
             if (mixerRuntime is not null)
             {
-                mixerRuntime.PlaybackSet = () => trimmed.Gain = 1;
+                mixerRuntime.PlaybackSet = toneLevel.PageChanged;
             }
         }
 

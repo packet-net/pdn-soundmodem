@@ -391,6 +391,53 @@ public sealed class AlsaMixer : IAlsaMixer
     }
 
     /// <inheritdoc />
+    public double? ReadStepDb(string control, MixerDirection direction, int steps)
+    {
+        lock (_gate)
+        {
+            if (!TryStep(control, direction, steps, out IntPtr element, out long raw))
+            {
+                return null;
+            }
+
+            return AskDb(element, direction, raw) is long hundredths && hundredths > NotALevel ? hundredths / 100.0 : null;
+        }
+    }
+
+    /// <inheritdoc />
+    public bool TrySetStep(string control, MixerDirection direction, int steps)
+    {
+        lock (_gate)
+        {
+            if (!TryStep(control, direction, steps, out IntPtr element, out long raw))
+            {
+                return false;
+            }
+
+            var value = new CLong((nint)raw);
+            return (direction == MixerDirection.Capture
+                ? snd_mixer_selem_set_capture_volume_all(element, value)
+                : snd_mixer_selem_set_playback_volume_all(element, value)) >= 0;
+        }
+    }
+
+    /// <summary>The raw step <paramref name="steps"/> away from the first channel's, held to the control's range.</summary>
+    private bool TryStep(string control, MixerDirection direction, int steps, out IntPtr element, out long raw)
+    {
+        raw = 0;
+        if (!TryElement(control, out element) || !HasVolume(element, direction) || Raw(element, direction) is not (long min, long max))
+        {
+            return false;
+        }
+
+        int err = direction == MixerDirection.Capture
+            ? snd_mixer_selem_get_capture_volume(element, FirstChannel, out CLong current)
+            : snd_mixer_selem_get_playback_volume(element, FirstChannel, out current);
+        raw = Math.Clamp((long)current.Value + steps, min, max);
+        return err >= 0;
+    }
+
+    /// <inheritdoc />
     public bool TryReadVolume(string control, MixerDirection direction, out int percent, out double? decibels)
     {
         percent = 0;
