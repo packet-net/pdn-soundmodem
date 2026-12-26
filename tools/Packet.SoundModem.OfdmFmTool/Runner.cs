@@ -5,6 +5,7 @@ using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Channel;
 using Packet.SoundModem.Daemon;
 using Packet.SoundModem.FlexRadio;
+using Packet.SoundModem.Linux;
 using Packet.SoundModem.Rig;
 using DaemonStation = Packet.SoundModem.Daemon.Station;
 using Packet.SoundModem.Modems.OfdmFmStation;
@@ -30,7 +31,7 @@ internal static class Runner
 {
     private const int Rate = 48000;
 
-    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null, Action<Transmitter>? afterIdentification = null, IAlsaMixer? testMixer = null, IToneTerminal? terminal = null)
+    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null, Action<Transmitter>? afterIdentification = null, IAlsaMixer? testMixer = null, IToneTerminal? terminal = null, Func<IReadOnlyList<RadioInterface>>? cards = null)
     {
         FileStream? logFile = null;
         StreamWriter? fileWriter = null;
@@ -53,7 +54,7 @@ internal static class Runner
         log.Write(Versions.Line());
         try
         {
-            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener, afterIdentification, testMixer, terminal);
+            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener, afterIdentification, testMixer, terminal, cards ?? CardKey.Discover);
         }
         finally
         {
@@ -108,7 +109,7 @@ internal static class Runner
         return owned;
     }
 
-    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener, Action<Transmitter>? afterIdentification, IAlsaMixer? testMixer, IToneTerminal? terminal)
+    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener, Action<Transmitter>? afterIdentification, IAlsaMixer? testMixer, IToneTerminal? terminal, Func<IReadOnlyList<RadioInterface>> cards)
     {
         bool canTransmit = options.Ptt is not null;
         PttConfig? pttConfig = null;
@@ -145,6 +146,17 @@ internal static class Runner
         {
             log.Write(pttRefusal);
             return 2;
+        }
+
+        // The level tone was left on for this card, put on it now: every mixer call before the audio is opened.
+        LevelMemory? memory = null;
+        if (canTransmit && device.ReceiveOnlyReason is null)
+        {
+            string card = CardKey.For(options.Device, cards());
+            memory = new LevelMemory(StateFiles.LevelPath(card, environment), card);
+            AlsaMixer? own = null;
+            options = memory.Apply(options, () => testMixer ?? (AlsaMixer.TryOpen(AlsaMixer.CardFor(options.Device), out own, out _) ? own : null), log.Write);
+            own?.Dispose();
         }
 
         // The command's stop: asked for, or a fault. The device, the receiver and the transmitter run on their own until the command has returned.
@@ -218,8 +230,8 @@ internal static class Runner
             log.Write(line);
         }
 
-        // Not for tone at a terminal, which shows one level and says at the end what --level to give.
-        if (canTransmit && !(options.Verb == Verb.Tone && terminal is not null))
+        // One figure for the level: not for tone at a terminal, which shows its own, nor where a saved level has just been named.
+        if (canTransmit && !(options.Verb == Verb.Tone && terminal is not null) && memory?.InForce is null)
         {
             string applies = options.Verb == Verb.Tone ? "scales the tone and the Morse" : "the modem's bursts are -12.8 dBFS rms and at most 0.95 peak at 0 dB; the Morse identification follows";
             log.Write($"Transmit level {options.TransmitLevelDb.ToString("0.0", CultureInfo.InvariantCulture)} dB ({applies})");
@@ -277,11 +289,11 @@ internal static class Runner
             // tone at a terminal: the arrows move one level, held by the card's playback control and a scale of the tool's own on the way to the card.
             ToneAdjuster? adjuster = null;
             IAudioOutput playback = opened.Playback;
-            if (options.Verb == Verb.Tone && terminal is not null && canTransmit)
+            if (options.Verb == Verb.Tone && terminal is not null && canTransmit && memory is not null)
             {
                 var level = new ToneLevel(PlaybackControl.TryOpen(testMixer ?? opened.PlaybackMixer ?? opened.Mixer), playback, options.TransmitLevelDb);
                 playback = level.Output;
-                adjuster = new ToneAdjuster(terminal, level, time);
+                adjuster = new ToneAdjuster(terminal, level, memory, time);
             }
 
             if (canTransmit)

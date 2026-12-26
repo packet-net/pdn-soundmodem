@@ -45,7 +45,7 @@ internal static class Usage
                            link knows.
           --level DB       Scale everything sent, the Morse included, by DB from
                            the modem's own level (default 0; -30 to +0.4, its
-                           peak being 0.95).
+                           peak being 0.95). On top of a level saved by tone.
           --occupied-bandwidth-khz KHZ
                            The station's occupied bandwidth, ITU 99 percent power,
                            in kHz: an emission limit, not a channel spacing. 11 for

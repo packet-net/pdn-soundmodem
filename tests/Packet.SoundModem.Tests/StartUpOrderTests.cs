@@ -114,6 +114,21 @@ public class StartUpOrderTests
                 + "that has to be finished with before either stream on the device is opened");
     }
 
+    /// <summary><c>pdn-ofdm</c> puts its saved level on the card with its own mixer pass, which must be finished before the device opens its streams.</summary>
+    [Fact]
+    public void Pdn_Ofdm_Puts_Its_Saved_Level_On_The_Card_Before_The_Device_Is_Opened()
+    {
+        string source = File.ReadAllText(Path.Combine(FindRepoRoot(), "tools", "Packet.SoundModem.OfdmFmTool", "Runner.cs"));
+
+        int applied = source.IndexOf("memory.Apply(", StringComparison.Ordinal);
+        int closed = source.IndexOf("own?.Dispose();", StringComparison.Ordinal);
+        int opened = source.IndexOf("device.OpenAsync(", StringComparison.Ordinal);
+
+        applied.Should().BeGreaterThan(-1);
+        opened.Should().BeGreaterThan(-1);
+        closed.Should().BeInRange(applied, opened, "every ALSA mixer call must finish before the PCM is opened");
+    }
+
     /// <summary>
     /// The sound-card IQ device (#596) opens a capture stream too, and the same rule holds there:
     /// it does no mixer work today, and any it gains goes above the capture's construction.

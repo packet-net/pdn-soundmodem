@@ -40,7 +40,8 @@ public partial class ToneTests
         rig.Lines.Should().ContainSingle(line => line.EndsWith("Up/Down 1 dB, Left/Right 0.1 dB.", StringComparison.Ordinal));
         rig.Lines.Should().NotContain(line => line.Contains("Transmit level", StringComparison.Ordinal), "there is one level on the screen");
         rig.Lines[^2].Should().EndWith("Tone stopped; PTT released");
-        rig.Lines[^1].Should().EndWith("Level -21.1 dB: Speaker -21.00 dB, --level -0.1 on later commands; sudo alsactl store keeps the card setting over a reboot");
+        rig.Lines[^1].Should().EndWith("Level -21.1 dB, saved for this card.");
+        rig.Lines.Should().NotContain(line => line.Contains("Speaker", StringComparison.Ordinal) || line.Contains("--level", StringComparison.Ordinal) || line.Contains("alsactl", StringComparison.Ordinal));
         keys.Shown.Should().BeEmpty("the status line is removed");
     }
 
@@ -64,7 +65,7 @@ public partial class ToneTests
         float[] tone = rig.Output.Keyups[1];
         tone.Should().HaveCount((Rate * 320 / 1000) + (2 * Rate));
         ((double)tone[^Rate..].Max(MathF.Abs)).Should().BeApproximately(0.8 * Math.Pow(10, -1.0 / 20), 0.0005);
-        rig.Lines[^1].Should().EndWith("Level -1.0 dB: --level -1.0 on later commands");
+        rig.Lines[^1].Should().EndWith("Level -1.0 dB, saved for this card.");
     }
 
     [Fact]
@@ -81,8 +82,8 @@ public partial class ToneTests
         rig.Output.LetGo();
 
         (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
-        rig.Lines[^2].Should().EndWith("Tone stopped; PTT released");
-        rig.Lines[^1].Should().EndWith("Level -20.0 dB: Speaker -20.00 dB; sudo alsactl store keeps the card setting over a reboot");
+        rig.Lines[^1].Should().EndWith("Tone stopped; PTT released", "no key was pressed, so there is nothing to save or say");
+        Directory.GetFiles(Path.Combine(rig.State, "pdn-ofdm"), "level-*").Should().BeEmpty();
     }
 
     [Fact]
@@ -199,9 +200,7 @@ public partial class ToneTests
 
         level.Current().Should().Be("Level -12.5 dB");
         card.PlaybackDb("PCM").Should().Be(-6);
-        var said = new List<string>();
-        level.SayFinal(said.Add);
-        said.Should().Equal("Level -12.5 dB: PCM -6.00 dB, --level -6.5 on later commands; sudo alsactl store keeps the card setting over a reboot");
+        level.Snapshot("card").Should().Be(new SavedLevel("card", "PCM", -12.5, -6, -6.5));
     }
 
     [Fact]
@@ -226,9 +225,8 @@ public partial class ToneTests
     public void The_tools_own_level_keeps_to_the_range_of_level()
     {
         var level = new ToneLevel(null, new NullOutput(), 0);
-        var said = new List<string>();
 
-        level.SayFinal(said.Add);
+        level.Pressed.Should().BeFalse();
         level.Step(1, fine: false);
         level.Current().Should().Be("Level 0.4 dB");
         level.Output.Gain.Should().BeApproximately((float)Math.Pow(10, 0.4 / 20), 1e-6f);
@@ -238,7 +236,7 @@ public partial class ToneTests
         }
 
         level.Current().Should().Be("Level -30.0 dB");
-        said.Should().Equal("Level 0.0 dB");
+        level.Snapshot("card").Should().Be(new SavedLevel("card", null, -30, null, -30));
     }
 
     [Fact]
@@ -251,7 +249,7 @@ public partial class ToneTests
         var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         keys.Press(ToneKey.Down);
 
-        Task run = new ToneAdjuster(keys, level, clock).RunAsync(started.Task, sent.Task, 3, _ => { }, CancellationToken.None);
+        Task run = new ToneAdjuster(keys, level, new LevelMemory(null, "card"), clock).RunAsync(started.Task, sent.Task, 3, _ => { }, CancellationToken.None);
         keys.Shown.Should().BeEmpty("nothing is shown before the tone");
         started.SetResult();
         await keys.ShownAsync("Level 0.0 dB, 3 s left");
@@ -405,7 +403,8 @@ public partial class ToneTests
         rig.Events[^1].Should().Be("unkey");
         rig.Lines.Should().ContainSingle(line => line.EndsWith("Arrow keys off: gone", StringComparison.Ordinal));
         rig.Lines.Should().ContainSingle(line => line.EndsWith("Tone stopped; PTT released", StringComparison.Ordinal));
-        rig.Lines[^1].Should().EndWith("Level unreadable: gone");
+        rig.Lines[^1].Should().EndWith("Tone stopped; PTT released", "a level that could not be followed is not saved");
+        Directory.GetFiles(Path.Combine(rig.State, "pdn-ofdm"), "level-*").Should().BeEmpty();
     }
 
     /// <summary>A card that works until it is <see cref="Gone"/>, then throws.</summary>

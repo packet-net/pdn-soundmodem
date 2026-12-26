@@ -7,6 +7,7 @@ using Packet.SoundModem.Daemon;
 using Packet.SoundModem.Ident;
 using Packet.SoundModem.Modems.OfdmFmStation;
 using Packet.SoundModem.OfdmFmTool;
+using Packet.SoundModem.Tests.Audio;
 
 namespace Packet.SoundModem.Tests.OfdmFmTool;
 
@@ -370,20 +371,22 @@ public partial class ToneTests
 
         public Rig(
             string arguments, int blockKeyup = 0, int holdDrain = 0, int failWrite = 0, int failDrain = 0, int failKey = 0, int failUnkey = 0, bool forGood = false,
-            int? morseSecondsAgo = null, IChannelBusySource? carrier = null, Action<Transmitter>? afterIdentification = null, IToneTerminal? terminal = null, IAlsaMixer? mixer = null)
-            : this(Parse(arguments).Options!, blockKeyup, holdDrain, failWrite, failDrain, failKey, failUnkey, forGood, morseSecondsAgo, carrier, afterIdentification, terminal, mixer)
+            int? morseSecondsAgo = null, IChannelBusySource? carrier = null, Action<Transmitter>? afterIdentification = null, IToneTerminal? terminal = null, IAlsaMixer? mixer = null, string? state = null)
+            : this(Parse(arguments).Options!, blockKeyup, holdDrain, failWrite, failDrain, failKey, failUnkey, forGood, morseSecondsAgo, carrier, afterIdentification, terminal, mixer, state)
         {
         }
 
         public Rig(
             ToolOptions options, int blockKeyup = 0, int holdDrain = 0, int failWrite = 0, int failDrain = 0, int failKey = 0, int failUnkey = 0, bool forGood = false,
-            int? morseSecondsAgo = null, IChannelBusySource? carrier = null, Action<Transmitter>? afterIdentification = null, IToneTerminal? terminal = null, IAlsaMixer? mixer = null)
+            int? morseSecondsAgo = null, IChannelBusySource? carrier = null, Action<Transmitter>? afterIdentification = null, IToneTerminal? terminal = null, IAlsaMixer? mixer = null, string? state = null)
         {
+            _ownState = state is null;
+            State = state ?? Path.Combine(Path.GetTempPath(), $"pdn-ofdm-tone-{Guid.NewGuid():N}");
             Output = new FakeOutput(this, blockKeyup, holdDrain, failWrite, failDrain);
             Stopping = new Stopping(Clock, Say, _ => { });
             // A command with a station needs audio, and the fake clock keeps pace with it, as its transmissions wait their slot on that clock. Not while keyed: a key-up is timed on it too.
             // tone reads no audio.
-            var device = new FakeDevice(new FakePtt(this, failKey, failUnkey, forGood), Output, new SilentInput(() => _ended || Run is { IsCompleted: true }, () =>
+            var device = new FakeDevice(() => RawAtOpen = (mixer as FakeMixer)?.Find("Speaker")?.Playback?.Raw, new FakePtt(this, failKey, failUnkey, forGood), Output, new SilentInput(() => _ended || Run is { IsCompleted: true }, () =>
             {
                 if (Events is not [.., "key"] and not [.., "key", "drain"])
                 {
@@ -398,7 +401,7 @@ public partial class ToneTests
 
             Run = Runner.RunAsync(
                 options, Clock, Stopping, Say, (_, _) => device, name => name == "XDG_STATE_HOME" ? State : null,
-                carrier is null ? null : () => carrier, afterIdentification, mixer, terminal);
+                carrier is null ? null : () => carrier, afterIdentification, mixer, terminal, () => []);
         }
 
         public FakeTimeProvider Clock { get; } = new();
@@ -421,7 +424,12 @@ public partial class ToneTests
             }
         }
 
-        public string State { get; } = Path.Combine(Path.GetTempPath(), $"pdn-ofdm-tone-{Guid.NewGuid():N}");
+        private readonly bool _ownState;
+
+        public string State { get; }
+
+        /// <summary>Where the card's Speaker was as the device was opened, before any audio.</summary>
+        public long? RawAtOpen { get; private set; }
 
         public FakeOutput Output { get; }
 
@@ -483,7 +491,7 @@ public partial class ToneTests
             Output.LetGo();
             await Run.WaitAsync(Patience);
             Stopping.Dispose();
-            if (Directory.Exists(State))
+            if (_ownState && Directory.Exists(State))
             {
                 Directory.Delete(State, recursive: true);
             }
@@ -613,9 +621,12 @@ public partial class ToneTests
         }
     }
 
-    private sealed class FakeDevice(IPttControl ptt, IAudioOutput output, IAudioInput input) : StationDevice(DeviceKinds.Pipe, "fake")
+    private sealed class FakeDevice(Action opened, IPttControl ptt, IAudioOutput output, IAudioInput input) : StationDevice(DeviceKinds.Pipe, "fake")
     {
-        public override Task<DeviceOpening> OpenAsync(DeviceOpenContext context) =>
-            Task.FromResult(new DeviceOpening { Ptt = ptt, Playback = output, Input = input });
+        public override Task<DeviceOpening> OpenAsync(DeviceOpenContext context)
+        {
+            opened();
+            return Task.FromResult(new DeviceOpening { Ptt = ptt, Playback = output, Input = input });
+        }
     }
 }

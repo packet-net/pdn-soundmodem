@@ -145,14 +145,14 @@ internal static class ToneCommand
         if (transmitter.PttFailed)
         {
             // Already said: the channel's line for a keyup, the transmitter's for a release.
-            SayLevel();
+            SayLevel(ended: false);
             return 1;
         }
 
         if (failure is not null)
         {
             log.Write($"Transmit failed: {failure.Message}" + (released ? "; PTT released" : ""));
-            SayLevel();
+            SayLevel(ended: false);
             return 1;
         }
 
@@ -161,18 +161,16 @@ internal static class ToneCommand
             log.Write(toneStarted ? "Tone stopped; PTT released" : "Stopped before the tone; PTT released");
         }
 
-        SayLevel();
+        SayLevel(ended: released);
         return released && toneStarted ? 0 : 1;
 
-        // Where the arrows left the level, however the tone ended.
-        void SayLevel()
+        // Where the arrows left the level, saved if the tone ended well.
+        void SayLevel(bool ended)
         {
-            if (adjuster is null || !toneStarted)
+            if (adjuster is not null && toneStarted)
             {
-                return;
+                adjuster.Conclude(ended, log.Write);
             }
-
-            adjuster.Level.SayFinal(log.Write);
         }
     }
 

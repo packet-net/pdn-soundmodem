@@ -48,7 +48,7 @@ Set them as in [04-levels.md](04-levels.md), with two differences.
   pdn-ofdm tone --device plughw:CARD=Device,DEV=0 --ptt cm108:/dev/hidraw0 --call G4ABC-1 --channel 12.5
   ```
 
-  Stop the service first: the tool needs the card. It identifies, then sends one tone. Watch the carrier on an SDR waterfall or a narrow CW filter and raise the level from low until the carrier first vanishes; the arrows change it while the tone plays (Up and Down 1 dB, Left and Right 0.1 dB). The tone lasts 60 seconds; the radio's time-out timer may end it early, so run it again. A level set on the station page or in the config wins when the service starts, so set it there too. [Its README](../tools/Packet.SoundModem.OfdmFmTool/README.md#commands) has the rest.
+  Stop the service first: the tool needs the card. It identifies, then sends one tone. Watch the carrier on an SDR waterfall or a narrow CW filter and raise the level from low until the carrier first vanishes; the arrows change it while the tone plays (Up and Down 1 dB, Left and Right 0.1 dB). `pdn-ofdm` saves what you end on for that card and uses it from then on; the service does not, so set its level on the station page or in the config. The tone lasts 60 seconds; the radio's time-out timer may end it early, so run it again. [Its README](../tools/Packet.SoundModem.OfdmFmTool/README.md#commands) has the rest.
 
   Or use the station page's single-tone test: null an 875 Hz tone for 2.5 kHz, or a 1751 Hz tone for 5.0 kHz, typed into the One tone entry. The test tone peaks at 0.8 of full scale and the modem's bursts at 0.95, so these put the bursts on target.
 

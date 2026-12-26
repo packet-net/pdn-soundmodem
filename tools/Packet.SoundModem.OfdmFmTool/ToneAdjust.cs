@@ -93,6 +93,7 @@ internal sealed class ToneLevel
     /// <summary>One step louder (1) or quieter (-1). Stops at the ends of what can be reached.</summary>
     public void Step(int direction, bool fine)
     {
+        Pressed = true;
         double by = direction * (fine ? FineDb : CoarseDb);
         if (_card is null)
         {
@@ -111,31 +112,18 @@ internal sealed class ToneLevel
         }
     }
 
-    /// <summary>Said when the run ends: the total, and how it is held. One line.</summary>
-    public void SayFinal(Action<string> say)
+    /// <summary>Whether an arrow has been acted on.</summary>
+    public bool Pressed { get; private set; }
+
+    /// <summary>The level to save for <paramref name="card"/>, or null when the control will not say where it is.</summary>
+    public SavedLevel? Snapshot(string card)
     {
-        string later = _own == 0 ? "" : $"--level {Number(_own)} on later commands";
         if (_card is null)
         {
-            say(later.Length == 0 ? Current() : $"{Current()}: {later}");
-            return;
+            return new SavedLevel(card, null, Math.Round(_own, 4), null, _own);
         }
 
-        try
-        {
-            if (_card.Read() is (double card, bool muted))
-            {
-                string held = $"{_card.Control} {MixerSetup.Db(card)} dB" + (later.Length == 0 ? "" : $", {later}");
-                say($"{Total(card + _own, muted)}: {held}; sudo alsactl store keeps the card setting over a reboot");
-                return;
-            }
-
-            say("Level unreadable" + (later.Length == 0 ? "" : $"; {later}"));
-        }
-        catch (Exception e)
-        {
-            say($"Level unreadable: {e.Message}" + (later.Length == 0 ? "" : $"; {later}"));
-        }
+        return _card.Read() is (double at, _) ? new SavedLevel(card, _card.Control, Math.Round(at + _own, 4), at, _own) : null;
     }
 
     private void SetOwn(double own)
@@ -144,10 +132,10 @@ internal sealed class ToneLevel
         Output.Gain = (float)Math.Pow(10, (_own - _initial) / 20);
     }
 
-    private static string Total(double decibels, bool muted) =>
-        $"Level {(Math.Round(decibels, 1) + 0.0).ToString("0.0", CultureInfo.InvariantCulture)} dB" + (muted ? " muted" : "");
+    /// <summary>A level as printed, to a tenth of a dB.</summary>
+    public static string Figure(double decibels) => (Math.Round(decibels, 1) + 0.0).ToString("0.0", CultureInfo.InvariantCulture);
 
-    private static string Number(double value) => value.ToString("0.0#", CultureInfo.InvariantCulture);
+    private static string Total(double decibels, bool muted) => $"Level {Figure(decibels)} dB" + (muted ? " muted" : "");
 }
 
 /// <summary>The sound card's playback control, where it has a dB scale.</summary>
@@ -213,6 +201,53 @@ internal sealed class PlaybackControl
         return decibels < MutedBelowDb ? (BottomDb, true) : (decibels, off);
     }
 
+    /// <summary>
+    /// Puts <paramref name="control"/> back on the step that is <paramref name="decibels"/>. False, with the card as it was, when the control, its dB scale or that step is not there.
+    /// </summary>
+    public static bool Restore(IAlsaMixer? mixer, string control, double decibels)
+    {
+        // Half the card's unit: the step saved, and no neighbour of it.
+        const double Same = 0.005;
+        if (mixer is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (MixerSetup.Find(mixer, [control]) is not string found || !mixer.HasVolume(found, MixerDirection.Playback)
+                || mixer.ReadDbRange(found, MixerDirection.Playback) is not { } range
+                || decibels < range.MinDb - Same || decibels > range.MaxDb + Same)
+            {
+                return false;
+            }
+
+            mixer.Refresh();
+            int steps = mixer.StepsTo(found, MixerDirection.Playback, decibels);
+            if (steps != 0)
+            {
+                mixer.TryStepVolume(found, MixerDirection.Playback, steps);
+            }
+
+            mixer.Refresh();
+            if (mixer.TryReadVolume(found, MixerDirection.Playback, out _, out double? now) && now is double at && Math.Abs(at - decibels) < Same)
+            {
+                return true;
+            }
+
+            if (steps != 0)
+            {
+                mixer.TryStepVolume(found, MixerDirection.Playback, -steps);
+            }
+
+            return false;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Puts the card on the quietest step of at least <paramref name="decibels"/>. A card already there is not written to.</summary>
     public void MoveTo(double decibels)
     {
@@ -265,11 +300,51 @@ internal sealed class ScaledOutput(IAudioOutput inner) : IAudioOutput
 }
 
 /// <summary>Acts on the arrows and keeps the status line while the tone is on the air.</summary>
-internal sealed class ToneAdjuster(IToneTerminal terminal, ToneLevel level, TimeProvider time)
+internal sealed class ToneAdjuster(IToneTerminal terminal, ToneLevel level, LevelMemory memory, TimeProvider time)
 {
     private static readonly TimeSpan Redraw = TimeSpan.FromMilliseconds(250);
 
+    private bool _failed;
+
     public ToneLevel Level => level;
+
+    /// <summary>
+    /// The run's last word on the level. It is saved when an arrow was acted on and the tone ended without a fault; otherwise a saved level in force is named.
+    /// </summary>
+    /// <param name="ended">The tone ran out or was stopped, and nothing failed.</param>
+    public void Conclude(bool ended, Action<string> say)
+    {
+        if (!ended || _failed || !level.Pressed)
+        {
+            if (memory.InForce is { } saved)
+            {
+                say($"Level {ToneLevel.Figure(saved.TotalDb)} dB, saved for this card.");
+            }
+
+            return;
+        }
+
+        SavedLevel? now;
+        try
+        {
+            now = level.Snapshot(memory.Card);
+        }
+        catch (Exception e)
+        {
+            say($"Level not saved: {e.Message}");
+            return;
+        }
+
+        if (now is null)
+        {
+            say("Level not saved: the mixer will not say where it is.");
+        }
+        else
+        {
+            string figure = $"Level {ToneLevel.Figure(now.TotalDb)} dB";
+            say(memory.Write(now, out string why) ? $"{figure}, saved for this card." : $"{figure}, not saved: {why}");
+        }
+    }
 
     /// <summary>Forgets keys already typed. Never throws.</summary>
     public void Discard()
@@ -324,6 +399,7 @@ internal sealed class ToneAdjuster(IToneTerminal terminal, ToneLevel level, Time
         }
         catch (Exception e)
         {
+            _failed = true;
             say($"Arrow keys off: {e.Message}");
         }
         finally
