@@ -55,7 +55,7 @@ Then log out and in. The package installs a udev rule that gives the `audio` gro
 
 ## Commands
 
-- `listen` prints the modem's trace and every datagram received. With `--ptt` it answers pings. Without it the station is receive-only and cannot key.
+- `listen` prints the modem's trace and every datagram received. With `--ptt` it answers pings, and tells a station sending to its callsign where it is, so that `send` and `traffic` to it get faster than the first-contact rate. Give each station a `--call` of its own: two with the same one answer together and collide. Without `--ptt` the station is receive-only and cannot key.
   `pdn-ofdm listen --device plughw:CARD=Device,DEV=0 --ptt cm108:/dev/hidraw0 --call M0XYZ-1`
 - `send` sends the text as one datagram, says whether it was transmitted or dropped, and exits. A text too big for one datagram is refused.
   `pdn-ofdm send --device plughw:CARD=Device,DEV=0 --ptt cm108:/dev/hidraw0 --call G4ABC-1 --to M0XYZ-1 hello`
