@@ -324,7 +324,7 @@ internal static class CommandLine
 
             if (values.TryGetValue("--seconds", out string? secondsText) && !TryWhole(secondsText, 1, ToneCommand.MaxSeconds, out toneSeconds))
             {
-                return ParseResult.Fail($"--seconds needs a whole number from 1 to {ToneCommand.MaxSeconds}: a key-up is released at {Transmitter.KeyUpLimit.TotalSeconds.ToString("0", CultureInfo.InvariantCulture)} s");
+                return ParseResult.Fail($"--seconds needs a whole number from 1 to {ToneCommand.MaxSeconds}");
             }
         }
 

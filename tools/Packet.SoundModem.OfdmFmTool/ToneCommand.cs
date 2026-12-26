@@ -45,10 +45,10 @@ internal static class DeviationTone
 /// <remarks>After a PTT or audio failure nothing further is keyed.</remarks>
 internal static class ToneCommand
 {
-    public const int DefaultSeconds = 20;
+    public const int DefaultSeconds = 60;
 
-    /// <summary>The most <c>--seconds</c> takes: the tone, the channel's TXDELAY and its tail must end inside <see cref="Transmitter.KeyUpLimit"/>.</summary>
-    public const int MaxSeconds = 25;
+    /// <summary>The most <c>--seconds</c> takes. The key-up limit for the tone follows its length (<see cref="Transmitter.LimitForTone"/>).</summary>
+    public const int MaxSeconds = 60;
 
     /// <returns>0 when the tone went on the air, whether it ran out or was stopped, and the PTT was released; otherwise 1.</returns>
     /// <param name="carrier">The radio's carrier indication, or null for none.</param>
@@ -172,14 +172,7 @@ internal static class ToneCommand
                 return;
             }
 
-            try
-            {
-                log.Write(adjuster.Level.Final());
-            }
-            catch (Exception e)
-            {
-                log.Write($"Level unreadable: {e.Message}");
-            }
+            adjuster.Level.SayFinal(log.Write);
         }
     }
 

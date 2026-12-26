@@ -20,9 +20,9 @@ namespace Packet.SoundModem.OfdmFmTool;
 /// <para><b>The longest key-up.</b> The tool keys only through the channel's transmitter, from what the station asks for. The station's bursts end at 2.5 s of audio
 /// (<c>Station.BurstCeilingSamples</c> in M0LTE.OfdmFm, 120000 samples at 48 kHz), and a datagram too big for one burst is refused before anything is queued. The host adds its lead-in
 /// (none unless <c>--txdelay</c> asks for it, and at most 300 ms) and the channel its tail (20 ms unless set). The station's identification burst is at most 1.5 s, and the Morse identification is a callsign of at most 16 characters. <c>tone</c> keys that Morse and then one tone of at most
-/// <see cref="ToneCommand.MaxSeconds"/> s, each on its own. No command asks for anything else.</para>
+/// <see cref="ToneCommand.MaxSeconds"/> s, each on its own, the tone under a limit of its own (<see cref="Transmitter.LimitForTone"/>). No command asks for anything else.</para>
 /// <para><b>Release.</b> The PTT is wrapped so that, once released, nothing keys it again (<see cref="Transmitter"/>). It is released first thing when the command ends, however it ends, before anything else is closed; when a key-up runs past
-/// <see cref="Transmitter.KeyUpLimit"/>; at once on SIGHUP, SIGQUIT or a second Ctrl-C or SIGTERM (<see cref="Stopping"/>); when the process exits for any reason; and on an unhandled exception.</para>
+/// its limit (<see cref="Transmitter.KeyUpLimit"/>, more for a long tone); at once on SIGHUP, SIGQUIT or a second Ctrl-C or SIGTERM (<see cref="Stopping"/>); when the process exits for any reason; and on an unhandled exception.</para>
 /// <para><b>Stopping.</b> The command and the transmitter stop on different tokens: when asked to stop, a command still has frames to send (a call its DISC, an answer its reply to one), so the transmitter
 /// and the receiver run until the command has returned.</para>
 /// </remarks>
@@ -235,7 +235,7 @@ internal static class Runner
             log.Write(stalled);
             faulted = true;
             ShutdownDeadline.CancelRun(cancellation);
-        }, log.Write);
+        }, log.Write, options.Verb == Verb.Tone ? Transmitter.LimitForTone(options.ToneSeconds) : null);
         stopping.Arm(() => transmitter.Release(), log.Write, releaseBeforeSay: options.Verb is not (Verb.Answer or Verb.Call), () => transmitter.ReleaseConfirmed);
         EventHandler exitRelease = (_, _) => transmitter.Release();
         UnhandledExceptionEventHandler crashRelease = (_, _) => transmitter.Release();
@@ -273,20 +273,14 @@ internal static class Runner
                     log.Write($"ptt: {failure.Message}");
                 }
             };
-            // tone at a terminal: the arrows move the card's playback level, or failing that a scale of the tool's own on the way to the card.
+            // tone at a terminal: the arrows move the card's playback level and a scale of the tool's own on the way to the card.
             ToneAdjuster? adjuster = null;
             IAudioOutput playback = opened.Playback;
             if (options.Verb == Verb.Tone && terminal is not null && canTransmit)
             {
-                IToneLevel? level = MixerToneLevel.TryOpen(testMixer ?? opened.PlaybackMixer ?? opened.Mixer);
-                if (level is null)
-                {
-                    var digital = new DigitalToneLevel(playback, options.TransmitLevelDb);
-                    playback = digital.Output;
-                    level = digital;
-                }
-
-                adjuster = new ToneAdjuster(terminal, level, time);
+                var own = new DigitalToneLevel(playback, options.TransmitLevelDb);
+                playback = own.Output;
+                adjuster = new ToneAdjuster(terminal, new ToneLevel(MixerToneLevel.TryOpen(testMixer ?? opened.PlaybackMixer ?? opened.Mixer), own), time);
             }
 
             if (canTransmit)

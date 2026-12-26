@@ -28,7 +28,7 @@ Flat audio is best: the radio's discriminator out and modulator in, with no de-e
 
 Wire it and choose the PTT line as in [03-radios-and-interfaces.md](03-radios-and-interfaces.md).
 
-Set the radio's own transmit timeout timer, to a minute or so. The modem never keys for more than 30 seconds, but if the machine crashes mid-burst some interfaces hold PTT on (an AIOC's keying latches), and the radio's timer is then the only thing that lets go.
+Set the radio's own transmit timeout timer, to a minute or so. The modem never keys for more than 30 seconds, except the `tone` command, which runs for up to 60 (the radio's timer may end it early; run it again). But if the machine crashes mid-burst some interfaces hold PTT on (an AIOC's keying latches), and the radio's timer is then the only thing that lets go.
 
 Open the squelch fully, or set it as low as it goes. The modem decides for itself what is a signal, and a squelch that opens late cuts off the start of every burst.
 
@@ -48,7 +48,7 @@ Set them as in [04-levels.md](04-levels.md), with two differences.
   pdn-ofdm tone --device plughw:CARD=Device,DEV=0 --ptt cm108:/dev/hidraw0 --call G4ABC-1 --channel 12.5
   ```
 
-  Stop the service first: the tool needs the card. It identifies, then sends one tone. Watch the carrier on an SDR waterfall or a narrow CW filter and raise the level from low until the carrier first vanishes; the arrows change it while the tone plays (Up and Down about 1 dB, Left and Right finer). A level set on the station page or in the config wins when the service starts, so set it there too. [Its README](../tools/Packet.SoundModem.OfdmFmTool/README.md#commands) has the rest.
+  Stop the service first: the tool needs the card. It identifies, then sends one tone. Watch the carrier on an SDR waterfall or a narrow CW filter and raise the level from low until the carrier first vanishes; the arrows change it while the tone plays (Up and Down about 1 dB, Left and Right 0.1 dB). The tone lasts 60 seconds; the radio's time-out timer may end it early, so run it again. A level set on the station page or in the config wins when the service starts, so set it there too. [Its README](../tools/Packet.SoundModem.OfdmFmTool/README.md#commands) has the rest.
 
   Or use the station page's single-tone test: null an 875 Hz tone for 2.5 kHz, or a 1751 Hz tone for 5.0 kHz, typed into the One tone entry. The test tone peaks at 0.8 of full scale and the modem's bursts at 0.95, so these put the bursts on target.
 

@@ -42,7 +42,7 @@ public partial class ToneTests
         Parse("--channel 25 --carrier tait:/dev/ttyUSB1").Options!.Carrier.Should().Be("tait:/dev/ttyUSB1");
         Parse("--channel 25").Options!.DeviationKhz.Should().Be(5.0);
         Parse("--deviation 2.5").Options!.DeviationKhz.Should().Be(2.5);
-        Parse("--channel 25").Options!.ToneSeconds.Should().Be(20);
+        Parse("--channel 25").Options!.ToneSeconds.Should().Be(60);
         Parse("--channel 25 --seconds 25 --level -6").Options!.ToneSeconds.Should().Be(25);
     }
 
@@ -54,7 +54,7 @@ public partial class ToneTests
     [InlineData("--deviation 0.4", "--deviation needs")]
     [InlineData("--deviation 7.6", "--deviation needs")]
     [InlineData("--deviation NaN", "--deviation needs")]
-    [InlineData("--channel 25 --seconds 26", "--seconds needs a whole number from 1 to 25")]
+    [InlineData("--channel 25 --seconds 61", "--seconds needs a whole number from 1 to 60")]
     [InlineData("--channel 25 --seconds 0", "--seconds needs")]
     [InlineData("--channel 25 --to M0XYZ", "--to does not apply to tone")]
     [InlineData("--channel 25 --txdelay 100", "--txdelay does not apply to tone")]
@@ -137,7 +137,7 @@ public partial class ToneTests
         (await rig.Run.WaitAsync(Rig.Patience)).Should().Be(0);
         rig.Events.Count(e => e == "key").Should().Be(2);
         rig.Lines[^1].Should().EndWith("Tone stopped; PTT released");
-        rig.Output.Keyups[1].Length.Should().BeLessThan(Rate, "the rest of the 20 s is not written");
+        rig.Output.Keyups[1].Length.Should().BeLessThan(Rate, "the rest of the minute is not written");
     }
 
     [Fact]

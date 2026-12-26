@@ -13,10 +13,10 @@ internal enum ToneKey
     /// <summary>About 1 dB quieter.</summary>
     Down,
 
-    /// <summary>The finest step quieter.</summary>
+    /// <summary>0.1 dB quieter.</summary>
     Left,
 
-    /// <summary>The finest step louder.</summary>
+    /// <summary>0.1 dB louder.</summary>
     Right,
 }
 
@@ -36,24 +36,58 @@ internal interface IToneTerminal
     void ClearStatus();
 }
 
-/// <summary>The level the arrows change.</summary>
-internal interface IToneLevel
+/// <summary>
+/// What the arrows change. Up and Down move the card's playback control about 1 dB, or the tool's own level where there is no control in dB; Left and Right always move the tool's own level 0.1 dB.
+/// </summary>
+internal sealed class ToneLevel(MixerToneLevel? card, DigitalToneLevel own)
 {
     /// <summary>Said once, when the tone starts.</summary>
-    string Hint { get; }
+    public string Hint => card is null
+        ? "Up/Down 1 dB, Left/Right 0.1 dB, on --level; no mixer control in dB."
+        : $"Up/Down 1 dB on {card.Control}, Left/Right 0.1 dB.";
 
     /// <summary>The level now, for the status line.</summary>
-    string Current();
+    public string Current() => card is null ? own.Current()
+        : own.Changed ? $"{card.Current()}, {own.Short()}"
+        : card.Current();
 
-    /// <summary>One step louder (1) or quieter (-1): about 1 dB, or the finest there is. Stops at the ends of the range.</summary>
-    void Step(int direction, bool fine);
+    /// <summary>One step louder (1) or quieter (-1). Stops at the ends of the range.</summary>
+    public void Step(int direction, bool fine)
+    {
+        if (!fine && card is not null)
+        {
+            card.Step(direction);
+        }
+        else
+        {
+            own.Step(direction, fine);
+        }
+    }
 
-    /// <summary>Said once, when the run ends.</summary>
-    string Final();
+    /// <summary>Said when the run ends: the card's setting, and the <c>--level</c> to use from now if that has moved.</summary>
+    public void SayFinal(Action<string> say)
+    {
+        if (card is not null)
+        {
+            try
+            {
+                say(card.Final());
+            }
+            catch (Exception e)
+            {
+                say($"Level unreadable: {e.Message}");
+            }
+        }
+
+        if (card is null || own.Changed)
+        {
+            say(own.Final());
+        }
+    }
 }
 
-/// <summary>The sound card's playback control: about 1 dB of card steps, or one of them.</summary>
-internal sealed class MixerToneLevel : IToneLevel
+/// <summary>The sound card's playback control, moved about 1 dB of card steps at a time.</summary>
+internal sealed class MixerToneLevel
 {
     /// <summary>What a card's mute step reads as is far below this.</summary>
     private const double MutedBelowDb = -10000;
@@ -100,7 +134,7 @@ internal sealed class MixerToneLevel : IToneLevel
         return null;
     }
 
-    public string Hint => $"Up/Down 1 dB, Left/Right fine, on {_control}.";
+    public string Control => _control;
 
     public string Current()
     {
@@ -108,11 +142,11 @@ internal sealed class MixerToneLevel : IToneLevel
         return Describe(decibels, off);
     }
 
-    public void Step(int direction, bool fine)
+    /// <summary>One step of about 1 dB louder (1) or quieter (-1).</summary>
+    public void Step(int direction)
     {
         _mixer.Refresh();
-        int steps = fine ? direction : _mixer.StepsFor(_control, MixerDirection.Playback, direction * CoarseDb);
-        _mixer.TryStepVolume(_control, MixerDirection.Playback, steps);
+        _mixer.TryStepVolume(_control, MixerDirection.Playback, _mixer.StepsFor(_control, MixerDirection.Playback, direction * CoarseDb));
     }
 
     public string Final()
@@ -140,8 +174,8 @@ internal sealed class MixerToneLevel : IToneLevel
         : $"{_control} {MixerSetup.Db(db)} dB";
 }
 
-/// <summary>The tool's own digital scale, <c>--level</c>, moved 1 dB or 0.1 dB at a time: for a card with no playback control in dB.</summary>
-internal sealed class DigitalToneLevel(IAudioOutput output, double levelDb) : IToneLevel
+/// <summary>The tool's own digital scale, <c>--level</c>, moved 1 dB or 0.1 dB at a time.</summary>
+internal sealed class DigitalToneLevel(IAudioOutput output, double levelDb)
 {
     private const double CoarseDb = 1;
     private const double FineDb = 0.1;
@@ -152,9 +186,13 @@ internal sealed class DigitalToneLevel(IAudioOutput output, double levelDb) : IT
     /// <summary>The output to transmit through: what it is given, scaled by the change from <c>--level</c>.</summary>
     public ScaledOutput Output { get; } = new(output);
 
-    public string Hint => "Up/Down 1 dB, Left/Right 0.1 dB, on --level; no mixer control in dB.";
+    /// <summary>Whether it is off the <c>--level</c> the run started with.</summary>
+    public bool Changed => _level != _initial;
 
     public string Current() => $"--level {Number(_level)} dB";
+
+    /// <summary>The level beside the card's, on the status line.</summary>
+    public string Short() => $"level {Number(_level)} dB";
 
     public void Step(int direction, bool fine)
     {
@@ -163,7 +201,7 @@ internal sealed class DigitalToneLevel(IAudioOutput output, double levelDb) : IT
         Output.Gain = (float)Math.Pow(10, (_level - _initial) / 20);
     }
 
-    public string Final() => _level == _initial
+    public string Final() => !Changed
         ? $"{Current()}, unchanged"
         : $"{Current()}; give this to later commands";
 
@@ -210,11 +248,11 @@ internal sealed class ScaledOutput(IAudioOutput inner) : IAudioOutput
 }
 
 /// <summary>Acts on the arrows and keeps the status line while the tone is on the air.</summary>
-internal sealed class ToneAdjuster(IToneTerminal terminal, IToneLevel level, TimeProvider time)
+internal sealed class ToneAdjuster(IToneTerminal terminal, ToneLevel level, TimeProvider time)
 {
     private static readonly TimeSpan Redraw = TimeSpan.FromMilliseconds(250);
 
-    public IToneLevel Level => level;
+    public ToneLevel Level => level;
 
     /// <summary>Forgets keys already typed. Never throws.</summary>
     public void Discard()
