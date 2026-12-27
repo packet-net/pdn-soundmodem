@@ -315,8 +315,39 @@ internal sealed class Ax25Bench : IAsyncDisposable
         };
     }
 
-    private static bool CarriesTransfer(float[] audio, byte[] prefix)
+    /// <summary>
+    /// Decides from the AX.25 frames in each data burst of <paramref name="side"/>'s what the other station hears of it. A spoilt burst is one whose header it reads and whose second half of payload is silence: it fails to decode it, and says so. An
+    /// erased one it never hears at all. The list is empty for a burst that carries a probe, such as the first to a station not measured yet.
+    /// </summary>
+    public void HarmBursts(Side side, Func<IReadOnlyList<Ax25Frame>, Harm> decide)
     {
+        side.Rig.Air.OnKey = () =>
+        {
+            float[] audio = side.Rig.Requests[^1].Samples;
+            List<Ax25Frame> frames = FramesIn(audio, out int middle);
+            Harm harm = middle > 0 ? decide(frames) : Harm.None;
+            side.OnAirSamples = 0;
+            side.SilentFrom = harm switch
+            {
+                Harm.Erase => 0,
+                Harm.Spoil => middle,
+                _ => long.MaxValue,
+            };
+            if (harm == Harm.Spoil)
+            {
+                side.Spoilt.Add(frames);
+            }
+        };
+    }
+
+    private static bool CarriesTransfer(float[] audio, byte[] prefix) =>
+        FramesIn(audio, out _).Any(frame => frame.FrameType == Ax25FrameType.I && frame.Info.Span.StartsWith(prefix));
+
+    /// <summary>The AX.25 frames in a data burst (none if it carries a probe) and the sample its payload is half over at, zero if it is not a data burst.</summary>
+    private static List<Ax25Frame> FramesIn(float[] audio, out int middle)
+    {
+        middle = 0;
+        var found = new List<Ax25Frame>();
         var reader = new HeaderReader();
         foreach (FormatOpening opening in Enum.GetValues<FormatOpening>())
         {
@@ -325,6 +356,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
                 continue;
             }
 
+            middle = new BurstRenderer().SamplesFor(header.Format, 0) + (header.PayloadSymbols * BurstRenderer.SymbolSamples / 2);
             var payload = new byte[PayloadReceiver.PayloadRoom(header)];
             var result = new PayloadReceiver().Receive(audio, BurstRenderer.DefaultLeadSamples, header, reader.Bits, payload);
             if (!result.CheckPassed || !PayloadCodec.TryUnpack(payload.AsSpan(0, result.PayloadBytes), header.Destination == 0, out _, out var frames))
@@ -334,14 +366,16 @@ internal sealed class Ax25Bench : IAsyncDisposable
 
             while (frames.TryNext(out var bytes))
             {
-                if (Ax25Frame.TryParse(bytes, Ax25ParseOptions.Lenient, extended: true, out var frame) && frame.FrameType == Ax25FrameType.I && frame.Info.Span.StartsWith(prefix))
+                if (Ax25Frame.TryParse(bytes.ToArray(), Ax25ParseOptions.Lenient, extended: true, out var frame))
                 {
-                    return true;
+                    found.Add(frame);
                 }
             }
+
+            return found;
         }
 
-        return false;
+        return found;
     }
 
     /// <summary>Asked for each burst a station puts on the air: the standard deviation of white noise added to what the other station hears, 0 for none. Overrides <c>receiverNoise</c>.</summary>
@@ -480,6 +514,13 @@ internal sealed class Ax25Bench : IAsyncDisposable
             return;
         }
 
+        from.OnAirSamples += chunk.Length;
+        if (from.OnAirSamples > from.SilentFrom)
+        {
+            to.Rig.Channel.ProcessReceive(new float[chunk.Length]);
+            return;
+        }
+
         if (_collisions == CollisionModel.Lose)
         {
             if (to.Rig.Air.Keyed)
@@ -537,6 +578,14 @@ internal sealed class Ax25Bench : IAsyncDisposable
             // Two sources, not one combined: each signal is awaited on its own, so none collects a continuation at every look.
             Rests = [new RestSource(() => Link.Transport.AtRest, Link.Transport.Changed), new RestSource(() => Session.AtRest, Session.Changed)];
         }
+
+        /// <summary>The sample of the burst on air from which the other station hears nothing (see <see cref="Ax25Bench.HarmBursts"/>), and how much of it has gone.</summary>
+        internal long SilentFrom { get; set; } = long.MaxValue;
+
+        internal long OnAirSamples { get; set; }
+
+        /// <summary>The frames in each burst spoilt so far.</summary>
+        internal List<IReadOnlyList<Ax25Frame>> Spoilt { get; } = [];
 
         public string Call { get; }
 
@@ -756,6 +805,14 @@ internal sealed class LaggingTime(TimeProvider inner) : TimeProvider
     public override long TimestampFrequency => inner.TimestampFrequency;
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) => inner.CreateTimer(callback, state, dueTime, period);
+}
+
+/// <summary>What becomes of a burst on its way (see <see cref="Ax25Bench.HarmBursts"/>).</summary>
+internal enum Harm
+{
+    None,
+    Spoil,
+    Erase,
 }
 
 /// <summary>A frame a stack sent or received, as the ledger saw it.</summary>
