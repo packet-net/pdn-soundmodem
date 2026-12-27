@@ -168,7 +168,7 @@ Do this before you bring AX.25 into it. Stop the service at both ends, because `
 sudo systemctl stop pdn-soundmodem
 ```
 
-At one end, listen (this end answers pings):
+At one end, listen. This end answers pings, and keys once or twice when a station first sends to it. Each end needs a `--call` of its own:
 
 ```sh
 pdn-ofdm listen --device plughw:CARD=Device,DEV=0 --ptt cm108:/dev/hidraw0 --call M0XYZ-1 --occupied-bandwidth-khz 11

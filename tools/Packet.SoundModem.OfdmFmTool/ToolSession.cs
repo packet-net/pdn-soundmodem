@@ -235,6 +235,12 @@ internal sealed class ToolSession : IAsyncDisposable
             return $"the modem refused the callsign {_call}";
         }
 
+        if (_canTransmit && !Ax25Mode)
+        {
+            // The callsign is this program's address. Without this, a station sending to one that only listens never finds it and stays at the slowest rate. AX.25 always replies, so there it would only be a burst in the way of the reply.
+            _host.AddOwnAddress(_from);
+        }
+
         _startedTimestamp = _time.GetTimestamp();
         _trafficStart = _startedTimestamp;
         _replier = Ax25Mode ? Task.CompletedTask : Task.Run(AnswerEchoesAsync);
