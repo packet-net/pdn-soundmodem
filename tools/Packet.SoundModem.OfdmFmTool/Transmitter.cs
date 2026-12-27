@@ -53,6 +53,9 @@ internal sealed class Transmitter : IAsyncDisposable
         _releaseFailed = releaseFailed;
     }
 
+    /// <summary>Told when the PTT is keyed (true) or released (false), after it has been. It must return promptly.</summary>
+    public Action<bool>? KeyedChanged { get; init; }
+
     /// <summary>What is printed when the PTT would not unkey.</summary>
     internal const string ReleaseFailedLine = "PTT release failed: check the radio";
 
@@ -106,6 +109,7 @@ internal sealed class Transmitter : IAsyncDisposable
         }
 
         _releaseConfirmed = true;
+        KeyedChanged?.Invoke(false);
         return true;
     }
 
@@ -142,6 +146,8 @@ internal sealed class Transmitter : IAsyncDisposable
             TimeSpan allowed = _keyUpLimit;
             _limit = _time.CreateTimer(_ => Expire(keyup, allowed), null, allowed, Timeout.InfiniteTimeSpan);
         }
+
+        KeyedChanged?.Invoke(true);
     }
 
     private void Unkeyed()
@@ -154,6 +160,7 @@ internal sealed class Transmitter : IAsyncDisposable
         }
 
         _releasable.Unkey();
+        KeyedChanged?.Invoke(false);
     }
 
     private void Expire(long keyup, TimeSpan allowed)

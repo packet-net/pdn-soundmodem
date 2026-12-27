@@ -31,7 +31,7 @@ internal static class Runner
 {
     private const int Rate = 48000;
 
-    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null, Action<Transmitter>? afterIdentification = null, IAlsaMixer? testMixer = null, IToneTerminal? terminal = null, Func<IReadOnlyList<RadioInterface>>? cards = null, string? levelDirectory = null, TimeSpan? settle = null)
+    public static async Task<int> RunAsync(ToolOptions options, TimeProvider time, Stopping stopping, Action<string> console, Func<string, DeviceSettings, StationDevice>? deviceFactory = null, Func<string, string?>? environment = null, Func<IChannelBusySource>? carrierOpener = null, Action<Transmitter>? afterIdentification = null, IAlsaMixer? testMixer = null, IToneTerminal? terminal = null, Func<IReadOnlyList<RadioInterface>>? cards = null, string? levelDirectory = null, TimeSpan? settle = null, LiveScreen? live = null)
     {
         FileStream? logFile = null;
         StreamWriter? fileWriter = null;
@@ -50,11 +50,11 @@ internal static class Runner
         }
 
         Action<string>[] sinks = fileWriter is null ? [console] : [console, fileWriter.WriteLine];
-        await using var log = new StampedLog(time, sinks);
+        await using var log = new StampedLog(time, sinks) { Routine = live is null ? null : live.RoutineLine };
         log.Write(Versions.Line());
         try
         {
-            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener, afterIdentification, testMixer, terminal, cards ?? CardKey.Discover, levelDirectory ?? SavedLevelStore.DefaultMachineDirectory, settle ?? ToneLevel.Settle);
+            return await RunOpenAsync(options, time, stopping, log, deviceFactory, environment ?? Environment.GetEnvironmentVariable, carrierOpener, afterIdentification, testMixer, terminal, cards ?? CardKey.Discover, levelDirectory ?? SavedLevelStore.DefaultMachineDirectory, settle ?? ToneLevel.Settle, live);
         }
         finally
         {
@@ -109,7 +109,7 @@ internal static class Runner
         return owned;
     }
 
-    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener, Action<Transmitter>? afterIdentification, IAlsaMixer? testMixer, IToneTerminal? terminal, Func<IReadOnlyList<RadioInterface>> cards, string levelDirectory, TimeSpan settle)
+    private static async Task<int> RunOpenAsync(ToolOptions options, TimeProvider time, Stopping stopping, StampedLog log, Func<string, DeviceSettings, StationDevice>? deviceFactory, Func<string, string?> environment, Func<IChannelBusySource>? carrierOpener, Action<Transmitter>? afterIdentification, IAlsaMixer? testMixer, IToneTerminal? terminal, Func<IReadOnlyList<RadioInterface>> cards, string levelDirectory, TimeSpan settle, LiveScreen? live)
     {
         bool canTransmit = options.Ptt is not null;
         PttConfig? pttConfig = null;
@@ -257,14 +257,23 @@ internal static class Runner
         var transmitter = new Transmitter(opened.Ptt, time, stalled =>
         {
             log.Write(stalled);
+            live?.View.Fault("AUDIO FAULT");
             faulted = true;
             ShutdownDeadline.CancelRun(cancellation);
-        }, log.Write);
+        }, log.Write)
+        {
+            KeyedChanged = live is null ? null : live.View.Keyed,
+        };
         stopping.Arm(() => transmitter.Release(), log.Write, releaseBeforeSay: options.Verb is not (Verb.Answer or Verb.Call), () => transmitter.ReleaseConfirmed);
         EventHandler exitRelease = (_, _) => transmitter.Release();
         UnhandledExceptionEventHandler crashRelease = (_, _) => transmitter.Release();
         AppDomain.CurrentDomain.ProcessExit += exitRelease;
         AppDomain.CurrentDomain.UnhandledException += crashRelease;
+        // After the releases, which run first: the terminal is given back on the way out of any exit or crash.
+        EventHandler exitScreen = (_, _) => live?.Close();
+        UnhandledExceptionEventHandler crashScreen = (_, _) => live?.Close();
+        AppDomain.CurrentDomain.ProcessExit += exitScreen;
+        AppDomain.CurrentDomain.UnhandledException += crashScreen;
         Thread? listening = null;
         AudioRecorder? recorder = null;
         OfdmFmStationHost? host = null;
@@ -292,6 +301,7 @@ internal static class Runner
             // tone prints one line for a PTT that will not unkey, which is the transmitter's, and none for a keyup refused because a stop had released it.
             channel.PttFailed += failure =>
             {
+                live?.View.Fault("PTT FAULT");
                 if (options.Verb != Verb.Tone || !(transmitter.UnkeyFailed || failure.Message == ReleasablePtt.Refusal))
                 {
                     log.Write($"ptt: {failure.Message}");
@@ -320,6 +330,7 @@ internal static class Runner
                             log.Write($"transmit: the audio output failed: {failed.Exception!.GetBaseException().Message}");
                         }
 
+                        live?.View.Fault("AUDIO FAULT");
                         faulted = true;
                         cancellation.Cancel();
                     },
@@ -368,7 +379,8 @@ internal static class Runner
             ReceiveLevelSetter? receiveLevel = opened.AlsaIn is null && captureMixer is null ? null : new ReceiveLevelSetter(captureMixer, Rate, log.Write);
             host.ReceiveLevel = receiveLevel;
 
-            session = new ToolSession(host, options.Call, options.To, options.Detail, canTransmit, log, time, note) { Ax25Mode = options.Verb is Verb.Answer or Verb.Call };
+            session = new ToolSession(host, options.Call, options.To, options.Detail, canTransmit, log, time, note) { Ax25Mode = options.Verb is Verb.Answer or Verb.Call, Live = live?.View };
+            live?.View.Attach(host, countDatagrams: !session.Ax25Mode);
             if (session.Start() is string notReady)
             {
                 log.Write(notReady);
@@ -393,9 +405,12 @@ internal static class Runner
             station.Faulted += fault =>
             {
                 log.Write(fault.Reason);
+                live?.View.Fault("AUDIO FAULT");
                 faulted = true;
                 ShutdownDeadline.CancelRun(cancellation);
             };
+            live?.View.Starting(receiveLevel is not null);
+            live?.Open();
             listening = new Thread(station.Run) { IsBackground = true, Name = "receive" };
             listening.Start();
 
@@ -405,6 +420,7 @@ internal static class Runner
                 {
                     // An input that gives no samples never completes it; the receive loop's starvation watch ends the run and says so.
                     await receiveLevel.Completed.WaitAsync(cancellation.Token);
+                    live?.View.Starting(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -416,11 +432,12 @@ internal static class Runner
             switch (options.Verb)
             {
                 case Verb.Answer or Verb.Call:
-                    ax25 = new Ax25Link(host, options.Call, time, log);
+                    ax25 = new Ax25Link(host, options.Call, time, log) { Live = live?.View };
                     await ax25.StartAsync();
+                    live?.View.Expect(options.Verb == Verb.Call);
                     code = options.Verb == Verb.Answer
                         ? await ax25.AnswerAsync(cancellation.Token, options.Once, stopping.AtOnce)
-                        : await ax25.CallAsync(options.To!, options.Get, options.Get is null ? Console.In : null, cancellation.Token, stopping.AtOnce);
+                        : await ax25.CallAsync(options.To!, options.Get, options.Get is null ? live?.Input(Console.In) ?? Console.In : null, cancellation.Token, stopping.AtOnce);
                     break;
                 case Verb.Listen:
                     await session.ListenAsync(cancellation.Token);
@@ -446,6 +463,7 @@ internal static class Runner
         {
             // The order matters: release the PTT before anything else (the transmitter waits for its loop for a bounded time after), then stop the receiver and close the devices the loops were using.
             await transmitter.DisposeAsync();
+            live?.Close();
             await cancellation.CancelAsync();
             await running.CancelAsync();
             listening?.Join(TimeSpan.FromSeconds(5));
@@ -480,6 +498,8 @@ internal static class Runner
 
             AppDomain.CurrentDomain.ProcessExit -= exitRelease;
             AppDomain.CurrentDomain.UnhandledException -= crashRelease;
+            AppDomain.CurrentDomain.ProcessExit -= exitScreen;
+            AppDomain.CurrentDomain.UnhandledException -= crashScreen;
             stopping.Dispose();
         }
     }

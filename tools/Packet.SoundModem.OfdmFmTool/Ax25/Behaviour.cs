@@ -131,7 +131,8 @@ internal sealed class RepeatCounter(int modulus = 8)
     }
 
     /// <summary>An I frame was sent with this sequence number.</summary>
-    public void Sent(int sequence)
+    /// <returns>True when it was new, false for a repeat.</returns>
+    public bool Sent(int sequence)
     {
         lock (_gate)
         {
@@ -139,11 +140,11 @@ internal sealed class RepeatCounter(int modulus = 8)
             if (sequence == _next)
             {
                 _next = (_next + 1) % modulus;
+                return true;
             }
-            else
-            {
-                _repeated++;
-            }
+
+            _repeated++;
+            return false;
         }
     }
 }

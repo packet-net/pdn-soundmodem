@@ -75,6 +75,9 @@ internal sealed record ToolOptions
 
     public bool Detail { get; init; }
 
+    /// <summary>A status display on the terminal in place of the scrolling log.</summary>
+    public bool Live { get; init; }
+
     public string? LogFile { get; init; }
 
     public string? RecordFile { get; init; }
@@ -155,6 +158,7 @@ internal static class CommandLine
         var values = new Dictionary<string, string>();
         bool detail = false;
         bool once = false;
+        bool live = false;
         var words = new List<string>();
         for (int i = 1; i < args.Count; i++)
         {
@@ -173,6 +177,10 @@ internal static class CommandLine
             if (arg == "--detail")
             {
                 detail = true;
+            }
+            else if (arg == "--live")
+            {
+                live = true;
             }
             else if (arg == "--once")
             {
@@ -207,6 +215,11 @@ internal static class CommandLine
         if (once && verb != Verb.Answer)
         {
             return ParseResult.Fail($"--once does not apply to {args[0]}{SeeHelp}");
+        }
+
+        if (live && verb is (Verb.Tone or Verb.Send))
+        {
+            return ParseResult.Fail($"--live does not apply to {args[0]}{SeeHelp}");
         }
 
         if (detail && verb == Verb.Tone)
@@ -439,6 +452,7 @@ internal static class CommandLine
             OccupiedBandwidthKhz = occupiedBandwidthKhz,
             Once = once,
             Detail = detail,
+            Live = live,
             LogFile = values.GetValueOrDefault("--log"),
             RecordFile = values.GetValueOrDefault("--record"),
             RunLogFile = values.GetValueOrDefault("--runlog"),

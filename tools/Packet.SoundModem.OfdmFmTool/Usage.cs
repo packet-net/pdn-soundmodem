@@ -53,6 +53,8 @@ internal static class Usage
                            no cap. Until calibration, the limits assume 5.85 kHz
                            peak deviation and the trace says the cap is unverified.
           --detail         Trace in detail.
+          --live           A status display in place of the scrolling log: listen, ping,
+                           traffic, answer, call.
           --log FILE       Append every line to FILE.
           --record FILE    Write the received audio to FILE, 48 kHz mono WAV.
           --runlog FILE    Append JSON Lines records, one per burst or attempt, to FILE.

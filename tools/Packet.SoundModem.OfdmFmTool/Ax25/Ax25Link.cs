@@ -44,6 +44,9 @@ internal sealed class Ax25Link : IAsyncDisposable
         set => _tuning.TuningOverride = value;
     }
 
+    /// <summary>The status display to tell of the data each way and the timer's expiries, or null for none.</summary>
+    internal LiveView? Live { get; init; }
+
     /// <summary>How many T1 expiries the stack has reported on either session.</summary>
     internal long TimerExpiries => Interlocked.Read(ref _t1Expiries);
 
@@ -470,12 +473,21 @@ internal sealed class Ax25Link : IAsyncDisposable
 
     private void Configure(Ax25Session session)
     {
-        session.DataLinkSignalEmitted += (_, signal) => _onSignal?.Invoke(session, signal);
+        session.DataLinkSignalEmitted += (_, signal) =>
+        {
+            if (signal is DataLinkDataIndication data)
+            {
+                Live?.DataReceived(data.Info.Length);
+            }
+
+            _onSignal?.Invoke(session, signal);
+        };
         session.TransitionFired += (_, _) =>
         {
             if (session.CurrentTrigger is T1Expiry)
             {
                 Interlocked.Increment(ref _t1Expiries);
+                Live?.Retry();
                 T1Expired?.Invoke();
                 LogTimerExpiry(session);
             }
@@ -513,9 +525,10 @@ internal sealed class Ax25Link : IAsyncDisposable
         if (e.Direction == FrameDirection.Transmitted && e.Frame.FrameType == Ax25FrameType.I)
         {
             string peer = e.Frame.Destination.Callsign.ToString();
-            if (_counters.TryGetValue(peer, out RepeatCounter? counter))
+            if (_counters.TryGetValue(peer, out RepeatCounter? counter)
+                && counter.Sent(Convert.ToInt32((object?)e.Frame.Ns ?? 0, CultureInfo.InvariantCulture)))
             {
-                counter.Sent(Convert.ToInt32((object?)e.Frame.Ns ?? 0, CultureInfo.InvariantCulture));
+                Live?.DataSent(e.Frame.Info.Length);
             }
         }
     }
