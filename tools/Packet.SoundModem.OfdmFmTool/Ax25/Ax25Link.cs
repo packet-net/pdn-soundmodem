@@ -24,6 +24,7 @@ internal sealed class Ax25Link : IAsyncDisposable
     private readonly ModemFramePort _port;
     private readonly OfdmFmStationHost _host;
     private readonly OfdmFmLinkTuning _tuning;
+    private readonly LostBurstRecovery _recovery;
     private readonly StampedLog _log;
     private readonly Callsign _call;
     private readonly string _callText;
@@ -76,6 +77,8 @@ internal sealed class Ax25Link : IAsyncDisposable
                 Say($"Modem refused a frame: {reason}");
             }
         };
+        _recovery = new LostBurstRecovery(_call, _port, Transport, Say);
+        host.BurstNotDecoded += OnBurstNotDecoded;
     }
 
     /// <summary>Every line this link has written, as it was written (the log's own queue is written out later).</summary>
@@ -122,6 +125,7 @@ internal sealed class Ax25Link : IAsyncDisposable
                 case DataLinkConnectIndication:
                     _counters[peer] = new RepeatCounter(session.Context.IsExtended ? 128 : 8);
                     _tuning.Attach(session);
+                    _recovery.Attach(session);
                     _tuning.Retune(session);
                     var behaviour = new AnswerBehaviour(
                         _callText,
@@ -146,6 +150,7 @@ internal sealed class Ax25Link : IAsyncDisposable
                 case DataLinkDisconnectIndication or DataLinkDisconnectConfirm:
                     Say($"Disconnected from {peer}");
                     _tuning.Detach(session);
+                    _recovery.Detach(session);
                     if (behaviours.TryRemove(session, out _))
                     {
                         ended.TrySetResult();
@@ -216,6 +221,7 @@ internal sealed class Ax25Link : IAsyncDisposable
                     link = session;
                     _counters[remote.ToString()] = new RepeatCounter(session.Context.IsExtended ? 128 : 8);
                     _tuning.Attach(session);
+                    _recovery.Attach(session);
                     _tuning.Retune(session);
                     Say($"Connected to {to}");
                     connected.TrySetResult();
@@ -259,6 +265,7 @@ internal sealed class Ax25Link : IAsyncDisposable
                 case DataLinkDisconnectIndication or DataLinkDisconnectConfirm:
                     Say($"Disconnected from {to}");
                     _tuning.Detach(session);
+                    _recovery.Detach(session);
                     closed.TrySetResult(null);
                     break;
                 case DataLinkErrorIndication error:
@@ -410,6 +417,9 @@ internal sealed class Ax25Link : IAsyncDisposable
     /// <summary>The stack's counts of the I frames it sent to a peer and how many were repeats.</summary>
     internal (long Sent, long Repeated) CountsFor(string peer) => _counters.TryGetValue(peer, out RepeatCounter? counter) ? counter.Counts : (0, 0);
 
+    /// <summary>The sessions the stack holds, for a test.</summary>
+    internal IReadOnlyList<Ax25Session> Sessions => _listener?.ActiveSessions ?? [];
+
     /// <summary>T1 expiries this link's sessions have seen, for the bracket proof.</summary>
     internal long T1Expiries => Interlocked.Read(ref _t1Expiries);
 
@@ -432,8 +442,11 @@ internal sealed class Ax25Link : IAsyncDisposable
     private void OnTransmitted(TransmittedEvent e)
     {
         // The tuning has already set this burst's retry time: its handler was subscribed before this one.
+        _recovery.Transmitted(e.Address);
         BurstTransmitted?.Invoke(e);
     }
+
+    private void OnBurstNotDecoded(BurstNotDecodedEvent e) => _recovery.NotDecoded(e.Address);
 
     /// <summary>Raised on the stack's thread for each T1 expiry, before the stack acts on it. For the bracket proof.</summary>
     internal event Action? T1Expired;
@@ -448,6 +461,8 @@ internal sealed class Ax25Link : IAsyncDisposable
         }
 
         _host.Transmitted -= OnTransmitted;
+        _host.BurstNotDecoded -= OnBurstNotDecoded;
+        _recovery.Dispose();
         _tuning.Dispose();
         await Transport.DisposeAsync().ConfigureAwait(false);
         _port.Dispose();
@@ -487,6 +502,7 @@ internal sealed class Ax25Link : IAsyncDisposable
 
     private void OnFrameTraced(object? sender, Ax25FrameEventArgs e)
     {
+        _recovery.Observe(e.Direction == FrameDirection.Transmitted, e.Frame);
         FrameObserved?.Invoke(e.Direction == FrameDirection.Transmitted, e.Frame);
         if (e.Direction == FrameDirection.Transmitted && e.Frame.IsCommand && e.Frame.PollFinal)
         {

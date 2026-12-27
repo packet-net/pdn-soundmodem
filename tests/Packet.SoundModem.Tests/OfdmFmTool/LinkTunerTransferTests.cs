@@ -1,5 +1,6 @@
 using AwesomeAssertions;
 using M0LTE.OfdmFm;
+using Packet.Ax25;
 using Packet.SoundModem.Modems.OfdmFmStation;
 using Packet.SoundModem.Tests.Modems.OfdmFmStation;
 using M0LTE.OfdmFm.Hosting;
@@ -69,12 +70,10 @@ public class LinkTunerTransferTests
             after.WrongT1Expiries.Should().Be(0, $"stepped seed {seed}: no timer expires before a reply that was on its way");
         }
 
-        // The tuner's T1 is longer than the old guess's (13.4 s against 10 s at the stepped-down rate) because it covers a full reply burst and a Raspberry Pi 4's decode of each burst, which this bench, decoding at once, does
-        // not need, so each genuine expiry recovers later. On 25 December 2026 against published M0LTE.OfdmFm 0.9.0 the old guess expires 45 times and repeats 663 frames over the grid (3385.53 B/s), the tuner 64 times and
-        // 640 frames (3265.45 B/s), 3.55 percent below; before 0.9.0 both expired 68 times and repeated 647 frames, 1.29 percent below (3083.37 against 3123.77 B/s). The library's first-contact probe can now only lower the
-        // rate estimate and its carrier-sense floor on joining a busy channel changed, so the simulated links take a different rate path; every seed still completes with no wrong expiries or collisions, the tuner repeats no more
-        // and its extra genuine expiries cost its deliberately longer T1. 4 percent holds the measured 3.55 percent with room and still catches a slower window or a timer much longer than the deliberate one.
-        afterTotal.Should().BeGreaterThanOrEqualTo(beforeTotal * 0.96, "the 32-seed delivered total is within 4 percent of the old guess, the cost of the tuner's deliberately longer timer on the genuine expiries");
+        // The peer reports the window it could not decode when the rate steps down, and the link sends it again at once, so neither side's T1 runs out: both deliver about 5063 B/s over the grid with 640 frames repeated. Before
+        // that the old guess expired 45 times (3385.53 B/s) and the tuner, whose T1 is longer because it covers a full reply burst and a Raspberry Pi 4's decode of each burst, 64 times (3265.45 B/s). 4 percent still catches a
+        // slower window.
+        afterTotal.Should().BeGreaterThanOrEqualTo(beforeTotal * 0.96, "the 32-seed delivered total is within 4 percent of the old guess");
         afterRepeats.Should().BeLessThanOrEqualTo(beforeRepeats, "over the 32 seeds the tuner sends no more frames twice than the old guess");
         results.Sum(r => r.After.T1Expiries).Should().BeLessThanOrEqualTo(results.Sum(r => r.Before.T1Expiries) + results.Count, "the caller's expiry after a lost window is at most one more per seed than the old guess");
         results.Sum(r => r.After.Polls).Should().BeLessThanOrEqualTo(results.Sum(r => r.Before.Polls) + results.Count, "each such expiry is one poll");
@@ -84,15 +83,14 @@ public class LinkTunerTransferTests
     /// The wrong-expiry count catches a timer shorter than the turn and leaves the genuine expiries out. T1 is set to <paramref name="t1Milliseconds"/> once the link is located, with the old guess's window; the transfer still
     /// completes, and the expiries and the ones counted wrong are pinned. On the clean path with M0LTE.OfdmFm main, 100 ms runs out once, before a reply that was coming. Since M0LTE.OfdmFm 0.8.3 reads a header within a 77 ms detector
     /// step and answers as soon as the channel clears, the reply's carrier comes, and the transport holds T1, within 150 ms of the end of the burst: 150 ms to 800 ms never run out on clean seeds 1 to 4, and the 150 ms row pins that. (On 0.8.2 a 250 ms
-    /// timer still ran out there.) On the stepped path with published M0LTE.OfdmFm 0.9.0, 400 ms has one expiry on seed 6 and one on seed 3, all genuine after the lost window and not counted. On 25 December 2026 the
-    /// published 0.9.0 package moved both rows from two expiries to one (seed 3 and seed 6, still zero wrong and transfers complete) because its first-contact probe can now only lower the rate estimate and its carrier-sense floor
-    /// on joining a busy channel changed, so the simulated links take a different path.
+    /// timer still ran out there.) On the stepped path the peer
+    /// reports the window it could not decode and it goes again at once, so 400 ms never runs out either. An expiry after a window that was never heard is in <see cref="A_T1_that_runs_out_after_a_window_never_heard_is_not_counted_wrong"/>.
     /// </summary>
     [Theory]
     [InlineData(100, false, 1, 1, 1)]
     [InlineData(150, false, 1, 0, 0)]
-    [InlineData(400, true, 3, 1, 0)] // 25 December 2026: was 2 expiries, now 1 with published M0LTE.OfdmFm 0.9.0; changed rate path, zero wrong, transfer completes.
-    [InlineData(400, true, 6, 1, 0)] // 25 December 2026: was 2 expiries, now 1 with published M0LTE.OfdmFm 0.9.0; changed rate path, zero wrong, transfer completes.
+    [InlineData(400, true, 3, 0, 0)]
+    [InlineData(400, true, 6, 0, 0)]
     public async Task A_T1_shorter_than_the_turn_is_counted_as_expiring_before_a_reply_on_its_way(int t1Milliseconds, bool impaired, int seed, int expiries, int wrong)
     {
         await using var bench = new Ax25Bench(noiseSeed: seed, stationSeed: seed);
@@ -102,14 +100,8 @@ public class LinkTunerTransferTests
             bench.NoiseFor = (side, keyup) => ReferenceEquals(side, bench.Answerer) && keyup >= 4 ? 0.1 : 0;
         }
 
-        Tuning Short(LinkStateEvent? state)
-        {
-            Tuning guess = OldGuess(state);
-            return guess.T1V == LinkTuner.FirstContactT1 ? guess : guess with { T1V = TimeSpan.FromMilliseconds(t1Milliseconds) };
-        }
-
-        bench.Caller.Link.TuningOverride = Short;
-        bench.Answerer.Link.TuningOverride = Short;
+        bench.Caller.Link.TuningOverride = ShortT1(t1Milliseconds);
+        bench.Answerer.Link.TuningOverride = ShortT1(t1Milliseconds);
         TransferResult run = await bench.TransferAsync(5000);
         Report($"{t1Milliseconds} ms T1, {(impaired ? "stepped" : "clean")} seed {seed}", run, run);
 
@@ -117,6 +109,36 @@ public class LinkTunerTransferTests
         run.T1Expiries.Should().Be(expiries, $"a {t1Milliseconds} ms T1 on seed {seed}");
         run.WrongT1Expiries.Should().Be(wrong, $"a {t1Milliseconds} ms T1 on seed {seed}: these expiries came before a reply on its way");
     }
+
+    [Fact]
+    public async Task A_T1_that_runs_out_after_a_window_never_heard_is_not_counted_wrong()
+    {
+        await using var bench = new Ax25Bench();
+        await bench.StartAsync();
+        bool erased = false;
+        bench.HarmBursts(bench.Answerer, frames =>
+        {
+            bool now = !erased && frames.Count(f => f.FrameType == Ax25FrameType.I) > 1;
+            erased |= now;
+            return now ? Harm.Erase : Harm.None;
+        });
+        bench.Caller.Link.TuningOverride = ShortT1(400);
+        bench.Answerer.Link.TuningOverride = ShortT1(400);
+
+        TransferResult run = await bench.TransferAsync(5000);
+
+        run.Completed.Should().BeTrue();
+        bench.Answerer.T1Expiries.Should().Be(1, "nothing reports a burst that was never heard");
+        bench.Caller.T1Expiries.Should().Be(1, "the acknowledgement of its request was in the same burst");
+        run.WrongT1Expiries.Should().Be(0, "no reply was on its way");
+    }
+
+    /// <summary>The old guess with T1 replaced once the link is located.</summary>
+    private static Func<LinkStateEvent?, Tuning> ShortT1(int milliseconds) => state =>
+    {
+        Tuning guess = OldGuess(state);
+        return guess.T1V == LinkTuner.FirstContactT1 ? guess : guess with { T1V = TimeSpan.FromMilliseconds(milliseconds) };
+    };
 
     [Fact]
     public async Task A_two_way_transfer_on_eight_seeds_is_no_slower_each_way_and_has_no_more_wrong_expiries_than_the_old_guess()
