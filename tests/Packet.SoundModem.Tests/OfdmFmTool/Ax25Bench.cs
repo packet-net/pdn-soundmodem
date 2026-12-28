@@ -427,6 +427,16 @@ internal sealed class Ax25Bench : IAsyncDisposable
     }
 
     /// <summary>
+    /// Pumps until <paramref name="command"/>, the call or the <c>answer --once</c> running at <paramref name="side"/>, has ended. Once that station's link is over and it owes the channel nothing, only a thread is left to wait for, and the clocks stand still for it:
+    /// pumped through that wait they run on by minutes on a loaded machine, and both stations then transmit of their own accord, at once.
+    /// </summary>
+    public async Task PumpToEndAsync(Side side, Task command, string because)
+    {
+        await PumpAsync(() => command.IsCompleted || (side.Link.Transport.Idle && side.Link.Said.Any(line => line.StartsWith("Disconnected from", StringComparison.Ordinal))), because);
+        await Eventually.CompletesAsync(command, because);
+    }
+
+    /// <summary>
     /// A call of <paramref name="bytes"/> bytes from the caller to the answerer, run to the end of the link; the counters are the bench's, so use one bench per call. Under <see cref="CollisionModel.Strict"/> a collision (two radios keyed at once)
     /// ends the run where it happens: it is counted, recovery from it is not simulated (which radio's audio is written first is the thread scheduler's), and the run is reported as not completed with no throughput, not as a failed transfer.
     /// Under <see cref="CollisionModel.Lose"/> both bursts are lost and the run goes on. Elapsed time is the caller's sample clock; during an overlap each station's clock runs through the other's audio as silence, so overlap time counts twice and a run with collisions reads somewhat slow.
@@ -440,7 +450,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
         bool collided = false;
         try
         {
-            await PumpAsync(() => calling.IsCompleted, "the transfer and the link to end");
+            await PumpToEndAsync(Caller, calling, "the transfer and the link to end");
         }
         catch (InvalidOperationException e) when (e.Message.Contains("two radios on one timeline", StringComparison.Ordinal))
         {

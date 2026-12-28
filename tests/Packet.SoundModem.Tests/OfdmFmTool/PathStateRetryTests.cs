@@ -46,7 +46,7 @@ public class PathStateRetryTests
         Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
         Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", 20000, null, stop.Token);
 
-        await bench.PumpAsync(() => calling.IsCompleted, "the transfer");
+        await bench.PumpToEndAsync(bench.Caller, calling, "the transfer");
 
         (await calling).Should().Be(0);
         bench.Caller.Link.Said.Should().Contain(
