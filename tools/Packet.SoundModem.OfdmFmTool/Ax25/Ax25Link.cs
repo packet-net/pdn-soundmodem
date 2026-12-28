@@ -96,7 +96,7 @@ internal sealed class Ax25Link : IAsyncDisposable
     /// <summary>The adapter, for a bench that waits for the stack to be at rest.</summary>
     internal ModemAx25Transport Transport { get; }
 
-    /// <summary>How long <c>answer --once</c> waits, after its session has ended, for what it still owes the channel (the reply to the caller's DISC) to go on air.</summary>
+    /// <summary>How long <c>answer --once</c> and a call wait, after the session has ended, for what they still owe the channel (the reply to the other end's DISC) to go on air.</summary>
     internal static readonly TimeSpan ReplyGrace = TimeSpan.FromSeconds(10);
 
     /// <summary>How long a call that is asked to stop waits for the answer to its DISC before it gives up.</summary>
@@ -120,28 +120,35 @@ internal sealed class Ax25Link : IAsyncDisposable
     {
         var behaviours = new ConcurrentDictionary<Ax25Session, AnswerBehaviour>();
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        object? redialled = null;
+
+        void Connected(Ax25Session session, string peer)
+        {
+            _counters[peer] = new RepeatCounter(session.Context.IsExtended ? 128 : 8);
+            _tuning.Attach(session);
+            _recovery.Attach(session);
+            _tuning.Retune(session);
+            var behaviour = new AnswerBehaviour(
+                _callText,
+                bytes =>
+                {
+                    _tuning.Retune(session);
+                    session.PostEvent(new DlDataRequest(bytes, Ax25Frame.PidNoLayer3));
+                },
+                () => session.PostEvent(new DlDisconnectRequest()),
+                () => _counters.TryGetValue(peer, out RepeatCounter? counter) ? counter.Counts : (0, 0));
+            behaviours[session] = behaviour;
+            Say($"Connected from {peer}");
+            behaviour.Connected();
+        }
+
         _onSignal = (session, signal) =>
         {
             string peer = session.Context.Remote.ToString();
             switch (signal)
             {
-                case DataLinkConnectIndication:
-                    _counters[peer] = new RepeatCounter(session.Context.IsExtended ? 128 : 8);
-                    _tuning.Attach(session);
-                    _recovery.Attach(session);
-                    _tuning.Retune(session);
-                    var behaviour = new AnswerBehaviour(
-                        _callText,
-                        bytes =>
-                        {
-                            _tuning.Retune(session);
-                            session.PostEvent(new DlDataRequest(bytes, Ax25Frame.PidNoLayer3));
-                        },
-                        () => session.PostEvent(new DlDisconnectRequest()),
-                        () => _counters.TryGetValue(peer, out RepeatCounter? counter) ? counter.Counts : (0, 0));
-                    behaviours[session] = behaviour;
-                    Say($"Connected from {peer}");
-                    behaviour.Connected();
+                case DataLinkConnectIndication when redialled is null || !ReferenceEquals(session.CurrentTrigger, redialled):
+                    Connected(session, peer);
                     break;
                 case DataLinkDataIndication data:
                     if (behaviours.TryGetValue(session, out AnswerBehaviour? known))
@@ -159,6 +166,12 @@ internal sealed class Ax25Link : IAsyncDisposable
                         ended.TrySetResult();
                     }
 
+                    break;
+                case DataLinkErrorIndication { Code: "F" }:
+                    // The peer called again on a link that was up here: its program was killed and restarted, and never disconnected. The stack resets the link, and gives a connect indication as well only if it had frames
+                    // unacknowledged (AX.25 2.2 figures C4.4 and C4.5). Without this the new caller gets no banner, and its --get takes the first line of the data for one.
+                    redialled = session.CurrentTrigger;
+                    Connected(session, peer);
                     break;
                 case DataLinkErrorIndication error:
                     // A DL-ERROR indication is information, not the end of the link: the session stays Connected and its own recovery carries on
@@ -194,7 +207,7 @@ internal sealed class Ax25Link : IAsyncDisposable
 
     /// <summary>
     /// Connects to <paramref name="to"/>. With <paramref name="get"/>, asks for that many bytes, times them, prints the throughput and the frames sent again, and disconnects. Without it, sends each line of
-    /// <paramref name="input"/> and prints each line that arrives, until the link goes or <paramref name="stop"/> is cancelled.
+    /// <paramref name="input"/> and prints each line that arrives, until the link goes or <paramref name="stop"/> is cancelled. At the end of the input it disconnects once the other end has acknowledged every line.
     /// </summary>
     /// <remarks>
     /// Stopped while connected, the call sends a DISC and waits for the answer for at most <see cref="DisconnectGrace"/>; the transmitter must still be running for that. Stopped while dialling, it gives up at once.
@@ -204,14 +217,16 @@ internal sealed class Ax25Link : IAsyncDisposable
     public async Task<int> CallAsync(string to, int? get, TextReader? input, CancellationToken stop, CancellationToken atOnce = default)
     {
         Callsign remote = Callsign.Parse(to);
-        // Continuations run where these are completed, inside the stack's own dispatch: what the call does next is then done before the stack gives control back, which a bench can rely on.
+        // The continuation of this one runs where it is completed, inside the stack's own dispatch: what the call does next is then done before the stack gives control back, which a bench can rely on. Nothing there may block.
         var connected = new TaskCompletionSource();
-        var closed = new TaskCompletionSource<string?>();
+        // Not this one: what follows it is the end of the run, which must not hold the stack's thread and lock.
+        var closed = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var measurement = get is { } wanted ? new GetMeasurement(wanted, _time) : null;
         var lines = new LineAssembler();
         int outcome = 1;
         bool askedStats = false;
         Ax25Session? link = null;
+        TypedLines? typed = null;
 
         void Send(string text) => link!.PostEvent(new DlDataRequest(Encoding.ASCII.GetBytes(text), Ax25Frame.PidNoLayer3));
         void Disconnect() => link!.PostEvent(new DlDisconnectRequest());
@@ -221,6 +236,11 @@ internal sealed class Ax25Link : IAsyncDisposable
             switch (signal)
             {
                 case DataLinkConnectConfirm:
+                    if (measurement is null && input is not null && typed is null)
+                    {
+                        typed = new TypedLines(session, line => Say("> " + line));
+                    }
+
                     link = session;
                     _counters[remote.ToString()] = new RepeatCounter(session.Context.IsExtended ? 128 : 8);
                     _tuning.Attach(session);
@@ -271,6 +291,10 @@ internal sealed class Ax25Link : IAsyncDisposable
                     _recovery.Detach(session);
                     closed.TrySetResult(null);
                     break;
+                case DataLinkResetIndication when typed is not null:
+                    typed.Discarded();
+                    Say($"Link to {to} was reset: lines not yet delivered are lost");
+                    break;
                 case DataLinkErrorIndication error:
                     Say($"Link error with {to}: {error.Code}");
                     break;
@@ -296,15 +320,33 @@ internal sealed class Ax25Link : IAsyncDisposable
 
         Task? typing = null;
         using var typingStop = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        CancellationToken typingStopped = typingStop.Token;
 
         async Task TypeAsync()
         {
-            while (await input!.ReadLineAsync(typingStop.Token).ConfigureAwait(false) is { } line)
+            while (await input!.ReadLineAsync(typingStopped).ConfigureAwait(false) is { } line)
             {
+                // A line finished after the call has ended has nowhere to go: a blocked read takes no notice of the token.
+                if (typingStopped.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                typed!.Enter(line);
                 Send(line + "\r");
             }
 
-            Disconnect();
+            if (!typingStopped.IsCancellationRequested)
+            {
+                // A DISC throws away what has not been acknowledged. If the other end has gone, the stack's own retries run out and end the link.
+                typed!.WhenDelivered(() =>
+                {
+                    if (!typingStopped.IsCancellationRequested)
+                    {
+                        Disconnect();
+                    }
+                });
+            }
         }
 
         try
@@ -320,7 +362,10 @@ internal sealed class Ax25Link : IAsyncDisposable
 
             if (measurement is null && input is not null)
             {
-                typing = TypeAsync();
+                // On a thread of its own: this runs inside the stack's dispatch, under the session's lock, and Console.In blocks its caller until a line is entered, whatever its async methods say.
+                // The session takes posts from any thread.
+                typing = Task.Factory.StartNew(TypeAsync, CancellationToken.None, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default).Unwrap();
+                Typing = typing;
             }
 
             if (await Task.WhenAny(closed.Task, stopped.Task).ConfigureAwait(false) != closed.Task)
@@ -341,6 +386,9 @@ internal sealed class Ax25Link : IAsyncDisposable
             }
 
             string? reason = await closed.Task.ConfigureAwait(false);
+
+            // The caller of this stops the transmitter. When the other end disconnected, the UA it is waiting for has only just been queued.
+            await SettledAsync(ReplyGrace, atOnce).ConfigureAwait(false);
             if (reason is not null)
             {
                 Say($"Link to {to} lost: {reason}");
@@ -351,6 +399,8 @@ internal sealed class Ax25Link : IAsyncDisposable
         }
         finally
         {
+            typed?.Dispose();
+
             // The input may be a terminal that is waiting for a key: it is told to stop and not waited for.
             await typingStop.CancelAsync().ConfigureAwait(false);
             _ = typing?.ContinueWith(ended => _ = ended.Exception, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -358,6 +408,9 @@ internal sealed class Ax25Link : IAsyncDisposable
             // The dial is not waited for: one that was stopped may still be polling, and how it ended has been read above.
         }
     }
+
+    /// <summary>The loop that reads an interactive call's input, for a test; null until the link is up.</summary>
+    internal Task? Typing { get; private set; }
 
     /// <summary>The delay a call waiting for the answer to its DISC runs down: <paramref name="grace"/> on the stack's clock, ended at once by <paramref name="atOnce"/>. Armed before the DISC is posted, so a DISC on the wire means this is running.</summary>
     private Task ArmGrace(TimeSpan grace, CancellationToken atOnce, out CancellationTokenSource expiry)
@@ -529,6 +582,87 @@ internal sealed class Ax25Link : IAsyncDisposable
                 && counter.Sent(Convert.ToInt32((object?)e.Frame.Ns ?? 0, CultureInfo.InvariantCulture)))
             {
                 Live?.DataSent(e.Frame.Info.Length);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Follows the lines entered in a call through the stack: tells <paramref name="sent"/> of each when the stack has sent the last of it, and says when everything has been acknowledged.
+    /// The stack queues without limit and sends a window at a time, so a line entered may be a long way from sent.
+    /// </summary>
+    private sealed class TypedLines : IDisposable
+    {
+        private readonly Ax25Session _session;
+        private readonly Action<string> _sent;
+        private readonly ConcurrentQueue<string> _entered = new();
+
+        // The rest is only touched under the session's lock: its transitions and signals are raised inside it.
+        private readonly Queue<long> _lineEnds = new();
+        private long _queued;
+        private Action? _delivered;
+
+        public TypedLines(Ax25Session session, Action<string> sent)
+        {
+            _session = session;
+            _sent = sent;
+            session.TransitionFired += OnTransition;
+        }
+
+        /// <summary>A line is about to be posted to the session with a carriage return after it. From the one thread that posts them.</summary>
+        public void Enter(string line) => _entered.Enqueue(line);
+
+        /// <summary>Runs <paramref name="delivered"/> once, when everything posted has been acknowledged: at once if it has been.</summary>
+        public void WhenDelivered(Action delivered)
+        {
+            Volatile.Write(ref _delivered, delivered);
+            Check();
+        }
+
+        /// <summary>The stack has thrown away what it had queued.</summary>
+        public void Discarded()
+        {
+            for (; _lineEnds.Count > 0; _lineEnds.Dequeue())
+            {
+                _entered.TryDequeue(out _);
+            }
+        }
+
+        public void Dispose() => _session.TransitionFired -= OnTransition;
+
+        private void OnTransition(object? sender, TransitionSpec transition)
+        {
+            if (_session.CurrentTrigger is DlDataRequest request)
+            {
+                // A long line is posted as several requests; the last of them ends in the carriage return.
+                _queued++;
+                if (request.Data.Span is [.., (byte)'\r'])
+                {
+                    _lineEnds.Enqueue(_queued);
+                }
+            }
+
+            // In any other state the queue has been thrown away, or is waiting for the link to come back.
+            if (_session.CurrentState is "Connected" or "TimerRecovery")
+            {
+                long gone = _queued - _session.Context.IFrameQueue.Count;
+                while (_lineEnds.TryPeek(out long end) && end <= gone)
+                {
+                    _lineEnds.Dequeue();
+                    if (_entered.TryDequeue(out string? line))
+                    {
+                        _sent(line);
+                    }
+                }
+            }
+
+            Check();
+        }
+
+        private void Check()
+        {
+            if (Volatile.Read(ref _delivered) is not null && _session.AllSentDataAcknowledged)
+            {
+                Interlocked.Exchange(ref _delivered, null)?.Invoke();
             }
         }
     }

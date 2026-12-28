@@ -110,26 +110,32 @@ internal sealed class Ax25Bench : IAsyncDisposable
         Answerer.LedgerLock = _ledger;
         Watch(Caller, Answerer);
         Watch(Answerer, Caller);
-        if (collisions == CollisionModel.Lose)
-        {
-            Caller.Rig.Air.AllowOverlap = true;
-            Answerer.Rig.Air.AllowOverlap = true;
-            Caller.Rig.Air.OnKeyed = () => NoteKeyed(Caller, Answerer);
-            Answerer.Rig.Air.OnKeyed = () => NoteKeyed(Answerer, Caller);
-
-            if (sharedCarrier)
-            {
-                // The carrier indication each station is given of the other: busy from the other's key-down to its key-up.
-                Caller.Rig.Air.OnKeyed += () => Answerer.Rig.Host.IndicateCarrierForTests(true);
-                Answerer.Rig.Air.OnKeyed += () => Caller.Rig.Host.IndicateCarrierForTests(true);
-                Caller.Rig.Air.OnUnkey = () => Answerer.Rig.Host.IndicateCarrierForTests(false);
-                Answerer.Rig.Air.OnUnkey = () => Caller.Rig.Host.IndicateCarrierForTests(false);
-            }
-        }
+        _sharedCarrier = sharedCarrier;
+        ModelCollisions(Caller, Answerer);
+        ModelCollisions(Answerer, Caller);
         Caller.Link.AllBytesDelivered += () => Interlocked.CompareExchange(ref _deliveredAt, Caller.Rig.Host.SampleCount, -1);
     }
 
     private readonly CollisionModel _collisions;
+    private readonly bool _sharedCarrier;
+
+    private void ModelCollisions(Side self, Side other)
+    {
+        if (_collisions != CollisionModel.Lose)
+        {
+            return;
+        }
+
+        self.Rig.Air.AllowOverlap = true;
+        self.Rig.Air.OnKeyed = () => NoteKeyed(self, other);
+        if (_sharedCarrier)
+        {
+            // The carrier indication each station is given of the other: busy from the other's key-down to its key-up.
+            self.Rig.Air.OnKeyed += () => other.Rig.Host.IndicateCarrierForTests(true);
+            self.Rig.Air.OnUnkey = () => other.Rig.Host.IndicateCarrierForTests(false);
+        }
+    }
+
     private long _heardChunks;
     private long _silencedChunks;
     private long _deafChunks;
@@ -296,7 +302,24 @@ internal sealed class Ax25Bench : IAsyncDisposable
         }
     }
 
-    public Side Caller { get; }
+    public Side Caller { get; private set; }
+
+    /// <summary>
+    /// The program at the calling station ends, or is killed, and is started again: a new stack and a new modem that know nothing of the link, and not a word to the other end from the old ones. For a bench with nothing else set on its caller.
+    /// </summary>
+    public async Task RestartCallerAsync()
+    {
+        Side old = Caller;
+        await old.DisposeAsync();
+        Caller = new Side(old.Call, 13, 5, old.Clock.GetUtcNow(), 0, null, false, e => OnDecoded(Caller, e)) { Peer = Answerer, LedgerLock = _ledger };
+        Answerer.Peer = Caller;
+        Caller.Rig.Air.Timeline = _timeline;
+        Caller.Rig.Air.Radiated = chunk => Hear(Caller, Answerer, chunk);
+        Watch(Caller, Answerer);
+        ModelCollisions(Caller, Answerer);
+        ModelCollisions(Answerer, Caller);
+        await Caller.StartAsync();
+    }
 
     public Side Answerer { get; }
 
@@ -755,42 +778,84 @@ internal sealed class Ax25Bench : IAsyncDisposable
     }
 }
 
-/// <summary>Lines for an interactive call, given by the test when everything is at rest. A line given is taken up inline: the call sends it before <see cref="Say"/> returns.</summary>
+/// <summary>Lines for an interactive call, given by the test when everything is at rest. A line given is taken up inline: <see cref="Say"/> waits for the call to ask for one, and the call sends it before <see cref="Say"/> returns.</summary>
 internal sealed class ScriptedReader : TextReader
 {
-    private readonly Queue<string> _waiting = [];
+    private readonly object _gate = new();
     private TaskCompletionSource<string?>? _wanted;
 
     public override ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
     {
-        lock (_waiting)
+        lock (_gate)
         {
-            if (_waiting.TryDequeue(out string? line))
-            {
-                return new ValueTask<string?>(line);
-            }
-
             _wanted = new TaskCompletionSource<string?>();
+            System.Threading.Monitor.PulseAll(_gate);
             return new ValueTask<string?>(_wanted.Task);
         }
     }
 
     public void Say(string line)
     {
-        TaskCompletionSource<string?>? wanted;
-        lock (_waiting)
+        TaskCompletionSource<string?> wanted;
+        lock (_gate)
         {
+            // The call reads on a thread of its own, which may not have got here yet. The limit only turns "never" into a failure.
+            while (_wanted is null)
+            {
+                System.Threading.Monitor.Wait(_gate, TimeSpan.FromSeconds(60)).Should().BeTrue("the call asks for a line");
+            }
+
             wanted = _wanted;
             _wanted = null;
-            if (wanted is null)
-            {
-                _waiting.Enqueue(line);
-                return;
-            }
         }
 
         wanted.TrySetResult(line);
     }
+}
+
+/// <summary>A keyboard as <see cref="Console.In"/> is one: a read blocks its caller until a line is entered, and takes no notice of its token.</summary>
+internal sealed class BlockingReader : TextReader
+{
+    private readonly System.Collections.Concurrent.BlockingCollection<string> _entered = [];
+    private readonly Lock _gate = new();
+    private readonly List<TaskCompletionSource> _reads = [];
+    private int _begun;
+
+    /// <summary>Completes when read number <paramref name="number"/>, from 1, has been asked for: everything the call does with the line before it is done.</summary>
+    public Task Reading(int number)
+    {
+        lock (_gate)
+        {
+            while (_reads.Count < number)
+            {
+                _reads.Add(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+            }
+
+            return _reads[number - 1].Task;
+        }
+    }
+
+    public override ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
+    {
+        int number;
+        lock (_gate)
+        {
+            number = ++_begun;
+        }
+
+        _ = Reading(number);
+        lock (_gate)
+        {
+            _reads[number - 1].TrySetResult();
+        }
+
+        return new ValueTask<string?>(_entered.TryTake(out string? line, Timeout.Infinite, CancellationToken.None) ? line : null);
+    }
+
+    public void Say(string line) => _entered.Add(line);
+
+    /// <summary>The end of the input: Ctrl-D, or a pipe that has closed.</summary>
+    public void End() => _entered.CompleteAdding();
 }
 
 /// <summary>A clock whose timers are the inner clock's but whose wall time can be made to lag it, as a tick clock and the wall clock can disagree (an NTP step).</summary>

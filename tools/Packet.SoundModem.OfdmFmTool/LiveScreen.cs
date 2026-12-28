@@ -103,7 +103,7 @@ internal sealed class LiveScreen(LiveView view, Action<string> write, Func<(int 
         }
     }
 
-    /// <summary>The keyboard, for a call: each line entered leaves the typing row clear again.</summary>
+    /// <summary>The keyboard, for a call: each line entered leaves the typing row clear again. The call logs it when it is sent.</summary>
     public TextReader Input(TextReader keyboard) => typing ? new Typing(this, keyboard) : keyboard;
 
     private void Tick()
