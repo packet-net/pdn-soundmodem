@@ -221,15 +221,27 @@ public class LiveTests
     }
 
     [Fact]
-    public void A_terminal_that_has_stopped_taking_output_does_not_hold_up_the_close()
+    public async Task A_terminal_that_has_stopped_taking_output_does_not_hold_up_the_close()
     {
-        using var letGo = new ManualResetEventSlim();
+        var letGo = new ManualResetEventSlim();
+        var stuck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         bool stalled = false;
-        var screen = new LiveScreen(_view, _ => { if (stalled) { letGo.Wait(); } }, () => (80, 24), colour: false, typing: false, _clock);
+        void Write(string text)
+        {
+            if (Volatile.Read(ref stalled))
+            {
+                stuck.TrySetResult();
+                letGo.Wait();
+            }
+        }
+
+        var screen = new LiveScreen(_view, Write, () => (80, 24), colour: false, typing: false, _clock, closeWait: TimeSpan.Zero);
         screen.Open();
-        stalled = true;
+        Volatile.Write(ref stalled, true);
         screen.Close();
-        letGo.IsSet.Should().BeFalse("the close came back with its write still stuck");
+
+        // Only reached because the close came back: nothing lets the write go before this.
+        await stuck.Task;
         letGo.Set();
     }
 
@@ -253,7 +265,7 @@ public class LiveTests
     {
         var written = new List<string>();
         (int, int) size = (80, 24);
-        var screen = new LiveScreen(_view, written.Add, () => size, colour: false, typing: false, _clock);
+        var screen = new LiveScreen(_view, written.Add, () => size, colour: false, typing: false, _clock, Timeout.InfiniteTimeSpan);
         screen.Line("before");
         screen.RoutineLine("routine before");
         written.Should().Equal("before\n", "routine before\n");
@@ -291,7 +303,7 @@ public class LiveTests
     public async Task What_is_typed_keeps_its_place_and_the_row_is_clear_after_enter()
     {
         var written = new List<string>();
-        var screen = new LiveScreen(_view, written.Add, () => (80, 24), colour: false, typing: true, _clock);
+        var screen = new LiveScreen(_view, written.Add, () => (80, 24), colour: false, typing: true, _clock, Timeout.InfiniteTimeSpan);
         TextReader input = screen.Input(new StringReader("hello\n"));
         screen.Open();
         written[0].Should().Be("\e[?1049h", "the cursor shows where the typing goes");

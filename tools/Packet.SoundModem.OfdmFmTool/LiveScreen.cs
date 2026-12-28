@@ -8,7 +8,7 @@ namespace Packet.SoundModem.OfdmFmTool;
 /// <remarks>
 /// It draws from a timer of its own, so a slow terminal holds up neither the station nor the PTT. It uses the terminal's alternate screen: closing it puts back what was there, then prints the last view once.
 /// </remarks>
-internal sealed class LiveScreen(LiveView view, Action<string> write, Func<(int Width, int Height)> size, bool colour, bool typing, TimeProvider time)
+internal sealed class LiveScreen(LiveView view, Action<string> write, Func<(int Width, int Height)> size, bool colour, bool typing, TimeProvider time, TimeSpan closeWait)
 {
     internal static readonly TimeSpan Refresh = TimeSpan.FromMilliseconds(200);
 
@@ -34,7 +34,7 @@ internal sealed class LiveScreen(LiveView view, Action<string> write, Func<(int 
 
         bool typing = options.Verb == Verb.Call && options.Get is null && !Console.IsInputRedirected;
         bool colour = string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NO_COLOR"));
-        return new LiveScreen(new LiveView(options.Call, options.To, time), Console.Write, ConsoleSize, colour, typing, time);
+        return new LiveScreen(new LiveView(options.Call, options.To, time), Console.Write, ConsoleSize, colour, typing, time, CloseWait);
     }
 
     /// <summary>Takes the terminal over and starts drawing.</summary>
@@ -54,12 +54,12 @@ internal sealed class LiveScreen(LiveView view, Action<string> write, Func<(int 
         }
     }
 
-    /// <summary>Gives the terminal back as it was and prints the last view on it, as far as the terminal lets it: a stalled one is left behind after <see cref="CloseWait"/>. Safe from any thread, any number of times.</summary>
+    /// <summary>Gives the terminal back as it was and prints the last view on it, as far as the terminal lets it: a stalled one is left behind after the wait given. Safe from any thread, any number of times.</summary>
     public void Close()
     {
         var closing = new Thread(Restore) { IsBackground = true, Name = "screen-close" };
         closing.Start();
-        closing.Join(CloseWait);
+        closing.Join(closeWait);
     }
 
     private void Restore()
