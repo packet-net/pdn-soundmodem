@@ -25,8 +25,8 @@ namespace Packet.SoundModem.CarrierSense;
 /// these stations are set to.</param>
 /// <param name="BusyAboveDbm">Optional: also call the channel busy when the radio's own RSSI reads
 /// above this many dBm. Null uses the radio's DCD alone, which is event driven and costs no serial
-/// traffic. Set it when the squelch is open (which a data station's usually is) and DCD therefore
-/// never asserts, or to catch a carrier the squelch would not open for.</param>
+/// traffic. Set it to have an answer before the first carrier comes or goes, which is when DCD first says
+/// anything, or to catch a carrier DCD does not report.</param>
 /// <param name="PollMilliseconds">How often to read RSSI when <paramref name="BusyAboveDbm"/> is
 /// set. Ignored otherwise.</param>
 public sealed record StationRadio(

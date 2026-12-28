@@ -158,6 +158,23 @@ internal sealed class ToolSession : IAsyncDisposable
     /// <summary>True when the AX.25 stack uses the host: the datagram, echo and send handlers stay off, and only the trace, the identity and the identification note are kept.</summary>
     public bool Ax25Mode { get; init; }
 
+    /// <summary>What the station goes by for carrier detect. The session feeds it the trace and logs what it says.</summary>
+    public CarrierMethod Carrier { get; init; } = new(radioAsked: false);
+
+    /// <summary>The status display to tell of what only the commands know, or null for none.</summary>
+    public LiveView? Live { get; init; }
+
+    /// <summary>True for a trace line that comes with every good burst, or is detail: a status display shows it in its own way.</summary>
+    internal static bool IsRoutine(TraceEvent e) =>
+        e.Level == TraceLevel.Detail
+        || (!e.Text.Contains("not decode", StringComparison.Ordinal)
+            && !e.Text.Contains("could not", StringComparison.Ordinal)
+            && !e.Text.Contains("query", StringComparison.Ordinal)
+            && (e.Text.StartsWith("Sent ", StringComparison.Ordinal)
+                || e.Text.StartsWith("Told ", StringComparison.Ordinal)
+                || e.Text.StartsWith("Heard ", StringComparison.Ordinal)
+                || e.Text.StartsWith("Path from ", StringComparison.Ordinal)));
+
     /// <summary>
     /// Gives the station its callsign and starts listening to what it reports. Call it once, before the first command.
     /// </summary>
@@ -169,24 +186,39 @@ internal sealed class ToolSession : IAsyncDisposable
         {
             if (_detail || e.Level == TraceLevel.Flow)
             {
-                _log.Write(e.Text);
+                if (IsRoutine(e))
+                {
+                    _log.WriteRoutine(e.Text);
+                }
+                else
+                {
+                    _log.Write(e.Text);
+                }
             }
 
-            if (readDetail && e.Level == TraceLevel.Detail)
+            if (e.Level == TraceLevel.Detail)
             {
-                ObserveDetailTrace(e.Text);
+                Carrier.Trace(e.Text);
+                if (readDetail)
+                {
+                    ObserveDetailTrace(e.Text);
+                }
             }
         };
-        _host.TraceLevel = readDetail ? TraceLevel.Detail : (_detail ? TraceLevel.Detail : TraceLevel.Flow);
+
+        // Always at Detail: the hiss the station listens to is only said there. What is printed is chosen above.
+        _host.TraceLevel = TraceLevel.Detail;
+        Carrier.Follow(_log.Write);
         _host.Notice += _log.Write;
 
         // Raised inside the host's lock on the receive thread: the line is queued, never printed here. EndOfRun reads the figures after that thread has stopped.
         _host.ChannelOccupancyReported += e =>
         {
+            Carrier.At(e.TimeSeconds);
             StatusTick? tick = Ax25Mode ? null : CaptureStatusTick(e.TimeSeconds);
             if (_occupancy.Add(e.TimeSeconds, e.LastMinute) is string line)
             {
-                _log.Write(line);
+                _log.WriteRoutine(line);
             }
 
             if (tick is not null)
@@ -404,6 +436,7 @@ internal sealed class ToolSession : IAsyncDisposable
                     {
                         sent.Transmitted++;
                         sent.Bytes += size;
+                        Live?.DataSent(size);
                     }
                     else
                     {
@@ -469,7 +502,11 @@ internal sealed class ToolSession : IAsyncDisposable
                 var outcome = new TaskCompletionSource<PingWake>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _fates[tag.Value] = fate =>
                 {
-                    if (!fate.Sent)
+                    if (fate.Sent)
+                    {
+                        Live?.DataSent(request.Length);
+                    }
+                    else
                     {
                         Wake(outcome, new PingWake(PingWakeKind.Dropped, fate.Reason, 0));
                     }
@@ -488,6 +525,7 @@ internal sealed class ToolSession : IAsyncDisposable
                 }
 
                 sent++;
+                Live?.Expect(true);
 
                 // The previous wake has been carried on from, up to this wait.
                 if (unsettled)
@@ -525,9 +563,11 @@ internal sealed class ToolSession : IAsyncDisposable
                         _log.Write($"{label}: {Bytes(request.Length)}, {Seconds(trip)} round trip, out {PingSummary.RateOrUnknown(outRate)}, back {PingSummary.RateOrUnknown(backRate)}");
                         break;
                     case PingWakeKind.Dropped:
+                        Live?.Expect(false);
                         _log.Write($"{label}: dropped, {woken.Reason}");
                         break;
                     default:
+                        Live?.NoAnswer();
                         _log.Write($"{label}: no answer in {PingWait.TotalSeconds.ToString("0", CultureInfo.InvariantCulture)} s");
                         break;
                 }
@@ -720,6 +760,7 @@ internal sealed class ToolSession : IAsyncDisposable
             if (sender is not null)
             {
                 _names[senderKey] = sender;
+                Live?.Named(senderKey, sender);
             }
 
             string who = Name(senderKey);
@@ -855,7 +896,7 @@ internal sealed class ToolSession : IAsyncDisposable
             {
                 foreach (string line in BuildStatusLines(tick))
                 {
-                    _log.Write(line);
+                    _log.WriteRoutine(line);
                 }
             }
             finally
@@ -997,9 +1038,22 @@ internal sealed class ToolSession : IAsyncDisposable
             try
             {
                 BeforeAct?.Invoke();
-                SendResult result = _host.Send(reply, LinkAddress.FromKey(toKey), _from, Echo.Protocol, new HostTag(ReplyTagBase + Interlocked.Increment(ref _replyTag)), reportWanted: false, SendPriority.Expedited);
+                var tag = new HostTag(ReplyTagBase + Interlocked.Increment(ref _replyTag));
+                if (Live is { } live)
+                {
+                    _fates[tag.Value] = fate =>
+                    {
+                        if (fate.Sent)
+                        {
+                            live.DataSent(reply.Length);
+                        }
+                    };
+                }
+
+                SendResult result = _host.Send(reply, LinkAddress.FromKey(toKey), _from, Echo.Protocol, tag, reportWanted: false, SendPriority.Expedited);
                 if (result != SendResult.Accepted)
                 {
+                    _fates.TryRemove(tag.Value, out _);
                     _log.Write($"Ping {sequence} from {Name(toKey)}: not answered, {Refusal(result, reply.Length, LinkAddress.FromKey(toKey))}");
                 }
             }

@@ -115,10 +115,9 @@ public class RadioCarrierSenseTests
     }
 
     [Fact]
-    public async Task An_Rssi_Threshold_Can_Hear_What_An_Open_Squelch_Cannot()
+    public async Task An_Rssi_Threshold_Can_Hear_What_Carrier_Detect_Does_Not_Report()
     {
-        // The case this exists for: a data station runs squelch open, so DCD never asserts and
-        // only a level reading can tell anybody a carrier is there.
+        // A carrier the radio's DCD does not report: only a level reading can tell anybody it is there.
         var radio = new FakeRadio { ChannelBusy = false };
         RadioBusySource source = Source(radio, busyAbove: -110);
 

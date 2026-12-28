@@ -25,6 +25,7 @@ public sealed class TaitCarrierSense : IChannelBusySource, IBusyReadingSource, I
 
     private readonly TaitCcdiRadio? _radio;
     private readonly RadioBusySource? _source;
+    private volatile bool _reportsRefused;
     private readonly CancellationTokenSource? _stopping;
 
     private TaitCarrierSense(StationRadio config)
@@ -96,6 +97,13 @@ public sealed class TaitCarrierSense : IChannelBusySource, IBusyReadingSource, I
     /// <inheritdoc/>
     public bool? Busy => _source?.Busy;
 
+    /// <summary>
+    /// True when the serial link is known not to work: the port did not open, the driver has declared the link faulted, or the
+    /// radio would not turn its reports on. False with <see cref="Busy"/> null is a radio that has had nothing to report yet.
+    /// </summary>
+    public bool LinkDown =>
+        _radio is null || _reportsRefused || _radio.ConnectionState == TaitConnectionState.Faulted;
+
     /// <inheritdoc/>
     public BusyReading? BusyReading => _source?.BusyReading;
 
@@ -116,6 +124,7 @@ public sealed class TaitCarrierSense : IChannelBusySource, IBusyReadingSource, I
         }
         catch (Exception e)
         {
+            _reportsRefused = true;
             Console.Error.WriteLine(
                 $"carrier sense: the radio would not enable PROGRESS messages "
                 + $"({e.Message}); no DCD.");

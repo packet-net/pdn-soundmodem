@@ -17,11 +17,12 @@ public class ToolSessionTests
     {
         private readonly List<string> _lines = [];
 
-        public Side(string call, string? to, int seed, VirtualAir.Clock clock, bool canTransmit = true, bool detail = false, IdentificationNote? note = null, StationRig? rig = null, Action? beforeAct = null)
+        public Side(string call, string? to, int seed, VirtualAir.Clock clock, bool canTransmit = true, bool detail = false, IdentificationNote? note = null, StationRig? rig = null, Action? beforeAct = null, LiveView? live = null)
         {
             Rig = rig ?? new StationRig(seed: seed, cold: true);
             Log = new StampedLog(clock, line => { lock (_lines) { _lines.Add(line); } });
-            Session = new ToolSession(Rig.Host, call, to, detail, canTransmit, Log, clock, note) { BeforeAct = beforeAct };
+            Session = new ToolSession(Rig.Host, call, to, detail, canTransmit, Log, clock, note) { BeforeAct = beforeAct, Live = live };
+            live?.Attach(Rig.Host, countDatagrams: true, Session.Carrier);
             if (!canTransmit)
             {
                 ListenOnly.Apply(Rig.Channel);
@@ -148,6 +149,31 @@ public class ToolSessionTests
         heard.Count(l => l.Contains("answering")).Should().Be(5);
         StationRig.IsIdentification(pinger.Rig.Air.Keyups[0], pinger.Rig).Should().BeTrue("the pinger's first transmission is its identification");
         StationRig.IsIdentification(listener.Rig.Air.Keyups[0], listener.Rig).Should().BeTrue("and the listener's");
+    }
+
+    [Fact]
+    public async Task The_live_view_follows_a_ping_run_from_the_stations_own_events()
+    {
+        var clock = new VirtualAir.Clock();
+        var view = new LiveView("G4ABC-1", "M0XYZ-1", clock);
+        await using var pinger = new Side("G4ABC-1", "M0XYZ-1", seed: 11, clock, live: view);
+        await using var listener = new Side("M0XYZ-1", null, seed: 12, clock);
+        JoinAir(clock, pinger.Rig, listener.Rig);
+        pinger.Begin();
+        listener.Begin();
+
+        Task<PingSummary> ping = pinger.Session.PingAsync(5, 32, CancellationToken.None);
+        await PumpAsync(clock, () => ping.IsCompleted, "the ping run to finish", pinger, listener);
+        PingSummary summary = await ping;
+
+        string[] screen = view.Render(100, colour: false);
+        Console.WriteLine(string.Join(Environment.NewLine, screen));
+        summary.Answered.Should().Be(5);
+        screen[3].Should().StartWith($"Send     {PingSummary.Rate(summary.OutBitsPerSecond!.Value)} kbit/s");
+        screen[6].Should().StartWith($"Can hear {PingSummary.Rate(summary.BackBitsPerSecond!.Value)} kbit/s");
+        screen[8].Should().Contain("signal ");
+        screen[9].Should().Contain(", 0 not decoded; ").And.EndWith("; 0 retries");
+        screen[10].Should().StartWith("Data    sent 160 bytes at ").And.Contain("; received 160 bytes at ");
     }
 
     [Fact]
@@ -907,12 +933,12 @@ public class ToolSessionTests
     }
 
     [Fact]
-    public async Task The_session_does_not_force_detail_trace_unless_it_or_a_runlog_asks_for_it()
+    public async Task The_session_traces_at_detail_to_read_the_carrier_method_with_a_runlog_or_without()
     {
         var clock = new VirtualAir.Clock();
         await using var plain = new Side("G4ABC-1", null, seed: 11, clock, rig: new StationRig(seed: 11, cold: false));
         plain.Session.Start().Should().BeNull();
-        plain.Rig.Host.TraceLevel.Should().Be(TraceLevel.Flow, "a normal run stays at Flow, so the hold is omitted");
+        plain.Rig.Host.TraceLevel.Should().Be(TraceLevel.Detail, "the hiss in use is only said at Detail; what is printed is chosen by the session");
 
         string path = Path.Combine(Path.GetTempPath(), $"pdn-ofdm-runlog-{Guid.NewGuid():N}.jsonl");
         try
