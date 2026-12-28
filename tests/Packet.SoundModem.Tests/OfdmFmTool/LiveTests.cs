@@ -313,7 +313,7 @@ public class LiveTests
         _clock.Advance(LiveScreen.Refresh);
         written[^1].Should().StartWith("\e7").And.EndWith("\e8");
         (await input.ReadLineAsync(CancellationToken.None)).Should().Be("hello");
-        written[^1].Should().StartWith("\e[2J").And.EndWith("\e[17;1H> ");
+        written[^1].Should().StartWith("\e[2J").And.Contain("  > hello", "what was sent stays in sight").And.EndWith("\e[17;1H> ");
         screen.Close();
     }
 

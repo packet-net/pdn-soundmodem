@@ -120,28 +120,35 @@ internal sealed class Ax25Link : IAsyncDisposable
     {
         var behaviours = new ConcurrentDictionary<Ax25Session, AnswerBehaviour>();
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        object? redialled = null;
+
+        void Connected(Ax25Session session, string peer)
+        {
+            _counters[peer] = new RepeatCounter(session.Context.IsExtended ? 128 : 8);
+            _tuning.Attach(session);
+            _recovery.Attach(session);
+            _tuning.Retune(session);
+            var behaviour = new AnswerBehaviour(
+                _callText,
+                bytes =>
+                {
+                    _tuning.Retune(session);
+                    session.PostEvent(new DlDataRequest(bytes, Ax25Frame.PidNoLayer3));
+                },
+                () => session.PostEvent(new DlDisconnectRequest()),
+                () => _counters.TryGetValue(peer, out RepeatCounter? counter) ? counter.Counts : (0, 0));
+            behaviours[session] = behaviour;
+            Say($"Connected from {peer}");
+            behaviour.Connected();
+        }
+
         _onSignal = (session, signal) =>
         {
             string peer = session.Context.Remote.ToString();
             switch (signal)
             {
-                case DataLinkConnectIndication:
-                    _counters[peer] = new RepeatCounter(session.Context.IsExtended ? 128 : 8);
-                    _tuning.Attach(session);
-                    _recovery.Attach(session);
-                    _tuning.Retune(session);
-                    var behaviour = new AnswerBehaviour(
-                        _callText,
-                        bytes =>
-                        {
-                            _tuning.Retune(session);
-                            session.PostEvent(new DlDataRequest(bytes, Ax25Frame.PidNoLayer3));
-                        },
-                        () => session.PostEvent(new DlDisconnectRequest()),
-                        () => _counters.TryGetValue(peer, out RepeatCounter? counter) ? counter.Counts : (0, 0));
-                    behaviours[session] = behaviour;
-                    Say($"Connected from {peer}");
-                    behaviour.Connected();
+                case DataLinkConnectIndication when redialled is null || !ReferenceEquals(session.CurrentTrigger, redialled):
+                    Connected(session, peer);
                     break;
                 case DataLinkDataIndication data:
                     if (behaviours.TryGetValue(session, out AnswerBehaviour? known))
@@ -159,6 +166,12 @@ internal sealed class Ax25Link : IAsyncDisposable
                         ended.TrySetResult();
                     }
 
+                    break;
+                case DataLinkErrorIndication { Code: "F" }:
+                    // The peer called again on a link that was up here: its program was killed and restarted, and never disconnected. The stack resets the link, and gives a connect indication as well only if it had frames
+                    // unacknowledged (AX.25 2.2 figures C4.4 and C4.5). Without this the new caller gets no banner, and its --get takes the first line of the data for one.
+                    redialled = session.CurrentTrigger;
+                    Connected(session, peer);
                     break;
                 case DataLinkErrorIndication error:
                     // A DL-ERROR indication is information, not the end of the link: the session stays Connected and its own recovery carries on
@@ -204,7 +217,7 @@ internal sealed class Ax25Link : IAsyncDisposable
     public async Task<int> CallAsync(string to, int? get, TextReader? input, CancellationToken stop, CancellationToken atOnce = default)
     {
         Callsign remote = Callsign.Parse(to);
-        // Continuations run where these are completed, inside the stack's own dispatch: what the call does next is then done before the stack gives control back, which a bench can rely on.
+        // Continuations run where these are completed, inside the stack's own dispatch: what the call does next is then done before the stack gives control back, which a bench can rely on. Nothing there may block.
         var connected = new TaskCompletionSource();
         var closed = new TaskCompletionSource<string?>();
         var measurement = get is { } wanted ? new GetMeasurement(wanted, _time) : null;
@@ -296,15 +309,25 @@ internal sealed class Ax25Link : IAsyncDisposable
 
         Task? typing = null;
         using var typingStop = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        CancellationToken typingStopped = typingStop.Token;
 
         async Task TypeAsync()
         {
-            while (await input!.ReadLineAsync(typingStop.Token).ConfigureAwait(false) is { } line)
+            while (await input!.ReadLineAsync(typingStopped).ConfigureAwait(false) is { } line)
             {
+                // A line finished after the call has ended has nowhere to go: a blocked read takes no notice of the token.
+                if (typingStopped.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 Send(line + "\r");
             }
 
-            Disconnect();
+            if (!typingStopped.IsCancellationRequested)
+            {
+                Disconnect();
+            }
         }
 
         try
@@ -320,7 +343,9 @@ internal sealed class Ax25Link : IAsyncDisposable
 
             if (measurement is null && input is not null)
             {
-                typing = TypeAsync();
+                // On a thread of its own: this runs inside the stack's dispatch, under the session's lock, and Console.In blocks its caller until a line is entered, whatever its async methods say.
+                // The session takes posts from any thread.
+                typing = Task.Factory.StartNew(TypeAsync, CancellationToken.None, TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default).Unwrap();
             }
 
             if (await Task.WhenAny(closed.Task, stopped.Task).ConfigureAwait(false) != closed.Task)

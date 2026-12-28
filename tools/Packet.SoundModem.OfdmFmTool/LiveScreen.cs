@@ -103,7 +103,7 @@ internal sealed class LiveScreen(LiveView view, Action<string> write, Func<(int 
         }
     }
 
-    /// <summary>The keyboard, for a call: each line entered leaves the typing row clear again.</summary>
+    /// <summary>The keyboard, for a call: each line entered moves up into the log lines and leaves the typing row clear again.</summary>
     public TextReader Input(TextReader keyboard) => typing ? new Typing(this, keyboard) : keyboard;
 
     private void Tick()
@@ -125,12 +125,17 @@ internal sealed class LiveScreen(LiveView view, Action<string> write, Func<(int 
         }
     }
 
-    private void Entered()
+    private void Entered(string? line)
     {
         lock (_gate)
         {
             if (_open)
             {
+                if (line is not null)
+                {
+                    view.Line(StampedLog.Format(time, "> " + line));
+                }
+
                 Draw(full: true);
             }
         }
@@ -200,7 +205,7 @@ internal sealed class LiveScreen(LiveView view, Action<string> write, Func<(int 
         public override async ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
         {
             string? line = await keyboard.ReadLineAsync(cancellationToken).ConfigureAwait(false);
-            screen.Entered();
+            screen.Entered(line);
             return line;
         }
     }

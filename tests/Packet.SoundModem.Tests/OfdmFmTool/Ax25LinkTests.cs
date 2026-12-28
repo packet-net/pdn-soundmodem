@@ -198,6 +198,129 @@ public class Ax25LinkTests
     }
 
     [Fact]
+    public async Task While_the_keyboard_is_waited_for_the_call_acknowledges_what_arrives_and_each_line_goes_when_it_is_entered()
+    {
+        await using var bench = new Ax25Bench();
+        var callerSent = TraceSent(bench.Caller);
+        await bench.StartAsync();
+        using var stop = new CancellationTokenSource();
+        Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
+        var keyboard = new BlockingReader();
+        Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", null, keyboard, stop.Token);
+        try
+        {
+            // The banner is the answerer's first I frame. Nothing is entered, so the read has been blocked since the link came up.
+            await bench.PumpAsync(() => bench.Answerer.Link.Sessions is [{ Context: { VS: 1, VA: 1 } }], "the banner to be acknowledged while the keyboard is waited for");
+            await Eventually.SignalAsync(keyboard.Reading(1), "the call to read the keyboard");
+            bench.Caller.Link.Said.Should().Contain("pdn-ofdm M0XYZ-1");
+            bench.Answerer.Retransmissions.Should().Be(0, "the acknowledgement was not held up");
+
+            // The clock stands still from here to the second read, so the frame went when the line was entered.
+            Count(callerSent, Ax25FrameType.I).Should().Be(0);
+            keyboard.Say("hello");
+            await Eventually.SignalAsync(keyboard.Reading(2), "the call to come back for another line");
+            Count(callerSent, Ax25FrameType.I).Should().Be(1, "the line was sent as soon as it was read");
+            await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("hello"), "the echo, with the keyboard waited for again");
+        }
+        finally
+        {
+            keyboard.End();
+        }
+
+        await bench.PumpAsync(() => calling.IsCompleted, "the end of the input to end the call");
+        (await calling).Should().Be(0);
+        Count(callerSent, Ax25FrameType.Disc).Should().Be(1, "the end of the input disconnects");
+        await stop.CancelAsync();
+        await answering;
+    }
+
+    [Fact]
+    public async Task A_call_stopped_while_the_keyboard_is_waited_for_ends_and_a_line_entered_after_that_goes_nowhere()
+    {
+        await using var bench = new Ax25Bench();
+        var callerSent = TraceSent(bench.Caller);
+        await bench.StartAsync();
+        using var answererStop = new CancellationTokenSource();
+        using var callerStop = new CancellationTokenSource();
+        Task<int> answering = bench.Answerer.Link.AnswerAsync(answererStop.Token);
+        var keyboard = new BlockingReader();
+        Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", null, keyboard, callerStop.Token);
+        try
+        {
+            await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("pdn-ofdm M0XYZ-1"), "the connection and the banner");
+            await Eventually.SignalAsync(keyboard.Reading(1), "the call to read the keyboard");
+            await callerStop.CancelAsync();
+            await bench.PumpAsync(() => calling.IsCompleted, "the call to end with the keyboard still waited for");
+            (await calling).Should().Be(0, "the link was closed cleanly");
+            bench.Answerer.Link.Said.Should().Contain("Disconnected from G4ABC-1", "the peer was told");
+        }
+        finally
+        {
+            keyboard.Say("too late");
+            keyboard.End();
+        }
+
+        await bench.PumpAsync(() => true, "everything to be at rest");
+        Count(callerSent, Ax25FrameType.I).Should().Be(0);
+        await answererStop.CancelAsync();
+        await answering;
+    }
+
+    [Fact]
+    public async Task After_a_clean_disconnect_the_same_answerer_takes_a_second_call()
+    {
+        await using var bench = new Ax25Bench();
+        await bench.StartAsync();
+        using var stop = new CancellationTokenSource();
+        Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
+        Task<int> first = bench.Caller.Link.CallAsync("M0XYZ-1", 1000, null, stop.Token);
+        await bench.PumpAsync(() => first.IsCompleted, "the first call to end");
+        (await first).Should().Be(0);
+
+        await bench.RestartCallerAsync();
+        await SecondCallAsync(bench, stop.Token);
+        await stop.CancelAsync();
+        await answering;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task After_a_caller_that_was_killed_the_same_answerer_takes_a_second_call(bool midTransfer)
+    {
+        await using var bench = new Ax25Bench();
+        await bench.StartAsync();
+        using var stop = new CancellationTokenSource();
+        Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
+        var typed = new ScriptedReader();
+        _ = bench.Caller.Link.CallAsync("M0XYZ-1", null, typed, stop.Token);
+        await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("pdn-ofdm M0XYZ-1"), "the connection and the banner");
+        typed.Say("before");
+        await bench.PumpAsync(() => bench.Answerer.Link.Sessions is [{ Context: { VS: 2, VA: 2 } }], "the echo to be acknowledged");
+        if (midTransfer)
+        {
+            typed.Say("SEND 20000");
+            await bench.PumpAsync(() => bench.Answerer.Link.Sessions is [{ Context: var c }] && c.VS != c.VA && bench.Caller.Link.Said.Any(IsPatternLine), "part of the transfer, with frames not acknowledged");
+        }
+
+        await bench.RestartCallerAsync();
+        bench.Answerer.Link.Said.Should().NotContain("Disconnected from G4ABC-1", "nobody told the answerer");
+        await SecondCallAsync(bench, stop.Token);
+        await stop.CancelAsync();
+        await answering;
+    }
+
+    /// <summary>A second call, from a program that knows nothing of the first: a transfer asked for by <c>--get</c>, which needs the banner to come first, and a clean end.</summary>
+    private static async Task SecondCallAsync(Ax25Bench bench, CancellationToken stop)
+    {
+        Task<int> second = bench.Caller.Link.CallAsync("M0XYZ-1", 1000, null, stop);
+        await bench.PumpAsync(() => second.IsCompleted, "the second call to end");
+        (await second).Should().Be(0, "every byte arrived and none was damaged");
+        bench.Answerer.Link.Said.Count(line => line == "Connected from G4ABC-1").Should().Be(2);
+        bench.Answerer.Link.Said.Should().NotContain(line => line.StartsWith("Link error", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Answer_with_once_stops_after_the_first_session_has_ended()
     {
         await using var bench = new Ax25Bench();
