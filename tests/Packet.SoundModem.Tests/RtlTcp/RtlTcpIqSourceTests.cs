@@ -326,6 +326,56 @@ public sealed class RtlTcpIqSourceTests
     }
 
     [Fact]
+    public async Task An_Already_Expired_GiveUp_Names_The_Refusal_Instead_Of_Reconnecting()
+    {
+        using var server = new FakeRtlTcpServer();
+        using var source = new RtlTcpIqSource(server.Endpoint, ReadOnly() with
+        {
+            ReconnectDelay = TimeSpan.FromMilliseconds(20),
+            ReconnectDelayCap = TimeSpan.FromMilliseconds(50),
+            GiveUpAfter = TimeSpan.Zero,
+        });
+        var lost = new ConcurrentQueue<string>();
+        source.Lost += lost.Enqueue;
+        await source.OpenAsync(CancellationToken.None);
+        server.WaitForConnections(1);
+        server.Send(Ramp(10));
+        ReadAtLeast(source, 10);
+
+        server.Stop();
+        int got = await Eventually.SignalAsync(Task.Run(() => source.Read(new float[64])), "Task.Run(() => source.Read(new float[64])) to complete");
+
+        got.Should().Be(0, "a source whose deadline has already passed is closing");
+        lost.Should().ContainSingle().Which.Should().Contain("delivered nothing").And.Contain("Connection refused");
+    }
+
+    [Fact]
+    public async Task An_Already_Expired_GiveUp_Still_Gives_Up_When_The_Server_Is_There()
+    {
+        using var server = new FakeRtlTcpServer();
+        using var source = new RtlTcpIqSource(server.Endpoint, ReadOnly() with
+        {
+            ReconnectDelay = TimeSpan.FromMilliseconds(20),
+            ReconnectDelayCap = TimeSpan.FromMilliseconds(50),
+            GiveUpAfter = TimeSpan.Zero,
+        });
+        var lost = new ConcurrentQueue<string>();
+        source.Lost += lost.Enqueue;
+        await source.OpenAsync(CancellationToken.None);
+        server.WaitForConnections(1);
+        server.Send(Ramp(10));
+        ReadAtLeast(source, 10);
+
+        server.DropClient();
+        int got = await Eventually.SignalAsync(Task.Run(() => source.Read(new float[64])), "Task.Run(() => source.Read(new float[64])) to complete");
+
+        got.Should().Be(0, "the deadline stays a hard one even when the probe finds the server");
+        lost.Should().ContainSingle().Which.Should().Contain("delivered nothing");
+        source.Connected.Should().BeFalse();
+        source.SessionLive.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task A_Server_That_Takes_The_Connection_And_Sends_Nothing_Is_Given_Up_On_Without_A_Flood()
     {
         using var server = new FakeRtlTcpServer();

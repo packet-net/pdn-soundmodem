@@ -200,6 +200,7 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
     private bool _pendingGeneration;
     private bool _everDelivered;
     private DateTimeOffset _goneSince;      // when samples last arrived: the give-up clock
+    private bool _attemptedSinceSamples;    // a reconnect has been tried since the last sample
     private DateTimeOffset _lossFrom;       // up to when lost time has already been counted
     private TimeSpan _backoff;              // the wait before the next reconnect attempt
     private long _bytesThisConnection;
@@ -346,6 +347,7 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
         DateTimeOffset now = _time.GetUtcNow();
         _rateWatch?.Restart(now);
         _goneSince = now;
+        _attemptedSinceSamples = false;
         _lossFrom = now;
         if (!_options.ReadOnly)
         {
@@ -523,6 +525,7 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
             DateTimeOffset now = _time.GetUtcNow();
             Interlocked.Add(ref _bytesReceived, got);
             _goneSince = now;
+            _attemptedSinceSamples = false;
             _lossFrom = now;
             _bytesThisConnection += got;
             if (_bytesThisConnection >= 2L * SampleRate)
@@ -782,7 +785,8 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
         {
             // Gone too long, whether the attempts fail or connect and then deliver nothing.
             DateTimeOffset now = _time.GetUtcNow();
-            if (now - since >= _options.GiveUpAfter)
+            bool overdue = now - since >= _options.GiveUpAfter;
+            if (_attemptedSinceSamples && overdue)
             {
                 _gaveUp = true;
                 if (Interlocked.Exchange(ref _lostRaised, 1) == 0)
@@ -794,9 +798,13 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
                 return false;
             }
 
+            // If the scheduler delayed this call past GiveUpAfter, the deadline is still a hard
+            // one, but connect once without waiting so the one Lost line can name the failure.
+            bool probe = !_attemptedSinceSamples && overdue;
+
             // A connection that did not deliver for long is no reason to hammer the server: wait,
             // and wait longer each time, until one does.
-            if (wait)
+            if (wait && !probe)
             {
                 try
                 {
@@ -811,10 +819,20 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
             }
 
             wait = true;
+            _attemptedSinceSamples = true;
             Socket socket;
             try
             {
                 socket = ConnectAsync(_closing.Token).GetAwaiter().GetResult();
+                if (probe)
+                {
+                    // The deadline had already passed, so do not publish or reconnect; the next
+                    // pass raises Lost (with lastFailure from a refused probe, or no reason when
+                    // the server answered).
+                    socket.Dispose();
+                    continue;
+                }
+
                 try
                 {
                     Publish(socket);
