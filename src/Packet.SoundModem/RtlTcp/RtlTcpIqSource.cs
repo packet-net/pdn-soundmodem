@@ -200,6 +200,7 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
     private bool _pendingGeneration;
     private bool _everDelivered;
     private DateTimeOffset _goneSince;      // when samples last arrived: the give-up clock
+    private bool _attemptedSinceSamples;    // a reconnect has been tried since the last sample
     private DateTimeOffset _lossFrom;       // up to when lost time has already been counted
     private TimeSpan _backoff;              // the wait before the next reconnect attempt
     private long _bytesThisConnection;
@@ -346,6 +347,7 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
         DateTimeOffset now = _time.GetUtcNow();
         _rateWatch?.Restart(now);
         _goneSince = now;
+        _attemptedSinceSamples = false;
         _lossFrom = now;
         if (!_options.ReadOnly)
         {
@@ -523,6 +525,7 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
             DateTimeOffset now = _time.GetUtcNow();
             Interlocked.Add(ref _bytesReceived, got);
             _goneSince = now;
+            _attemptedSinceSamples = false;
             _lossFrom = now;
             _bytesThisConnection += got;
             if (_bytesThisConnection >= 2L * SampleRate)
@@ -780,9 +783,11 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
         bool wait = _bytesThisConnection < 2L * SampleRate;
         while (!_disposed)
         {
-            // Gone too long, whether the attempts fail or connect and then deliver nothing.
+            // Gone too long, whether the attempts fail or connect and then deliver nothing. Try
+            // once first, even when the scheduler delayed this call past GiveUpAfter: the reason
+            // belongs in the one Lost line.
             DateTimeOffset now = _time.GetUtcNow();
-            if (now - since >= _options.GiveUpAfter)
+            if (_attemptedSinceSamples && now - since >= _options.GiveUpAfter)
             {
                 _gaveUp = true;
                 if (Interlocked.Exchange(ref _lostRaised, 1) == 0)
@@ -811,6 +816,7 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
             }
 
             wait = true;
+            _attemptedSinceSamples = true;
             Socket socket;
             try
             {
