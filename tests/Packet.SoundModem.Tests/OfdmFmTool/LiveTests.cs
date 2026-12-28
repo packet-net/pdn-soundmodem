@@ -63,8 +63,8 @@ public class LiveTests
         screen.Should().HaveCount(16);
         screen[0].Should().EndWith("G4ABC-1 and M0XYZ-1, 1:15");
         screen[1].Should().StartWith("[ -- ] [ -- ]").And.Contain("Channel 2% busy in the last minute, 0% own");
-        screen[3].Should().StartWith("Send     -").And.EndWith("|" + new string(' ', 60));
-        screen[9].Should().Be("Bursts  0 sent, 0 not decoded; 0 received, 0 not decoded; 0 retries");
+        screen[4].Should().StartWith("Send     -").And.EndWith("|" + new string(' ', 60));
+        screen[10].Should().Be("Bursts  0 sent, 0 not decoded; 0 received, 0 not decoded; 0 retries");
         screen[12].Should().EndWith("answering pings");
     }
 
@@ -88,12 +88,12 @@ public class LiveTests
         Show("mid-transfer", sending);
         State.Should().Be("SENDING");
         sending[1].Should().StartWith("[ TX ] [ -- ]");
-        sending[3].Should().StartWith("Send     23.1 kbit/s").And.Contain("#");
-        sending[4].Should().StartWith("         peak 23.1");
-        sending[6].Should().StartWith("Can hear 11.6 kbit/s");
-        sending[8].Should().StartWith("         signal 24 dB");
-        sending[9].Should().Be("Bursts  40 sent, 0 not decoded; 40 received, 0 not decoded; 0 retries");
-        sending[10].Should().Be("Data    sent 126000 bytes at 4.5 kbit/s; received 800 bytes at 0.03 kbit/s");
+        sending[4].Should().StartWith("Send     23.1 kbit/s").And.Contain("#");
+        sending[5].Should().StartWith("         peak 23.1");
+        sending[7].Should().StartWith("Can hear 11.6 kbit/s");
+        sending[9].Should().StartWith("         signal 24 dB");
+        sending[10].Should().Be("Bursts  40 sent, 0 not decoded; 40 received, 0 not decoded; 0 retries");
+        sending[11].Should().Be("Data    sent 126000 bytes at 4.5 kbit/s; received 800 bytes at 0.03 kbit/s");
 
         _view.Keyed(false);
         Hear(decoded: false);
@@ -102,8 +102,8 @@ public class LiveTests
         string[] failed = Screen;
         Show("after a failed burst", failed);
         State.Should().Be("RETRY");
-        failed[8].Should().EndWith("x");
-        failed[9].Should().Be("Bursts  40 sent, 0 not decoded; 40 received, 1 not decoded; 1 retry");
+        failed[9].Should().EndWith("x");
+        failed[10].Should().Be("Bursts  40 sent, 0 not decoded; 40 received, 1 not decoded; 1 retry");
     }
 
     [Fact]
@@ -185,12 +185,12 @@ public class LiveTests
         _view.SentNotDecoded();
         Pass(5);
         Send(20, 10);
-        string row = Screen[5];
+        string row = Screen[6];
         row[^2..].Should().Be("x#");
         Pass(10);
-        Screen[5][^4..].Should().Be("x#  ");
+        Screen[6][^4..].Should().Be("x#  ");
         Pass(5 * LiveView.Columns);
-        Screen[5][24..].Should().BeEquivalentTo(new string(' ', LiveView.Columns));
+        Screen[6][24..].Should().BeEquivalentTo(new string(' ', LiveView.Columns));
     }
 
     [Fact]
@@ -201,7 +201,7 @@ public class LiveTests
         view.BurstFinished(new BurstFinishedEvent(Peer, true));
         view.PathTrace("Path from M0XYZ-1 is good for 70.4 kbit/s (was 54.9)");
         view.Render(Width, false)[0].Should().Contain("G4ABC-1 and M0XYZ-1");
-        view.Render(Width, false)[6].Should().StartWith("Can hear 70.4 kbit/s").And.EndWith("#");
+        view.Render(Width, false)[7].Should().StartWith("Can hear 70.4 kbit/s").And.EndWith("#");
     }
 
     [Fact]
@@ -212,12 +212,12 @@ public class LiveTests
         _view.PathTrace("Path from G0OTH-1 is good for 70.4 kbit/s");
         _view.Received(new ReceivedEvent(new byte[5], third, 0xF0, Addressing.ToThisStation, null, 40), countDatagram: true);
 
-        Screen[6].Should().StartWith("Can hear -");
-        Screen[7].Should().NotContain("peak");
-        Screen[8].Should().NotContain("signal").And.EndWith(".", "the burst itself is marked");
+        Screen[7].Should().StartWith("Can hear -");
+        Screen[8].Should().NotContain("peak");
+        Screen[9].Should().NotContain("signal").And.EndWith(".", "the burst itself is marked");
 
         _view.PathTrace("Path from M0XYZ-1 is good for 12.5 kbit/s");
-        Screen[6].Should().StartWith("Can hear 12.5 kbit/s");
+        Screen[7].Should().StartWith("Can hear 12.5 kbit/s");
     }
 
     [Fact]

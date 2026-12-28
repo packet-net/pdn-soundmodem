@@ -486,6 +486,16 @@ public class Ax25LinkTests
     {
         await using var bench = new Ax25Bench();
         var callerSent = TraceSent(bench.Caller);
+        var discSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Action<string>? record = bench.Caller.Link.FrameTrace;
+        bench.Caller.Link.FrameTrace = line =>
+        {
+            record?.Invoke(line);
+            if (line.StartsWith($"tx {Ax25FrameType.Disc} ", StringComparison.Ordinal))
+            {
+                discSent.TrySetResult();
+            }
+        };
         await bench.StartAsync();
         using var answererStop = new CancellationTokenSource();
         using var callerStop = new CancellationTokenSource();
@@ -495,7 +505,11 @@ public class Ax25LinkTests
         await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("pdn-ofdm M0XYZ-1"), "the connection and the banner");
 
         await callerStop.CancelAsync();
-        await bench.PumpAsync(() => calling.IsCompleted, "the call to end");
+
+        // The clock stands still while the call waits for a thread, before its DISC and after the answer: pumped through either wait it can run out the call's grace (see the next test).
+        await Eventually.SignalAsync(discSent.Task, "the call's DISC to go");
+        await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("Disconnected from M0XYZ-1"), "the answer to the DISC");
+        await Eventually.SignalAsync(calling, "the call to end");
 
         (await calling).Should().Be(0, "the link was closed cleanly");
         Count(callerSent, Ax25FrameType.Disc).Should().Be(1);

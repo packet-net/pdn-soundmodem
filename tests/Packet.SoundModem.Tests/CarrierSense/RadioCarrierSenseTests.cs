@@ -5,6 +5,13 @@ namespace Packet.SoundModem.Tests.CarrierSense;
 
 using Packet.Radio;
 
+/// <summary>The classes that set <c>ChannelBusySources.Host</c>, which every station opened in the process reads, so nothing else runs beside them.</summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public class ChannelBusyHostCollection
+{
+    public const string Name = "ChannelBusySources.Host";
+}
+
 /// <summary>
 /// Carrier sense taken from the radio's control channel rather than from the audio.
 /// </summary>
@@ -15,6 +22,7 @@ using Packet.Radio;
 /// <para>No test here waits on wall time. The poll loop's scheduling is separated from its one
 /// read for exactly that reason, and these drive the read.</para>
 /// </remarks>
+[Collection(ChannelBusyHostCollection.Name)]
 public class RadioCarrierSenseTests
 {
     /// <summary>A radio the test drives by hand.</summary>

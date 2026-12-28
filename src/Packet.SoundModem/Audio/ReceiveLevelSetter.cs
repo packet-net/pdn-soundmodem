@@ -116,6 +116,12 @@ public sealed class ReceiveLevelSetter
     /// <summary>True once the start-up pass is over, whatever it did. The station should be given no audio before this.</summary>
     public bool Ready => _completed.Task.IsCompleted;
 
+    /// <summary>True when the start-up pass heard only silence, and said <see cref="NoNoiseLine"/>.</summary>
+    public bool HeardSilence { get; private set; }
+
+    /// <summary>How far the level has been turned down for clipping since the start, dB.</summary>
+    public double TurnedDownDb => _turnedDown;
+
     /// <summary>Completes when <see cref="Ready"/> becomes true. It never does if no audio arrives.</summary>
     public Task Completed => _completed.Task;
 
@@ -213,6 +219,7 @@ public sealed class ReceiveLevelSetter
 
         if (silent && first)
         {
+            HeardSilence = true;
             _say(NoNoiseLine);
             Finish();
             return;
@@ -436,15 +443,21 @@ public sealed class ReceiveLevelSetter
 
     private void TurnDown()
     {
-        if (_operatorSet() || !ReadCapture(out double now, out MixerDbRange? range))
+        if (_operatorSet())
         {
             SayClipping("Receive audio clipping: turn the receive level down");
             return;
         }
 
+        if (!ReadCapture(out double now, out MixerDbRange? range))
+        {
+            SayClipping("Receive audio clipping: turn the radio's volume down");
+            return;
+        }
+
         if (_turnedDown >= MaxTurnDownDb - 0.5)
         {
-            SayClipping("Receive audio still clipping: restart to set the level again");
+            SayClipping("Receive audio still clipping: turn the radio's volume down");
             return;
         }
 

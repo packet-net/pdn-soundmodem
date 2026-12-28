@@ -55,6 +55,7 @@ internal sealed class LiveView
     private Transfer _received;
     private uint? _heardKey;
     private CarrierMethod? _carrier;
+    private ReceiveLevelMeter? _level;
     private bool _starting;
     private bool _keyed;
     private int _receiving;
@@ -115,6 +116,15 @@ internal sealed class LiveView
         lock (_gate)
         {
             _carrier = carrier;
+        }
+    }
+
+    /// <summary>Where the receive level row is read from. Without it there is no sound card to measure, and the row says so.</summary>
+    public void LevelFrom(ReceiveLevelMeter level)
+    {
+        lock (_gate)
+        {
+            _level = level;
         }
     }
 
@@ -383,6 +393,7 @@ internal sealed class LiveView
             rows.Add(indicators.ToString());
             (string method, bool warn) = _carrier?.Short ?? ("", false);
             rows.Add(new Row(width, colour).Add("Carrier ").Add(method, warn ? AmberText : "").ToString());
+            rows.Add(LevelRow(_level?.Reading, width, colour));
 
             string signal = _signalDb is { } db && double.IsFinite(db) ? $"signal {db.ToString("0", CultureInfo.InvariantCulture)} dB" : "";
             AddGraph(rows, width, colour, now, _sendGraph, "Send", _sendRate, "");
@@ -391,11 +402,52 @@ internal sealed class LiveView
             string retries = _retries == 1 ? "1 retry" : $"{_retries} retries";
             rows.Add(new Row(width, colour).Add($"Bursts  {_burstsSent} sent, {_burstsRefused} not decoded; {_burstsHeard} received, {_burstsFailed} not decoded; {retries}").ToString());
             rows.Add(new Row(width, colour).Add($"Data    sent {_sent.Text()}; received {_received.Text()}").ToString());
-            rows.Add("");
             rows.AddRange(_lines.Select(line => new Row(width, colour).Add(line).ToString()));
             rows.AddRange(Enumerable.Repeat("", LogLines - _lines.Count));
             return [.. rows];
         }
+    }
+
+    /// <summary>The hiss as a bar from -60 to 0 dBFS that should end between its two marks, and how it stands in a word.</summary>
+    internal static string LevelRow(LevelReading? reading, int width, bool colour)
+    {
+        Row row = new Row(width, colour).Add("RX level ");
+        if (reading is not { } now)
+        {
+            return row.Add("not measured").ToString();
+        }
+
+        string word = now.Level switch
+        {
+            HissLevel.Finding => "finding",
+            HissLevel.None => "no hiss",
+            HissLevel.Low => "low",
+            HissLevel.High => "high",
+            _ => "good",
+        };
+        string style = now.Clipping ? RedText
+            : now.Level is HissLevel.Low or HissLevel.High or HissLevel.None ? AmberText
+            : now.Held ? Dim
+            : now.Level == HissLevel.Good ? GreenText : "";
+        if (now.Clipping)
+        {
+            word = "clipping";
+        }
+        else if (now.Held && now.HissDbfs is not null)
+        {
+            word += ", held";
+        }
+
+        const int Steps = 40;
+        const double StepDb = 60.0 / Steps;
+        int full = now.HissDbfs is { } level ? Math.Clamp((int)Math.Round((level + 60) / StepDb), 0, Steps) : 0;
+        int low = (int)Math.Round((ReceiveLevelMeter.LowDbfs + 60) / StepDb);
+        int high = (int)Math.Round((ReceiveLevelMeter.HighDbfs + 60) / StepDb);
+        string fill = new string('#', full) + new string('.', Steps - full);
+        string figure = now.HissDbfs is { } db ? $"{db.ToString("0", CultureInfo.InvariantCulture)} dBFS" : "";
+        return row.Add($"{figure,-8} ").Add(word.PadRight(10), style)
+            .Add(" [").Add(fill[..low], now.Held ? Dim : style).Add("|").Add(fill[low..high], now.Held ? Dim : style).Add("|").Add(fill[high..], now.Held ? Dim : style).Add("]")
+            .ToString();
     }
 
     private (string Word, string Colour) State(TimeSpan now)
