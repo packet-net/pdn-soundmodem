@@ -424,10 +424,9 @@ public sealed class CarrierSenseConfig
     /// use the radio's carrier-detect line alone.
     /// </summary>
     /// <remarks>
-    /// <para><b>A data station usually wants one.</b> Carrier detect is event driven and costs no
-    /// serial traffic, but it reports nothing at all until the first squelch edge after the radio
-    /// starts sending unsolicited progress messages, and on a station whose squelch is held open
-    /// that edge may never come.</para>
+    /// <para><b>It covers a cold start.</b> Carrier detect is event driven and costs no
+    /// serial traffic, but it reports nothing at all until the first carrier comes or goes after the
+    /// radio starts sending unsolicited progress messages.</para>
     /// <para><b>It has to be measured per station and cannot be copied.</b> Two nominally
     /// identical radios on one bench read idle noise floors 31 dB apart: -94.3 dBm and
     /// -125.6 dBm, against a far end at about -35 dBm either way. The figures chosen there were

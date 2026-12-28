@@ -103,7 +103,7 @@ internal static class Runner
         if (source is not null)
         {
             log.Write($"Carrier indication from the radio on {port}, carrier detect only");
-            carrier = new LoggedCarrier(source, $"the radio on {port}", log.Write, method.Radio);
+            carrier = new LoggedCarrier(source, $"the radio on {port}", log.Write, method, source is TaitCarrierSense tait ? () => tait.LinkDown : null);
         }
 
         return owned;

@@ -38,6 +38,7 @@ internal sealed class LiveView
     private const string GreenText = "\e[32m";
     private const string Reset = "\e[0m";
     private const int LabelWidth = 24;
+    private const int NameWidth = 9;
 
     private readonly Lock _gate = new();
     private readonly TimeProvider _time;
@@ -64,7 +65,8 @@ internal sealed class LiveView
     private TimeSpan _troubleAt;
     private bool _heardSince;
     private double? _sendRate;
-    private double? _pathRate;
+    private readonly Dictionary<string, double> _pathRates = [];
+    private double? _lastPathRate;
     private double? _signalDb;
     private ChannelOccupancyShare? _occupancy;
     private int? _lastBurst;
@@ -158,7 +160,8 @@ internal sealed class LiveView
                 _burstsHeard++;
                 _heardSince = true;
                 _expecting = false;
-                _receiveGraph.Add(Now, ReceiveRate());
+                bool peer = IsPeer(e.From);
+                _receiveGraph.Add(Now, peer ? CanHear() : null, rated: peer);
             }
             else
             {
@@ -174,7 +177,11 @@ internal sealed class LiveView
         lock (_gate)
         {
             Heard(e.From);
-            _signalDb = e.QualityDb ?? _signalDb;
+            if (IsPeer(e.From))
+            {
+                _signalDb = e.QualityDb ?? _signalDb;
+            }
+
             if (countDatagram)
             {
                 _received.Add(Now, e.Datagram.Length);
@@ -194,7 +201,7 @@ internal sealed class LiveView
                 Trouble("NO ANSWER");
             }
 
-            _receiveGraph.Settle(Now, ReceiveRate());
+            _receiveGraph.Settle(Now, CanHear());
         }
     }
 
@@ -208,7 +215,7 @@ internal sealed class LiveView
                 // One event for each datagram in the burst.
                 _lastBurst = e.Burst;
                 _burstsSent++;
-                _sendGraph.Add(Now, _sendRate);
+                _sendGraph.Add(Now, _sendRate, rated: true);
             }
         }
     }
@@ -264,8 +271,9 @@ internal sealed class LiveView
         {
             lock (_gate)
             {
-                _pathRate = kbit;
-                _receiveGraph.Settle(Now, ReceiveRate());
+                _pathRates[text["Path from ".Length..at]] = kbit;
+                _lastPathRate = kbit;
+                _receiveGraph.Settle(Now, CanHear());
             }
         }
     }
@@ -357,7 +365,7 @@ internal sealed class LiveView
             (string state, string stateColour) = State(now);
             var rows = new List<string>();
 
-            string peer = PeerKey() is { } key ? _to ?? _names.GetValueOrDefault(key) ?? $"address {key.ToString("x8", CultureInfo.InvariantCulture)}" : "nobody yet";
+            string peer = PeerKey() is { } key ? PeerName(key) : "nobody yet";
             rows.Add(new Row(width, colour)
                 .Add($" {state} ".PadRight(15), stateColour)
                 .Add($"  {_call} and {peer}, {Clock(now)}")
@@ -378,7 +386,7 @@ internal sealed class LiveView
 
             string signal = _signalDb is { } db && double.IsFinite(db) ? $"signal {db.ToString("0", CultureInfo.InvariantCulture)} dB" : "";
             AddGraph(rows, width, colour, now, _sendGraph, "Send", _sendRate, "");
-            AddGraph(rows, width, colour, now, _receiveGraph, "Receive", ReceiveRate(), signal);
+            AddGraph(rows, width, colour, now, _receiveGraph, "Can hear", CanHear(), signal);
 
             string retries = _retries == 1 ? "1 retry" : $"{_retries} retries";
             rows.Add(new Row(width, colour).Add($"Bursts  {_burstsSent} sent, {_burstsRefused} not decoded; {_burstsHeard} received, {_burstsFailed} not decoded; {retries}").ToString());
@@ -435,9 +443,9 @@ internal sealed class LiveView
         (string[] bars, double peak) = graph.Draw(now, columns);
         string[] labels =
         [
-            label.PadRight(8) + (rate is { } known ? $"{Rate(known)} kbit/s" : "-"),
-            peak > 0 ? $"        peak {Rate(peak)}" : "",
-            note.Length > 0 ? $"        {note}" : "",
+            label.PadRight(NameWidth) + (rate is { } known ? $"{Rate(known)} kbit/s" : "-"),
+            peak > 0 ? $"{"",NameWidth}peak {Rate(peak)}" : "",
+            note.Length > 0 ? $"{"",NameWidth}{note}" : "",
         ];
         for (int i = 0; i < bars.Length; i++)
         {
@@ -451,9 +459,25 @@ internal sealed class LiveView
         }
     }
 
-    /// <summary>What the station heard supports, kbit/s: the rate it has been told to send here at. The modem's events do not give the rate a burst came in at.</summary>
-    private double? ReceiveRate() =>
-        PeerKey() is { } key && _links.GetValueOrDefault(key).RecommendedRateBitsPerSecond is { } back ? back / 1000.0 : _pathRate;
+    /// <summary>What the path from the peer is good for, kbit/s: the rate it has been told it can send here at, not the rate a burst came in at, which the modem's events do not give. Another station's figure is never given for the peer.</summary>
+    private double? CanHear()
+    {
+        if (PeerKey() is not { } key)
+        {
+            return _lastPathRate;
+        }
+
+        return _links.GetValueOrDefault(key).RecommendedRateBitsPerSecond is { } back ? back / 1000.0
+            : _pathRates.TryGetValue(PeerName(key), out double path) ? path
+            : null;
+    }
+
+    private string PeerName(uint key) =>
+        _toKey == key ? _to! : _names.GetValueOrDefault(key) ?? $"address {key.ToString("x8", CultureInfo.InvariantCulture)}";
+
+    /// <summary>True for a burst from the station shown. With nobody known yet, any burst is.</summary>
+    private bool IsPeer(LinkAddress? from) =>
+        PeerKey() is not { } key || (from is { IsEmpty: false, IsEveryone: false } sender && sender.Key == key);
 
     private uint? PeerKey() => _toKey ?? _heardKey;
 
@@ -546,12 +570,13 @@ internal sealed class LiveView
         private const int Height = 3;
         private const string Levels = " .:#";
 
-        private readonly (long Index, bool Burst, bool Failed, double Rate)[] _columns = new (long, bool, bool, double)[Columns];
+        private readonly (long Index, bool Burst, bool Rated, bool Failed, double Rate)[] _columns = new (long, bool, bool, bool, double)[Columns];
 
-        public void Add(TimeSpan now, double? rate)
+        public void Add(TimeSpan now, double? rate, bool rated)
         {
-            ref (long Index, bool Burst, bool Failed, double Rate) column = ref At(now);
+            ref (long Index, bool Burst, bool Rated, bool Failed, double Rate) column = ref At(now);
             column.Burst = true;
+            column.Rated |= rated;
             column.Rate = Math.Max(column.Rate, rate ?? 0);
         }
 
@@ -560,16 +585,16 @@ internal sealed class LiveView
         /// <summary>The rate became known just after its burst.</summary>
         public void Settle(TimeSpan now, double? rate)
         {
-            if (At(now).Burst)
+            if (At(now).Rated)
             {
-                Add(now, rate);
+                Add(now, rate, rated: true);
             }
         }
 
         public (string[] Rows, double Peak) Draw(TimeSpan now, int columns)
         {
             long newest = now.Ticks / Column.Ticks;
-            var shown = new (long Index, bool Burst, bool Failed, double Rate)[columns];
+            var shown = new (long Index, bool Burst, bool Rated, bool Failed, double Rate)[columns];
             for (int i = 0; i < columns; i++)
             {
                 long index = newest - columns + 1 + i;
@@ -600,13 +625,13 @@ internal sealed class LiveView
             return (rows, peak);
         }
 
-        private ref (long Index, bool Burst, bool Failed, double Rate) At(TimeSpan now)
+        private ref (long Index, bool Burst, bool Rated, bool Failed, double Rate) At(TimeSpan now)
         {
             long index = now.Ticks / Column.Ticks;
-            ref (long Index, bool Burst, bool Failed, double Rate) column = ref _columns[index % Columns];
+            ref (long Index, bool Burst, bool Rated, bool Failed, double Rate) column = ref _columns[index % Columns];
             if (column.Index != index)
             {
-                column = (index, false, false, 0);
+                column = (index, false, false, false, 0);
             }
 
             return ref column;

@@ -93,6 +93,7 @@ public class StationCarrierSenseTests : IDisposable
 
         source.Should().NotBeNull();
         source!.Busy.Should().BeNull("no opinion, which the station treats as clear");
+        source.Should().BeOfType<TaitCarrierSense>().Which.LinkDown.Should().BeTrue("this is a fault, not a quiet channel");
         owned.Should().NotBeNull("this call opened it, so this call's caller closes it");
         owned!.Dispose();
     }
@@ -100,16 +101,15 @@ public class StationCarrierSenseTests : IDisposable
     [Fact]
     public void Carrier_Detect_Alone_Is_Called_Out_As_The_Cold_Start_It_Is()
     {
-        // The radio's carrier-detect line reports nothing at all until the first squelch edge
-        // after unsolicited reporting is enabled, and a data station holds its squelch open, so
-        // on a quiet channel that edge may never come. A station configured that way should be
-        // told rather than left wondering why nothing ever reads busy.
+        // The radio's carrier-detect line reports nothing at all until the first carrier comes or
+        // goes after unsolicited reporting is enabled. A station configured that way should be
+        // told rather than left wondering why nothing reads busy yet.
         var config = new CarrierSenseConfig { Port = $"/dev/nonexistent-{Guid.NewGuid():N}" };
 
         Open(config, out IDisposable? owned)?.Busy.Should().BeNull();
         owned?.Dispose();
 
-        _said.Should().Contain(line => line.Contains("busyAboveDbm"));
+        _said.Should().Contain("carrier sense: no \"busyAboveDbm\", so the radio reports nothing until the first carrier comes or goes");
     }
 
     [Fact]

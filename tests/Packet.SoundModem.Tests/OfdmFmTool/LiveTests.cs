@@ -63,7 +63,7 @@ public class LiveTests
         screen.Should().HaveCount(16);
         screen[0].Should().EndWith("G4ABC-1 and M0XYZ-1, 1:15");
         screen[1].Should().StartWith("[ -- ] [ -- ]").And.Contain("Channel 2% busy in the last minute, 0% own");
-        screen[3].Should().StartWith("Send    -").And.EndWith("|" + new string(' ', 60));
+        screen[3].Should().StartWith("Send     -").And.EndWith("|" + new string(' ', 60));
         screen[9].Should().Be("Bursts  0 sent, 0 not decoded; 0 received, 0 not decoded; 0 retries");
         screen[12].Should().EndWith("answering pings");
     }
@@ -88,10 +88,10 @@ public class LiveTests
         Show("mid-transfer", sending);
         State.Should().Be("SENDING");
         sending[1].Should().StartWith("[ TX ] [ -- ]");
-        sending[3].Should().StartWith("Send    23.1 kbit/s").And.Contain("#");
-        sending[4].Should().StartWith("        peak 23.1");
-        sending[6].Should().StartWith("Receive 11.6 kbit/s");
-        sending[8].Should().StartWith("        signal 24 dB");
+        sending[3].Should().StartWith("Send     23.1 kbit/s").And.Contain("#");
+        sending[4].Should().StartWith("         peak 23.1");
+        sending[6].Should().StartWith("Can hear 11.6 kbit/s");
+        sending[8].Should().StartWith("         signal 24 dB");
         sending[9].Should().Be("Bursts  40 sent, 0 not decoded; 40 received, 0 not decoded; 0 retries");
         sending[10].Should().Be("Data    sent 126000 bytes at 4.5 kbit/s; received 800 bytes at 0.03 kbit/s");
 
@@ -113,7 +113,10 @@ public class LiveTests
         _view.CarrierFrom(method);
         string Row() => _view.Render(Width, colour: true)[2];
 
-        Row().Should().Be("Carrier \e[33mfinding (radio not heard)\e[0m");
+        Row().Should().Be("Carrier finding (radio: no report yet)", "a quiet channel is no fault");
+        method.Link(true);
+        Row().Should().Be("Carrier \e[33mfinding (radio: no link)\e[0m");
+        method.Link(false);
         method.Radio(true);
         Row().Should().Be("Carrier radio (Tait)");
         method.Trace("Hiss floor -33 dBFS at the top of the band");
@@ -198,7 +201,36 @@ public class LiveTests
         view.BurstFinished(new BurstFinishedEvent(Peer, true));
         view.PathTrace("Path from M0XYZ-1 is good for 70.4 kbit/s (was 54.9)");
         view.Render(Width, false)[0].Should().Contain("G4ABC-1 and M0XYZ-1");
-        view.Render(Width, false)[6].Should().StartWith("Receive 70.4 kbit/s").And.EndWith("#");
+        view.Render(Width, false)[6].Should().StartWith("Can hear 70.4 kbit/s").And.EndWith("#");
+    }
+
+    [Fact]
+    public void A_third_stations_figures_are_never_shown_for_the_peer()
+    {
+        LinkAddress third = LinkAddress.FromAscii("G0OTH-1");
+        _view.BurstFinished(new BurstFinishedEvent(third, true));
+        _view.PathTrace("Path from G0OTH-1 is good for 70.4 kbit/s");
+        _view.Received(new ReceivedEvent(new byte[5], third, 0xF0, Addressing.ToThisStation, null, 40), countDatagram: true);
+
+        Screen[6].Should().StartWith("Can hear -");
+        Screen[7].Should().NotContain("peak");
+        Screen[8].Should().NotContain("signal").And.EndWith(".", "the burst itself is marked");
+
+        _view.PathTrace("Path from M0XYZ-1 is good for 12.5 kbit/s");
+        Screen[6].Should().StartWith("Can hear 12.5 kbit/s");
+    }
+
+    [Fact]
+    public void A_terminal_that_has_stopped_taking_output_does_not_hold_up_the_close()
+    {
+        using var letGo = new ManualResetEventSlim();
+        bool stalled = false;
+        var screen = new LiveScreen(_view, _ => { if (stalled) { letGo.Wait(); } }, () => (80, 24), colour: false, typing: false, _clock);
+        screen.Open();
+        stalled = true;
+        screen.Close();
+        letGo.IsSet.Should().BeFalse("the close came back with its write still stuck");
+        letGo.Set();
     }
 
     [Fact]

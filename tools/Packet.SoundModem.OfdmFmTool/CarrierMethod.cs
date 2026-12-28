@@ -6,7 +6,7 @@ namespace Packet.SoundModem.OfdmFmTool;
 /// What the station goes by to hear that the channel is in use, in words: the radio's own indication while it gives one, else the receiver's hiss, else only the bursts it decodes.
 /// </summary>
 /// <remarks>
-/// Whether the radio answers comes from the source the tool opened (<see cref="LoggedCarrier"/>). The hiss comes from the station's Detail trace, because M0LTE.OfdmFm gives its band to a host in no other way.
+/// Whether the radio reports, and whether its link works, comes from the source the tool opened (<see cref="LoggedCarrier"/>). The hiss comes from the station's Detail trace, because M0LTE.OfdmFm gives its band to a host in no other way.
 /// </remarks>
 /// <param name="radioAsked">True when <c>--carrier</c> names a radio.</param>
 internal sealed class CarrierMethod(bool radioAsked)
@@ -19,10 +19,11 @@ internal sealed class CarrierMethod(bool radioAsked)
     private string? _said;
     private bool _radio;
     private bool _radioHeard;
+    private bool _linkDown;
     private bool _hissKnown;
     private (int Low, int High)? _hiss;
 
-    /// <summary>The method in a few words for the status display, and whether it is worth a warning: none, or a radio that was asked for and is not answering.</summary>
+    /// <summary>The method in a few words for the status display, and whether it is worth a warning: none, or a radio that is lost or has no link. A radio with nothing to report yet is no fault.</summary>
     public (string Text, bool Warn) Short
     {
         get
@@ -34,7 +35,7 @@ internal sealed class CarrierMethod(bool radioAsked)
                     : finding ? "finding"
                     : _hiss is { } band ? $"hiss {band.Low}-{band.High} kHz"
                     : "none";
-                return (method + RadioNote(), !_radio && (radioAsked || (!finding && _hiss is null)));
+                return (method + RadioNote(), !_radio && (_radioHeard || _linkDown || (!finding && _hiss is null)));
             }
         }
     }
@@ -46,6 +47,19 @@ internal sealed class CarrierMethod(bool radioAsked)
         {
             _say = say;
             SayIfChanged();
+        }
+    }
+
+    /// <summary>The serial link to the radio is known not to work (true), or is not known to be at fault (false).</summary>
+    public void Link(bool down)
+    {
+        lock (_gate)
+        {
+            if (down != _linkDown)
+            {
+                _linkDown = down;
+                SayIfChanged();
+            }
         }
     }
 
@@ -121,7 +135,11 @@ internal sealed class CarrierMethod(bool radioAsked)
             : null;
     }
 
-    private string RadioNote() => !radioAsked || _radio ? "" : _radioHeard ? " (radio lost)" : " (radio not heard)";
+    private string RadioNote() =>
+        !radioAsked || _radio ? ""
+        : _radioHeard ? " (radio lost)"
+        : _linkDown ? " (radio: no link)"
+        : " (radio: no report yet)";
 
     private void SayIfChanged()
     {

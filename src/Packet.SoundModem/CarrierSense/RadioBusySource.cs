@@ -22,7 +22,8 @@ namespace Packet.SoundModem.CarrierSense;
 /// that a caller probes <see cref="IRadioControl.Capabilities"/> first, and that
 /// <see cref="IRadioControl.ReadRssiDbmAsync"/> THROWS on a radio without it. DCD costs no traffic
 /// because the driver maintains it from the radio's unsolicited reports; RSSI is polled, and earns
-/// its keep on a data station whose squelch is held open, where DCD never asserts at all.</para>
+/// its keep at a cold start: DCD says nothing until the first carrier comes or goes. DCD does assert with the
+/// squelch held open; the measurements are in <c>docs/dev/carrier-sense.md</c>.</para>
 /// </remarks>
 public sealed class RadioBusySource : IChannelBusySource, IBusyReadingSource
 {

@@ -97,7 +97,7 @@ public class CarrierTests
         var radio = new FakeRadio();
         var lines = new List<string>();
         var method = new CarrierMethod(radioAsked: true);
-        var carrier = new LoggedCarrier(radio, "the radio", _ => { }, method.Radio);
+        var carrier = new LoggedCarrier(radio, "the radio", _ => { }, method);
         method.Follow(lines.Add);
 
         void Set(bool? busy)
@@ -150,30 +150,63 @@ public class CarrierTests
         early.Radio(true);
         early.Follow(lines.Add);
 
-        lines.Should().Equal("Carrier detect: hiss, 10 to 16 kHz (radio not heard)", "Carrier detect: radio (Tait)");
+        lines.Should().Equal("Carrier detect: hiss, 10 to 16 kHz (radio: no report yet)", "Carrier detect: radio (Tait)");
     }
+
+    [Fact]
+    public void A_link_that_does_not_work_is_told_from_a_radio_with_nothing_to_report()
+    {
+        var radio = new FakeRadio();
+        bool down = false;
+        var lines = new List<string>();
+        var method = new CarrierMethod(radioAsked: true);
+        var carrier = new LoggedCarrier(radio, "the radio", _ => { }, method, () => down);
+        method.Follow(lines.Add);
+        method.Trace("Hiss floor -33 dBFS at the top of the band");
+        _ = carrier.Busy;
+        method.Short.Should().Be(("hiss 10-16 kHz (radio: no report yet)", false));
+        down = true;
+        _ = carrier.Busy;
+        _ = carrier.Busy;
+        method.Short.Should().Be(("hiss 10-16 kHz (radio: no link)", true));
+
+        lines.Should().Equal("Carrier detect: hiss, 10 to 16 kHz (radio: no report yet)", "Carrier detect: hiss, 10 to 16 kHz (radio: no link)");
+    }
+
+    // The next two run the real modem, so that a change of the library's words fails here. Each ends or is checked before the 30 s fallback could give the same answer.
 
     [Theory]
     [InlineData(18000, "Carrier detect: hiss, 10 to 16 kHz")]
     [InlineData(4500, "Carrier detect: hiss, 5 to 7 kHz")]
     [InlineData(0, "Carrier detect: none, decoding only")]
-    public async Task The_modem_in_use_really_says_what_the_method_is_read_from(double audioTopHz, string expected)
+    public async Task The_modem_in_use_really_says_what_the_method_is_read_from(double audioTopHz, string expected) =>
+        (await HeardByTheModemAsync(Hiss(audioTopHz, rms: 0.1, seconds: 20))).Should().Equal(expected);
+
+    [Theory]
+    [InlineData(18000, "Carrier detect: hiss, 10 to 16 kHz")]
+    [InlineData(4500, "Carrier detect: hiss, 5 to 7 kHz")]
+    public async Task The_modem_in_use_really_says_when_it_gives_the_hiss_up_after_a_minute_of_quiet(double audioTopHz, string found)
     {
-        // The library's own trace, not a copy of its words: a change of them there fails here.
+        // The quiet is a carrier's: not steady, and with the hiss's own shape gone. On a low band the modem lets go of a steady one sooner with the band kept, and reads one of the hiss's shape as the level turned down.
+        IEnumerable<float[]> quiet = Enumerable.Range(0, 65).SelectMany(second => Hiss(1500, rms: second % 2 == 0 ? 0.002 : 0.006, seconds: 1));
+        (await HeardByTheModemAsync(Hiss(audioTopHz, rms: 0.1, seconds: 20).Concat(quiet))).Should().Equal(found, "Carrier detect: none, decoding only");
+    }
+
+    private static async Task<string[]> HeardByTheModemAsync(IEnumerable<float[]> audio)
+    {
         await using var rig = new StationRig();
         var lines = new List<string>();
         await using var log = new StampedLog(TimeProvider.System, line => { lock (lines) { lines.Add(line[13..]); } });
         await using var session = new ToolSession(rig.Host, "G4ABC-1", null, detail: false, canTransmit: false, log, TimeProvider.System);
         session.Start().Should().BeNull();
-
-        foreach (float[] block in Hiss(audioTopHz, rms: 0.1, seconds: 30))
+        foreach (float[] block in audio)
         {
             rig.Channel.ProcessReceive(block);
         }
 
         await log.DisposeAsync();
-        lines.Where(l => l.StartsWith("Carrier detect", StringComparison.Ordinal)).Should().Equal(expected);
         lines.Should().NotContain(l => l.Contains("iss floor", StringComparison.Ordinal), "the detail stays out of the ordinary log");
+        return [.. lines.Where(l => l.StartsWith("Carrier detect", StringComparison.Ordinal))];
     }
 
     /// <summary>A receiver's hiss in 20 ms blocks: white noise through a steep low-pass. With no top at all, a steady tone in the voice band.</summary>

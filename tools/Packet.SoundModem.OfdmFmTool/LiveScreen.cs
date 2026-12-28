@@ -12,8 +12,8 @@ internal sealed class LiveScreen(LiveView view, Action<string> write, Func<(int 
 {
     internal static readonly TimeSpan Refresh = TimeSpan.FromMilliseconds(200);
 
-    /// <summary>How long a close waits for a draw that is stuck in the terminal.</summary>
-    private static readonly TimeSpan CloseWait = TimeSpan.FromSeconds(1);
+    /// <summary>How long a close waits for a terminal that has stopped taking output.</summary>
+    private static readonly TimeSpan CloseWait = TimeSpan.FromMilliseconds(250);
 
     private readonly Lock _gate = new();
     private ITimer? _timer;
@@ -54,15 +54,17 @@ internal sealed class LiveScreen(LiveView view, Action<string> write, Func<(int 
         }
     }
 
-    /// <summary>Gives the terminal back as it was and prints the last view on it. Safe from any thread, any number of times.</summary>
+    /// <summary>Gives the terminal back as it was and prints the last view on it, as far as the terminal lets it: a stalled one is left behind after <see cref="CloseWait"/>. Safe from any thread, any number of times.</summary>
     public void Close()
     {
-        if (!_gate.TryEnter(CloseWait))
-        {
-            return;
-        }
+        var closing = new Thread(Restore) { IsBackground = true, Name = "screen-close" };
+        closing.Start();
+        closing.Join(CloseWait);
+    }
 
-        try
+    private void Restore()
+    {
+        lock (_gate)
         {
             _finished = true;
             if (!_open)
@@ -73,10 +75,6 @@ internal sealed class LiveScreen(LiveView view, Action<string> write, Func<(int 
             _open = false;
             _timer?.Dispose();
             Out("\e[0m\e[?25h\e[?1049l" + string.Concat(view.Render(Fit(ReadSize()).Width, colour).Select(row => row + "\n")));
-        }
-        finally
-        {
-            _gate.Exit();
         }
     }
 

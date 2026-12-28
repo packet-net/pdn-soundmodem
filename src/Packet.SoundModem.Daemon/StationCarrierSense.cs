@@ -92,9 +92,8 @@ internal static class StationCarrierSense
 
         if (config.BusyAboveDbm is null)
         {
-            say("carrier sense: no \"busyAboveDbm\", so the radio's carrier-detect line alone. "
-                + "On a station whose squelch is held open that reports nothing until the first "
-                + "squelch edge, which on a quiet channel may never come.");
+            say("carrier sense: no \"busyAboveDbm\", so the radio reports nothing until the first "
+                + "carrier comes or goes");
         }
 
         return sense;

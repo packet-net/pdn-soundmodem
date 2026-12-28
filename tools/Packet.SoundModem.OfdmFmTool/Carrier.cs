@@ -25,8 +25,9 @@ internal static class CarrierSpec
 /// The radio's carrier source with the tool's two lines about it: one when it first answers, and one each time it stops answering or answers again. Everything else passes through untouched.
 /// The station's own trace says, at the detail level, each time carrier comes and goes.
 /// </summary>
-/// <param name="answering">Told true when the radio answers and false when it stops, after the line, or null.</param>
-internal sealed class LoggedCarrier(IChannelBusySource inner, string where, Action<string> say, Action<bool>? answering = null) : IChannelBusySource
+/// <param name="method">The method line to tell when the radio reports, stops, or its link goes down, or null.</param>
+/// <param name="linkDown">Whether the serial link is known not to work, or null when that cannot be told.</param>
+internal sealed class LoggedCarrier(IChannelBusySource inner, string where, Action<string> say, CarrierMethod? method = null, Func<bool>? linkDown = null) : IChannelBusySource
 {
     private readonly Lock _gate = new();
     private bool _everKnown;
@@ -38,6 +39,11 @@ internal sealed class LoggedCarrier(IChannelBusySource inner, string where, Acti
         {
             bool? now = inner.Busy;
             bool knows = now is not null;
+            if (linkDown is not null)
+            {
+                method?.Link(linkDown());
+            }
+
             lock (_gate)
             {
                 if (knows != _known)
@@ -47,7 +53,7 @@ internal sealed class LoggedCarrier(IChannelBusySource inner, string where, Acti
                         : $"Carrier indication from {where} available");
                     _known = knows;
                     _everKnown |= knows;
-                    answering?.Invoke(knows);
+                    method?.Radio(knows);
                 }
             }
 
