@@ -783,11 +783,10 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
         bool wait = _bytesThisConnection < 2L * SampleRate;
         while (!_disposed)
         {
-            // Gone too long, whether the attempts fail or connect and then deliver nothing. Try
-            // once first, even when the scheduler delayed this call past GiveUpAfter: the reason
-            // belongs in the one Lost line.
+            // Gone too long, whether the attempts fail or connect and then deliver nothing.
             DateTimeOffset now = _time.GetUtcNow();
-            if (_attemptedSinceSamples && now - since >= _options.GiveUpAfter)
+            bool overdue = now - since >= _options.GiveUpAfter;
+            if (_attemptedSinceSamples && overdue)
             {
                 _gaveUp = true;
                 if (Interlocked.Exchange(ref _lostRaised, 1) == 0)
@@ -799,9 +798,13 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
                 return false;
             }
 
+            // If the scheduler delayed this call past GiveUpAfter, the deadline is still a hard
+            // one, but connect once without waiting so the one Lost line can name the failure.
+            bool probe = !_attemptedSinceSamples && overdue;
+
             // A connection that did not deliver for long is no reason to hammer the server: wait,
             // and wait longer each time, until one does.
-            if (wait)
+            if (wait && !probe)
             {
                 try
                 {
@@ -821,6 +824,15 @@ public sealed class RtlTcpIqSource : IIqSource, IDisposable
             try
             {
                 socket = ConnectAsync(_closing.Token).GetAwaiter().GetResult();
+                if (probe)
+                {
+                    // The deadline had already passed, so do not publish or reconnect; the next
+                    // pass raises Lost (with lastFailure from a refused probe, or no reason when
+                    // the server answered).
+                    socket.Dispose();
+                    continue;
+                }
+
                 try
                 {
                     Publish(socket);
