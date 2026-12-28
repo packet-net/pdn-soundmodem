@@ -169,11 +169,11 @@ public class ToolSessionTests
         string[] screen = view.Render(100, colour: false);
         Console.WriteLine(string.Join(Environment.NewLine, screen));
         summary.Answered.Should().Be(5);
-        screen[3].Should().StartWith($"Send     {PingSummary.Rate(summary.OutBitsPerSecond!.Value)} kbit/s");
-        screen[6].Should().StartWith($"Can hear {PingSummary.Rate(summary.BackBitsPerSecond!.Value)} kbit/s");
-        screen[8].Should().Contain("signal ");
-        screen[9].Should().Contain(", 0 not decoded; ").And.EndWith("; 0 retries");
-        screen[10].Should().StartWith("Data    sent 160 bytes at ").And.Contain("; received 160 bytes at ");
+        screen[4].Should().StartWith($"Send     {PingSummary.Rate(summary.OutBitsPerSecond!.Value)} kbit/s");
+        screen[7].Should().StartWith($"Can hear {PingSummary.Rate(summary.BackBitsPerSecond!.Value)} kbit/s");
+        screen[9].Should().Contain("signal ");
+        screen[10].Should().Contain(", 0 not decoded; ").And.EndWith("; 0 retries");
+        screen[11].Should().StartWith("Data    sent 160 bytes at ").And.Contain("; received 160 bytes at ");
     }
 
     [Fact]

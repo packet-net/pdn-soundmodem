@@ -410,6 +410,15 @@ internal static class Runner
                 faulted = true;
                 ShutdownDeadline.CancelRun(cancellation);
             };
+            if (receiveLevel is not null)
+            {
+                var level = new ReceiveLevelMeter(receiveLevel, Rate, log.Write);
+                level.Attach(host);
+                channel.AddReceiveTap(level.Process);
+                channel.KeyedReceiveBlock += _ => level.Keyed();
+                live?.View.LevelFrom(level);
+            }
+
             live?.View.Starting(receiveLevel is not null);
             live?.Open();
             listening = new Thread(station.Run) { IsBackground = true, Name = "receive" };
