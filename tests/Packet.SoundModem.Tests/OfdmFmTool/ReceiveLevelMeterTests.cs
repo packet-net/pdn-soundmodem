@@ -228,6 +228,26 @@ public class ReceiveLevelMeterTests
         _meter.Reading.Should().Match<LevelReading>(r => r.Level == HissLevel.Good && !r.Held);
     }
 
+    [Theory]
+    [InlineData(-3)]
+    [InlineData(20)]
+    public void A_volume_that_clips_from_the_start_is_followed_down(double from)
+    {
+        _air.AtZeroDb = from;
+        Hiss(26);
+        _setter.Ready.Should().BeTrue();
+        _meter.Reading.Level.Should().Be(HissLevel.High);
+        _said.Should().ContainSingle().Which.Should().StartWith("Receive level high");
+
+        _air.AtZeroDb = -24;
+        Hiss(2);
+        _meter.Reading.Should().Match<LevelReading>(r => r.Level == HissLevel.Good && !r.Held);
+
+        Hiss(6);
+        _meter.Reading.HissDbfs.Should().BeApproximately(-24, 0.5);
+        _said.Skip(1).Should().Equal("Receive level good (hiss at -24 dBFS)");
+    }
+
     [Fact]
     public void A_carrier_the_station_no_longer_calls_busy_is_not_learned_as_hiss()
     {

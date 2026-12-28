@@ -250,7 +250,7 @@ internal sealed class ReceiveLevelMeter
         if (_clipped * 100 >= _count && !_busy && _receiving == 0)
         {
             Interrupt();
-            Take(power);
+            Take(power, clipped: true);
             return;
         }
 
@@ -318,12 +318,16 @@ internal sealed class ReceiveLevelMeter
         }
     }
 
-    private void Take(double power)
+    private void Take(double power, bool clipped = false)
     {
         _held = false;
         double level = _hissDb is { } was ? was + (Smoothing * (Db(power) - was)) : Db(power);
         _hissDb = level;
-        _lastHissDb = level;
+        if (!clipped)
+        {
+            // Clipped hiss has shown no shape, so a turn down from it could not be told from a carrier.
+            _lastHissDb = level;
+        }
 
         // What the setter has turned down for clipping is not the user's to turn up again.
         double low = LowDbfs - _setter.TurnedDownDb;
