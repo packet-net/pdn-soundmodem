@@ -319,7 +319,7 @@ public class ReceiveLevelSetterTests
         Capture.Should().Be(5);
         _said.Should().Equal(
             "Receive audio clipping: capture turned down to 5 dB",
-            "Receive audio still clipping: restart to set the level again");
+            "Receive audio still clipping: turn the radio's volume down");
 
         air.AtZeroDb = -60;
         air.Feed(setter, 60);

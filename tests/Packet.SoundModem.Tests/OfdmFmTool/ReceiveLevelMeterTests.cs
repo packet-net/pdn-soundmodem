@@ -188,6 +188,85 @@ public class ReceiveLevelMeterTests
     }
 
     [Fact]
+    public void A_carrier_that_silences_the_receiver_is_not_a_closed_squelch()
+    {
+        Start();
+
+        _meter.Busy(true);
+        _air.AtZeroDb = -64;
+        Hiss(20);
+        _meter.Busy(false);
+        _meter.Receiving(true);
+        Hiss(20);
+        _meter.Receiving(false);
+        _air.AtZeroDb = -24;
+        Hiss(1);
+
+        _said.Should().BeEmpty();
+        _meter.Reading.Should().Match<LevelReading>(r => r.Level == HissLevel.Good && !r.Held);
+    }
+
+    [Theory]
+    [InlineData(-6)]
+    [InlineData(-3)]
+    [InlineData(3)]
+    [InlineData(20)]
+    public void A_volume_so_high_that_the_hiss_clips_reads_high(double to)
+    {
+        Start();
+
+        _air.AtZeroDb = to;
+        Hiss(1);
+        _meter.Reading.Should().Match<LevelReading>(r => r.Level == HissLevel.High && r.Clipping && !r.Held);
+        _meter.Reading.HissDbfs.Should().BeGreaterThan(-8);
+
+        Hiss(20);
+        _said.Should().ContainSingle().Which.Should().StartWith("Receive level high (hiss at -").And.EndWith("turn the radio's volume down");
+
+        _air.AtZeroDb = -24;
+        Hiss(1);
+        _meter.Reading.Should().Match<LevelReading>(r => r.Level == HissLevel.Good && !r.Held);
+    }
+
+    [Fact]
+    public void A_carrier_the_station_no_longer_calls_busy_is_not_learned_as_hiss()
+    {
+        Start();
+
+        _meter.Busy(true);
+        Signal(60, -34);
+        _meter.Busy(false);
+        Signal(60, -34);
+
+        _meter.Reading.Held.Should().BeTrue();
+        _meter.Reading.HissDbfs.Should().BeApproximately(-24, 0.5);
+        Hiss(0.5);
+        _meter.Reading.Held.Should().BeFalse();
+        _said.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Hiss_is_found_again_within_two_seconds_when_a_carrier_was_learned_first()
+    {
+        Hiss(6);
+        _setter.Ready.Should().BeTrue();
+        _meter.Reading.HissDbfs.Should().NotBeNull();
+
+        // A meter that has heard nothing but the carrier.
+        var meter = new ReceiveLevelMeter(_setter, 48000, _said.Add);
+        float last = 0;
+        _air.AtZeroDb = -24;
+        meter.Process([.. _air.Noise(2).Select(x => last += 0.2f * (x - last))]);
+        meter.Reading.HissDbfs.Should().BeLessThan(-30);
+
+        meter.Process(_air.Noise(2));
+
+        meter.Reading.Held.Should().BeFalse();
+        meter.Reading.Level.Should().Be(HissLevel.Good);
+        _said.Should().BeEmpty();
+    }
+
+    [Fact]
     public void A_squelch_that_closes_is_said_once_and_so_is_its_opening()
     {
         Start();

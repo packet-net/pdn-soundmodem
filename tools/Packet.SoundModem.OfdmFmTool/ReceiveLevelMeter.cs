@@ -56,6 +56,7 @@ internal sealed class ReceiveLevelMeter
     private const double SteadyShapeDb = 1.0;
     private const int LearnBlocks = 10;
     private const int RelearnBlocks = 100;
+    private const double SameLevelDb = 3.0;
     private const int RunWhileBusy = 3;
     private const int AfterOwnBlocks = 5;
     private const int ClippedSamples = 3;
@@ -89,6 +90,7 @@ internal sealed class ReceiveLevelMeter
     private int _run;
     private double _pending;
     private double? _hissDb;
+    private double? _lastHissDb;
     private int _silent;
     private int _clippingLeft;
     private bool _held;
@@ -227,7 +229,10 @@ internal sealed class ReceiveLevelMeter
         {
             Interrupt();
             _held = true;
-            if (++_silent >= SustainedBlocks)
+
+            // A carrier with nothing on it quiets the receiver as far as a closed squelch does.
+            _silent = _busy || _receiving > 0 ? 0 : _silent + 1;
+            if (_silent >= SustainedBlocks)
             {
                 _level = HissLevel.None;
                 _hissDb = null;
@@ -240,6 +245,14 @@ internal sealed class ReceiveLevelMeter
         _silent = 0;
         double first = Db(Math.Max(_first / _count, 1e-20) / power);
         double second = Db(Math.Max(_second / _count, 1e-20) / power);
+
+        // Hiss loud enough to clip loses its peaks and its shape. As the setter has it, clipping is then what tells it.
+        if (_clipped * 100 >= _count && !_busy && _receiving == 0)
+        {
+            Interrupt();
+            Take(power);
+            return;
+        }
 
         // As the setter has it: noise peaks at 6 dB or more over its rms, a tone at 3.
         bool noise = _receiving == 0 && _peak * _peak >= 4 * power;
@@ -274,10 +287,11 @@ internal sealed class ReceiveLevelMeter
         }
     }
 
-    // The shape is that of the first steady second, and of ten seconds of another once one is known.
+    // The shape is that of the first steady second. A carrier quiets a receiver, and one that outlasts the station's own limit is no longer called busy, so once hiss has been heard nothing quieter is learned.
+    // What is louder is hiss after a second, and what is as loud after ten.
     private void Learn(bool usable, double first, double second, double power)
     {
-        if (!usable)
+        if (!usable || Db(power) < _lastHissDb - SameLevelDb)
         {
             _learned = 0;
             return;
@@ -293,7 +307,8 @@ internal sealed class ReceiveLevelMeter
         _learnFirst = _learned == 1 ? first : _learnFirst + ((first - _learnFirst) / _learned);
         _learnSecond = _learned == 1 ? second : _learnSecond + ((second - _learnSecond) / _learned);
         _learnPower = _learned == 1 ? power : _learnPower + ((power - _learnPower) / _learned);
-        if (_learned >= (_shapeKnown ? RelearnBlocks : LearnBlocks))
+        bool louder = !(Db(_learnPower) <= _lastHissDb + SameLevelDb);
+        if (_learned >= (louder ? LearnBlocks : RelearnBlocks))
         {
             _shapeKnown = true;
             _shapeFirst = _learnFirst;
@@ -308,6 +323,7 @@ internal sealed class ReceiveLevelMeter
         _held = false;
         double level = _hissDb is { } was ? was + (Smoothing * (Db(power) - was)) : Db(power);
         _hissDb = level;
+        _lastHissDb = level;
 
         // What the setter has turned down for clipping is not the user's to turn up again.
         double low = LowDbfs - _setter.TurnedDownDb;

@@ -1,6 +1,7 @@
 using AwesomeAssertions;
 using Packet.SoundModem.CarrierSense;
 using Packet.SoundModem.Daemon;
+using Packet.SoundModem.Tests.CarrierSense;
 
 namespace Packet.SoundModem.Tests.Daemon;
 
@@ -13,6 +14,7 @@ namespace Packet.SoundModem.Tests.Daemon;
 /// it costs the station its whole service. And anything that wrongly reports busy silences the
 /// transmitter, which is the failure this bench has already met once.
 /// </remarks>
+[Collection(ChannelBusyHostCollection.Name)]
 public class StationCarrierSenseTests : IDisposable
 {
     private readonly List<string> _said = [];

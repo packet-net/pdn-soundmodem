@@ -100,7 +100,7 @@ To set the radio's volume, run `pdn-ofdm listen --live` on a clear channel with 
 | `Receive level: hiss is too loud at -12 dBFS and there is no capture control to set` | Set the level at the radio. |
 | `Receive level: hiss is too quiet at -40 dBFS and the capture control would not move` | The card refused the change. |
 | `Receive audio clipping: capture turned down to 11 dB` | A strong signal clipped. |
-| `Receive audio still clipping: restart to set the level again` | Already turned down as far as allowed. Run it again on a clear channel; if it still clips, turn down the radio's receive audio. |
+| `Receive audio still clipping: turn the radio's volume down` | Capture is already turned down as far as allowed. |
 | `Receive audio clipping: turn the radio's receive audio down` | The card's control cannot take a small enough step, or has none left. |
 | `Receive audio clipping: turn the radio's volume down` | There is no capture control to turn. |
 | `Receive level low (hiss at -41 dBFS): turn the radio's volume up` | The hiss has been outside the window for 5 s. `high` and `down` likewise. |

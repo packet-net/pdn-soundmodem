@@ -457,7 +457,7 @@ public sealed class ReceiveLevelSetter
 
         if (_turnedDown >= MaxTurnDownDb - 0.5)
         {
-            SayClipping("Receive audio still clipping: restart to set the level again");
+            SayClipping("Receive audio still clipping: turn the radio's volume down");
             return;
         }
 
