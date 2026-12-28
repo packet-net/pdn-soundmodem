@@ -67,7 +67,7 @@ internal static class Runner
     /// <summary>
     /// Opens the radio's carrier source through the daemon's own code, which asks the radio once to report carrier changes and sends nothing else (no RSSI polling is set up). What it prints goes through the log.
     /// </summary>
-    private static IDisposable? OpenCarrier(string? spec, StampedLog log, ref IChannelBusySource? carrier, ref bool audioFallback)
+    private static IDisposable? OpenCarrier(string? spec, StampedLog log, CarrierMethod method, ref IChannelBusySource? carrier, ref bool audioFallback)
     {
         if (spec is null || CarrierSpec.Parse(spec, out string port) is not null)
         {
@@ -103,7 +103,7 @@ internal static class Runner
         if (source is not null)
         {
             log.Write($"Carrier indication from the radio on {port}, carrier detect only");
-            carrier = new LoggedCarrier(source, $"the radio on {port}", log.Write);
+            carrier = new LoggedCarrier(source, $"the radio on {port}", log.Write, method.Radio);
         }
 
         return owned;
@@ -174,7 +174,8 @@ internal static class Runner
         // A test stands in for the radio's carrier indication; the tool opens the one --carrier names.
         IChannelBusySource? carrier = options.Carrier is null ? null : carrierOpener?.Invoke();
         bool audioFallback = true;
-        using IDisposable? carrierLifetime = carrierOpener is null ? OpenCarrier(options.Carrier, log, ref carrier, ref audioFallback) : null;
+        var method = new CarrierMethod(options.Carrier is not null);
+        using IDisposable? carrierLifetime = carrierOpener is null ? OpenCarrier(options.Carrier, log, method, ref carrier, ref audioFallback) : null;
         var channel = new SoundModemChannel(Rate, time, channelBusySource: carrier, audioFallback: audioFallback);
         if (!canTransmit)
         {
@@ -379,8 +380,8 @@ internal static class Runner
             ReceiveLevelSetter? receiveLevel = opened.AlsaIn is null && captureMixer is null ? null : new ReceiveLevelSetter(captureMixer, Rate, log.Write);
             host.ReceiveLevel = receiveLevel;
 
-            session = new ToolSession(host, options.Call, options.To, options.Detail, canTransmit, log, time, note) { Ax25Mode = options.Verb is Verb.Answer or Verb.Call, Live = live?.View };
-            live?.View.Attach(host, countDatagrams: !session.Ax25Mode);
+            session = new ToolSession(host, options.Call, options.To, options.Detail, canTransmit, log, time, note) { Ax25Mode = options.Verb is Verb.Answer or Verb.Call, Live = live?.View, Carrier = method };
+            live?.View.Attach(host, countDatagrams: !session.Ax25Mode, method);
             if (session.Start() is string notReady)
             {
                 log.Write(notReady);

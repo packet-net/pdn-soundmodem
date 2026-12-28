@@ -33,6 +33,7 @@ internal sealed class LiveView
     private const string Amber = "\e[1;30;43m";
     private const string Red = "\e[1;37;41m";
     private const string Dim = "\e[2m";
+    private const string AmberText = "\e[33m";
     private const string RedText = "\e[31m";
     private const string GreenText = "\e[32m";
     private const string Reset = "\e[0m";
@@ -52,6 +53,7 @@ internal sealed class LiveView
     private Transfer _sent;
     private Transfer _received;
     private uint? _heardKey;
+    private CarrierMethod? _carrier;
     private bool _starting;
     private bool _keyed;
     private int _receiving;
@@ -89,8 +91,10 @@ internal sealed class LiveView
     /// <summary>Follows the station's events. Call it once, before the station is given any audio.</summary>
     /// <param name="host">The station.</param>
     /// <param name="countDatagrams">True when a datagram is the user's data. False under AX.25, where the link says what was delivered.</param>
-    public void Attach(OfdmFmStationHost host, bool countDatagrams)
+    /// <param name="carrier">What the station goes by for carrier detect, shown at all times.</param>
+    public void Attach(OfdmFmStationHost host, bool countDatagrams, CarrierMethod carrier)
     {
+        CarrierFrom(carrier);
         host.Receiving += Receiving;
         host.BurstFinished += BurstFinished;
         host.Received += e => Received(e, countDatagrams);
@@ -101,6 +105,15 @@ internal sealed class LiveView
         host.ChannelBusy += e => ChannelBusy(e.Busy);
         host.ChannelOccupancyReported += e => Occupancy(e.LastMinute);
         host.Trace += e => PathTrace(e.Text);
+    }
+
+    /// <summary>Where the carrier detect row is read from.</summary>
+    public void CarrierFrom(CarrierMethod carrier)
+    {
+        lock (_gate)
+        {
+            _carrier = carrier;
+        }
     }
 
     /// <summary>The receive level is being set, so nothing is received yet.</summary>
@@ -360,7 +373,8 @@ internal sealed class LiveView
             }
 
             rows.Add(indicators.ToString());
-            rows.Add("");
+            (string method, bool warn) = _carrier?.Short ?? ("", false);
+            rows.Add(new Row(width, colour).Add("Carrier ").Add(method, warn ? AmberText : "").ToString());
 
             string signal = _signalDb is { } db && double.IsFinite(db) ? $"signal {db.ToString("0", CultureInfo.InvariantCulture)} dB" : "";
             AddGraph(rows, width, colour, now, _sendGraph, "Send", _sendRate, "");

@@ -158,6 +158,9 @@ internal sealed class ToolSession : IAsyncDisposable
     /// <summary>True when the AX.25 stack uses the host: the datagram, echo and send handlers stay off, and only the trace, the identity and the identification note are kept.</summary>
     public bool Ax25Mode { get; init; }
 
+    /// <summary>What the station goes by for carrier detect. The session feeds it the trace and logs what it says.</summary>
+    public CarrierMethod Carrier { get; init; } = new(radioAsked: false);
+
     /// <summary>The status display to tell of what only the commands know, or null for none.</summary>
     public LiveView? Live { get; init; }
 
@@ -193,17 +196,25 @@ internal sealed class ToolSession : IAsyncDisposable
                 }
             }
 
-            if (readDetail && e.Level == TraceLevel.Detail)
+            if (e.Level == TraceLevel.Detail)
             {
-                ObserveDetailTrace(e.Text);
+                Carrier.Trace(e.Text);
+                if (readDetail)
+                {
+                    ObserveDetailTrace(e.Text);
+                }
             }
         };
-        _host.TraceLevel = readDetail ? TraceLevel.Detail : (_detail ? TraceLevel.Detail : TraceLevel.Flow);
+
+        // Always at Detail: the hiss the station listens to is only said there. What is printed is chosen above.
+        _host.TraceLevel = TraceLevel.Detail;
+        Carrier.Follow(_log.Write);
         _host.Notice += _log.Write;
 
         // Raised inside the host's lock on the receive thread: the line is queued, never printed here. EndOfRun reads the figures after that thread has stopped.
         _host.ChannelOccupancyReported += e =>
         {
+            Carrier.At(e.TimeSeconds);
             StatusTick? tick = Ax25Mode ? null : CaptureStatusTick(e.TimeSeconds);
             if (_occupancy.Add(e.TimeSeconds, e.LastMinute) is string line)
             {

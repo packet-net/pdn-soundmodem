@@ -22,7 +22,7 @@ public class ToolSessionTests
             Rig = rig ?? new StationRig(seed: seed, cold: true);
             Log = new StampedLog(clock, line => { lock (_lines) { _lines.Add(line); } });
             Session = new ToolSession(Rig.Host, call, to, detail, canTransmit, Log, clock, note) { BeforeAct = beforeAct, Live = live };
-            live?.Attach(Rig.Host, countDatagrams: true);
+            live?.Attach(Rig.Host, countDatagrams: true, Session.Carrier);
             if (!canTransmit)
             {
                 ListenOnly.Apply(Rig.Channel);
@@ -933,12 +933,12 @@ public class ToolSessionTests
     }
 
     [Fact]
-    public async Task The_session_does_not_force_detail_trace_unless_it_or_a_runlog_asks_for_it()
+    public async Task The_session_traces_at_detail_to_read_the_carrier_method_with_a_runlog_or_without()
     {
         var clock = new VirtualAir.Clock();
         await using var plain = new Side("G4ABC-1", null, seed: 11, clock, rig: new StationRig(seed: 11, cold: false));
         plain.Session.Start().Should().BeNull();
-        plain.Rig.Host.TraceLevel.Should().Be(TraceLevel.Flow, "a normal run stays at Flow, so the hold is omitted");
+        plain.Rig.Host.TraceLevel.Should().Be(TraceLevel.Detail, "the hiss in use is only said at Detail; what is printed is chosen by the session");
 
         string path = Path.Combine(Path.GetTempPath(), $"pdn-ofdm-runlog-{Guid.NewGuid():N}.jsonl");
         try

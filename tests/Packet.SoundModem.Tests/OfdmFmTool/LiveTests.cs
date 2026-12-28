@@ -107,6 +107,30 @@ public class LiveTests
     }
 
     [Fact]
+    public void The_carrier_row_is_always_there_and_amber_when_there_is_none_or_the_radio_is_lost()
+    {
+        var method = new CarrierMethod(radioAsked: true);
+        _view.CarrierFrom(method);
+        string Row() => _view.Render(Width, colour: true)[2];
+
+        Row().Should().Be("Carrier \e[33mfinding (radio not heard)\e[0m");
+        method.Radio(true);
+        Row().Should().Be("Carrier radio (Tait)");
+        method.Trace("Hiss floor -33 dBFS at the top of the band");
+        method.Radio(false);
+        Row().Should().Be("Carrier \e[33mhiss 10-16 kHz (radio lost)\e[0m");
+
+        var audio = new CarrierMethod(radioAsked: false);
+        _view.CarrierFrom(audio);
+        Row().Should().Be("Carrier finding");
+        audio.Trace("Hiss floor -67 dBFS between 4 and 5 kHz");
+        Row().Should().Be("Carrier hiss 4-5 kHz");
+        audio.Trace("No hiss floor: the top of the band is too quiet");
+        Row().Should().Be("Carrier \e[33mnone\e[0m");
+        Screen.Should().HaveCount(16);
+    }
+
+    [Fact]
     public void A_failure_is_red_for_five_seconds_and_until_something_is_heard_or_thirty_seconds_pass()
     {
         _view.SentNotDecoded();
