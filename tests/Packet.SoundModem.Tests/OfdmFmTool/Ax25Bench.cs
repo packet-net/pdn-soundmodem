@@ -110,26 +110,32 @@ internal sealed class Ax25Bench : IAsyncDisposable
         Answerer.LedgerLock = _ledger;
         Watch(Caller, Answerer);
         Watch(Answerer, Caller);
-        if (collisions == CollisionModel.Lose)
-        {
-            Caller.Rig.Air.AllowOverlap = true;
-            Answerer.Rig.Air.AllowOverlap = true;
-            Caller.Rig.Air.OnKeyed = () => NoteKeyed(Caller, Answerer);
-            Answerer.Rig.Air.OnKeyed = () => NoteKeyed(Answerer, Caller);
-
-            if (sharedCarrier)
-            {
-                // The carrier indication each station is given of the other: busy from the other's key-down to its key-up.
-                Caller.Rig.Air.OnKeyed += () => Answerer.Rig.Host.IndicateCarrierForTests(true);
-                Answerer.Rig.Air.OnKeyed += () => Caller.Rig.Host.IndicateCarrierForTests(true);
-                Caller.Rig.Air.OnUnkey = () => Answerer.Rig.Host.IndicateCarrierForTests(false);
-                Answerer.Rig.Air.OnUnkey = () => Caller.Rig.Host.IndicateCarrierForTests(false);
-            }
-        }
+        _sharedCarrier = sharedCarrier;
+        ModelCollisions(Caller, Answerer);
+        ModelCollisions(Answerer, Caller);
         Caller.Link.AllBytesDelivered += () => Interlocked.CompareExchange(ref _deliveredAt, Caller.Rig.Host.SampleCount, -1);
     }
 
     private readonly CollisionModel _collisions;
+    private readonly bool _sharedCarrier;
+
+    private void ModelCollisions(Side self, Side other)
+    {
+        if (_collisions != CollisionModel.Lose)
+        {
+            return;
+        }
+
+        self.Rig.Air.AllowOverlap = true;
+        self.Rig.Air.OnKeyed = () => NoteKeyed(self, other);
+        if (_sharedCarrier)
+        {
+            // The carrier indication each station is given of the other: busy from the other's key-down to its key-up.
+            self.Rig.Air.OnKeyed += () => other.Rig.Host.IndicateCarrierForTests(true);
+            self.Rig.Air.OnUnkey = () => other.Rig.Host.IndicateCarrierForTests(false);
+        }
+    }
+
     private long _heardChunks;
     private long _silencedChunks;
     private long _deafChunks;
@@ -299,8 +305,7 @@ internal sealed class Ax25Bench : IAsyncDisposable
     public Side Caller { get; private set; }
 
     /// <summary>
-    /// The program at the calling station ends, or is killed, and is started again: a new stack and a new modem that know nothing of the link, and not a word to the other end from the old ones. For a bench on
-    /// <see cref="CollisionModel.Strict"/> with nothing else set on its caller.
+    /// The program at the calling station ends, or is killed, and is started again: a new stack and a new modem that know nothing of the link, and not a word to the other end from the old ones. For a bench with nothing else set on its caller.
     /// </summary>
     public async Task RestartCallerAsync()
     {
@@ -311,6 +316,8 @@ internal sealed class Ax25Bench : IAsyncDisposable
         Caller.Rig.Air.Timeline = _timeline;
         Caller.Rig.Air.Radiated = chunk => Hear(Caller, Answerer, chunk);
         Watch(Caller, Answerer);
+        ModelCollisions(Caller, Answerer);
+        ModelCollisions(Answerer, Caller);
         await Caller.StartAsync();
     }
 
