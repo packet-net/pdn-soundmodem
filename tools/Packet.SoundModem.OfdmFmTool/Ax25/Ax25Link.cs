@@ -106,7 +106,7 @@ internal sealed class Ax25Link : IAsyncDisposable
     /// <summary>Starts the stack.</summary>
     public async Task StartAsync()
     {
-        var listener = new Ax25Listener(Transport.ForStack(), LinkSettings.Options(_call, Configure), _time);
+        var listener = new Ax25Listener(WithoutListenerBurstNotDecoded.Wrap(Transport.ForStack()), LinkSettings.Options(_call, Configure), _time);
         listener.FrameTraced += OnFrameTraced;
         _listener = listener;
         await listener.StartAsync().ConfigureAwait(false);
