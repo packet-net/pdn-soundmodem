@@ -246,10 +246,11 @@ public class LinkTunerTransferTests
 
         typed.Say("BYE");
         await bench.PumpAsync(
-            () => calling.IsCompleted
+            () => bench.Caller.Link.Transport.Idle
                 && bench.Caller.Link.Said.Any(line => line.StartsWith("Disconnected from", StringComparison.Ordinal))
                 && bench.Answerer.Link.Said.Any(line => line.StartsWith("Disconnected from", StringComparison.Ordinal)),
             "both ends to see the link end");
+        await Eventually.SignalAsync(calling, "the call to end");
         (await calling).Should().Be(0, "the call ends cleanly");
         stop.Cancel();
         await answering;

@@ -151,7 +151,8 @@ public class LostBurstRecoveryTests
         Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token, once: true);
         Task<int> calling = bench.Caller.Link.CallAsync(bench.Answerer.Call, 6000, null, stop.Token);
 
-        await bench.PumpAsync(() => answering.IsCompleted && calling.IsCompleted, "the link to be given up");
+        await bench.PumpToEndAsync(bench.Caller, calling, "the link to be given up");
+        await bench.PumpToEndAsync(bench.Answerer, answering, "the link to be given up");
 
         Lines(bench.Answerer, Data).Should().Be(SessionOf(bench.Answerer).Context.N2, "after as many repeats as the link has retries the rest is the stack's");
         bench.Answerer.T1Expiries.Should().BeGreaterThan(0);

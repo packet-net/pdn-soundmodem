@@ -35,8 +35,9 @@ public class Ax25LinkTests
         await bench.PumpAsync(() => bench.Caller.Link.Said.Count(IsPatternLine) >= 25, "the 2000 bytes");
         typed.Say("BYE");
         await bench.PumpAsync(
-            () => calling.IsCompleted && bench.Caller.Link.Said.Any(l => l.StartsWith("Disconnected from", StringComparison.Ordinal)) && bench.Answerer.Link.Said.Any(l => l.StartsWith("Disconnected from", StringComparison.Ordinal)),
+            () => bench.Caller.Link.Transport.Idle && bench.Caller.Link.Said.Any(l => l.StartsWith("Disconnected from", StringComparison.Ordinal)) && bench.Answerer.Link.Said.Any(l => l.StartsWith("Disconnected from", StringComparison.Ordinal)),
             "both ends to see the link end");
+        await Eventually.SignalAsync(calling, "the call to end");
 
         (await calling).Should().Be(0);
         bench.Caller.Link.Said.Should().Contain("Connected to M0XYZ-1");
@@ -60,7 +61,7 @@ public class Ax25LinkTests
         Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
         Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", 2000, null, stop.Token);
 
-        await bench.PumpAsync(() => calling.IsCompleted, "the transfer and the link to end");
+        await bench.PumpToEndAsync(bench.Caller, calling, "the transfer and the link to end");
 
         (await calling).Should().Be(0);
         string result = bench.Caller.Link.Said.Single(l => l.StartsWith("Received 2000 bytes in ", StringComparison.Ordinal));
@@ -81,7 +82,7 @@ public class Ax25LinkTests
         Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
         Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", 2000, null, stop.Token);
 
-        await bench.PumpAsync(() => calling.IsCompleted, "the transfer to complete in spite of the lost burst");
+        await bench.PumpToEndAsync(bench.Caller, calling, "the transfer to complete in spite of the lost burst");
 
         (await calling).Should().Be(0, "no byte was damaged and the link held");
         bench.ErasedTransferKeyup.Should().NotBeNull();
@@ -104,7 +105,7 @@ public class Ax25LinkTests
         Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
         Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", 20000, null, stop.Token);
 
-        await bench.PumpAsync(() => calling.IsCompleted, "the transfer and the link to end");
+        await bench.PumpToEndAsync(bench.Caller, calling, "the transfer and the link to end");
 
         (await calling).Should().Be(0);
         Report("cold, clean path", bench);
@@ -122,7 +123,7 @@ public class Ax25LinkTests
         Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
         Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", 20000, null, stop.Token);
 
-        await bench.PumpAsync(() => calling.IsCompleted, "the transfer to complete in spite of the lost burst");
+        await bench.PumpToEndAsync(bench.Caller, calling, "the transfer to complete in spite of the lost burst");
 
         (await calling).Should().Be(0);
         Report("one burst lost", bench);
@@ -147,7 +148,7 @@ public class Ax25LinkTests
         Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
         Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", 20000, null, stop.Token);
 
-        await bench.PumpAsync(() => calling.IsCompleted, "the transfer to end");
+        await bench.PumpToEndAsync(bench.Caller, calling, "the transfer to end");
 
         (await calling).Should().Be(0, "every byte arrived and none was damaged");
         Report($"path steps down, seed {noiseSeed}", bench);
@@ -189,6 +190,25 @@ public class Ax25LinkTests
         return sent;
     }
 
+    /// <summary>
+    /// Completes when this end's stack sends its first DISC. A call asked to stop, or at the end of its input, sends it from a thread that may be a long time coming, so a test waits for this with the clock still before it pumps.
+    /// Pumped through that wait, the clock can run out the grace of a call that was answered in time, or the idle time of a quiet link. Set after <see cref="TraceSent"/>, which replaces the trace.
+    /// </summary>
+    private static Task DiscSent(Ax25Bench.Side side)
+    {
+        var gone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Action<string>? before = side.Link.FrameTrace;
+        side.Link.FrameTrace = line =>
+        {
+            before?.Invoke(line);
+            if (line.StartsWith($"tx {Ax25FrameType.Disc} ", StringComparison.Ordinal))
+            {
+                gone.TrySetResult();
+            }
+        };
+        return gone.Task;
+    }
+
     private static int Count(List<string> sent, Ax25FrameType type)
     {
         lock (sent)
@@ -202,6 +222,7 @@ public class Ax25LinkTests
     {
         await using var bench = new Ax25Bench();
         var callerSent = TraceSent(bench.Caller);
+        Task discSent = DiscSent(bench.Caller);
         await bench.StartAsync();
         using var stop = new CancellationTokenSource();
         Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
@@ -227,7 +248,9 @@ public class Ax25LinkTests
             keyboard.End();
         }
 
-        await bench.PumpAsync(() => calling.IsCompleted, "the end of the input to end the call");
+        // Everything sent has been acknowledged, so the DISC goes without any audio.
+        await Eventually.SignalAsync(discSent, "the end of the input to send the call's DISC");
+        await bench.PumpToEndAsync(bench.Caller, calling, "the end of the input to end the call");
         (await calling).Should().Be(0);
         Count(callerSent, Ax25FrameType.Disc).Should().Be(1, "the end of the input disconnects");
         await stop.CancelAsync();
@@ -239,6 +262,7 @@ public class Ax25LinkTests
     {
         await using var bench = new Ax25Bench();
         var callerSent = TraceSent(bench.Caller);
+        Task discSent = DiscSent(bench.Caller);
         await bench.StartAsync();
         using var answererStop = new CancellationTokenSource();
         using var callerStop = new CancellationTokenSource();
@@ -250,7 +274,11 @@ public class Ax25LinkTests
             await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("pdn-ofdm M0XYZ-1"), "the connection and the banner");
             await Eventually.SignalAsync(keyboard.Reading(1), "the call to read the keyboard");
             await callerStop.CancelAsync();
-            await bench.PumpAsync(() => calling.IsCompleted, "the call to end with the keyboard still waited for");
+
+            // The clock stands still while the call waits for a thread, before its DISC and after the answer: see the test of a call stopped while connected.
+            await Eventually.SignalAsync(discSent, "the call's DISC to go");
+            await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("Disconnected from M0XYZ-1"), "the answer to the DISC");
+            await Eventually.SignalAsync(calling, "the call to end with the keyboard still waited for");
             (await calling).Should().Be(0, "the link was closed cleanly");
             bench.Answerer.Link.Said.Should().Contain("Disconnected from G4ABC-1", "the peer was told");
 
@@ -303,7 +331,9 @@ public class Ax25LinkTests
             keyboard.End();
         }
 
-        await bench.PumpAsync(() => calling.IsCompleted, "the call to end");
+        // The clock stands still until the reading thread has seen the end of the input.
+        await Eventually.SignalAsync(bench.Caller.Link.Typing!, "the end of the input to be read");
+        await bench.PumpToEndAsync(bench.Caller, calling, "the call to end");
         (await calling).Should().Be(0);
         Logged().Should().Equal(lines);
         bench.Answerer.Received.Where(f => f.Type == Ax25FrameType.I).Select(f => f.Ns).Distinct().Should().HaveCount(lines.Length + 1, "every frame arrived, two of them for the long line");
@@ -327,7 +357,9 @@ public class Ax25LinkTests
         typed.Say("anyone there");
         typed.End();
 
-        await bench.PumpAsync(() => calling.IsCompleted, "the retries to run out");
+        // The clock stands still until the reading thread has sent the line and seen the end of the input.
+        await Eventually.SignalAsync(bench.Caller.Link.Typing!, "the end of the input to be read");
+        await bench.PumpToEndAsync(bench.Caller, calling, "the retries to run out");
 
         await calling;
         bench.Caller.Link.Said.Should().Contain("Disconnected from M0XYZ-1");
@@ -360,7 +392,8 @@ public class Ax25LinkTests
             TaskScheduler.Default);
         await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("pdn-ofdm M0XYZ-1"), "the connection and the banner");
         typed.Say("BYE");
-        await bench.PumpAsync(() => stopped.IsCompleted && bench.Answerer.Link.Said.Contains("Disconnected from G4ABC-1"), "both ends to see the link end");
+        await bench.PumpToEndAsync(bench.Caller, stopped, "the call to end");
+        await bench.PumpAsync(() => bench.Answerer.Link.Said.Contains("Disconnected from G4ABC-1"), "the answer to reach the other end");
 
         (await calling).Should().Be(0);
         owedAtReturn.Should().BeFalse("the UA to the DISC has gone");
@@ -402,7 +435,7 @@ public class Ax25LinkTests
         using var stop = new CancellationTokenSource();
         Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
         Task<int> first = bench.Caller.Link.CallAsync("M0XYZ-1", 1000, null, stop.Token);
-        await bench.PumpAsync(() => first.IsCompleted, "the first call to end");
+        await bench.PumpToEndAsync(bench.Caller, first, "the first call to end");
         (await first).Should().Be(0);
 
         await bench.RestartCallerAsync();
@@ -442,7 +475,7 @@ public class Ax25LinkTests
     private static async Task SecondCallAsync(Ax25Bench bench, CancellationToken stop)
     {
         Task<int> second = bench.Caller.Link.CallAsync("M0XYZ-1", 1000, null, stop);
-        await bench.PumpAsync(() => second.IsCompleted, "the second call to end");
+        await bench.PumpToEndAsync(bench.Caller, second, "the second call to end");
         (await second).Should().Be(0, "every byte arrived and none was damaged");
         bench.Answerer.Link.Said.Count(line => line == "Connected from G4ABC-1").Should().Be(2);
         bench.Answerer.Link.Said.Should().NotContain(line => line.StartsWith("Link error", StringComparison.Ordinal));
@@ -470,7 +503,8 @@ public class Ax25LinkTests
             TaskScheduler.Default);
         Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", 100, null, stop.Token);
 
-        await bench.PumpAsync(() => answering.IsCompleted && calling.IsCompleted, "the first session to end and the answerer to stop");
+        await bench.PumpToEndAsync(bench.Caller, calling, "the first session to end and the answerer to stop");
+        await bench.PumpToEndAsync(bench.Answerer, answering, "the first session to end and the answerer to stop");
 
         (await answering).Should().Be(0);
         (await calling).Should().Be(0);
@@ -486,16 +520,7 @@ public class Ax25LinkTests
     {
         await using var bench = new Ax25Bench();
         var callerSent = TraceSent(bench.Caller);
-        var discSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Action<string>? record = bench.Caller.Link.FrameTrace;
-        bench.Caller.Link.FrameTrace = line =>
-        {
-            record?.Invoke(line);
-            if (line.StartsWith($"tx {Ax25FrameType.Disc} ", StringComparison.Ordinal))
-            {
-                discSent.TrySetResult();
-            }
-        };
+        Task discSent = DiscSent(bench.Caller);
         await bench.StartAsync();
         using var answererStop = new CancellationTokenSource();
         using var callerStop = new CancellationTokenSource();
@@ -507,7 +532,7 @@ public class Ax25LinkTests
         await callerStop.CancelAsync();
 
         // The clock stands still while the call waits for a thread, before its DISC and after the answer: pumped through either wait it can run out the call's grace (see the next test).
-        await Eventually.SignalAsync(discSent.Task, "the call's DISC to go");
+        await Eventually.SignalAsync(discSent, "the call's DISC to go");
         await bench.PumpAsync(() => bench.Caller.Link.Said.Contains("Disconnected from M0XYZ-1"), "the answer to the DISC");
         await Eventually.SignalAsync(calling, "the call to end");
 
@@ -524,16 +549,7 @@ public class Ax25LinkTests
     {
         await using var bench = new Ax25Bench();
         var callerSent = TraceSent(bench.Caller);
-        var discSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Action<string>? record = bench.Caller.Link.FrameTrace;
-        bench.Caller.Link.FrameTrace = line =>
-        {
-            record?.Invoke(line);
-            if (line.StartsWith($"tx {Ax25FrameType.Disc} ", StringComparison.Ordinal))
-            {
-                discSent.TrySetResult();
-            }
-        };
+        Task discSent = DiscSent(bench.Caller);
 
         // The stack's acknowledgement timer for a link that is up is not the 30 s first-contact figure: the tool retunes it from
         // what the modem measures (13.9 s here), and the burst that carries the DISC sets it again from that burst's own reply
@@ -561,7 +577,7 @@ public class Ax25LinkTests
         // long as that continuation waited for a thread, once more than the whole grace, so the time the test then computed
         // was already past. Nothing needs the clock to send it, so the test waits for it as a signal with the clock stopped,
         // and moves the clock itself.
-        await Eventually.SignalAsync(discSent.Task, "the call's DISC to go");
+        await Eventually.SignalAsync(discSent, "the call's DISC to go");
         bench.Clock.GetUtcNow().Should().Be(stopped, "nothing moved the stack clock while the DISC went");
         TimeSpan step = TimeSpan.FromMilliseconds(20);
 
@@ -641,7 +657,8 @@ public class Ax25LinkTests
         answering.IsCompleted.Should().BeFalse("with --once the answerer ends with the session, and the session did not end");
         bench.Answerer.Link.Said.Should().NotContain(l => l.StartsWith("Disconnected from", StringComparison.Ordinal));
         typed.Say("BYE");
-        await bench.PumpAsync(() => answering.IsCompleted && calling.IsCompleted, "the session to end");
+        await bench.PumpToEndAsync(bench.Caller, calling, "the session to end");
+        await bench.PumpToEndAsync(bench.Answerer, answering, "the session to end");
         (await calling).Should().Be(0);
     }
 
@@ -654,7 +671,7 @@ public class Ax25LinkTests
         Task<int> answering = bench.Answerer.Link.AnswerAsync(stop.Token);
         Task<int> calling = bench.Caller.Link.CallAsync("M0XYZ-1", 100, null, stop.Token);
 
-        await bench.PumpAsync(() => calling.IsCompleted, "the first session to end");
+        await bench.PumpToEndAsync(bench.Caller, calling, "the first session to end");
 
         (await calling).Should().Be(0);
         answering.IsCompleted.Should().BeFalse("without --once the command runs until it is stopped");
